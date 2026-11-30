@@ -47,37 +47,109 @@ export async function hashPhoneNumber(rawPhone: string): Promise<string> {
 export interface ImportedPhonebookContact {
   name: string;
   phone: string;
+  email?: string;
 }
 
 interface NavigatorWithContacts extends Navigator {
   contacts?: {
+    getProperties?: () => Promise<string[]>;
     select: (
       properties: string[],
       options?: { multiple?: boolean }
-    ) => Promise<Array<{ name?: string[]; tel?: string[] }>>;
+    ) => Promise<Array<{ name?: string[]; tel?: string[]; email?: string[] }>>;
   };
 }
 
-export function supportsNativeContactPicker(): boolean {
+export type NativeContactPickerStatus =
+  | 'supported'
+  | 'iframe_blocked'
+  | 'unsupported_ios'
+  | 'unsupported_browser';
+
+export function isRunningInsideIframe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+export function isIOSMobileBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
   return (
-    typeof navigator !== 'undefined' &&
-    'contacts' in navigator &&
-    typeof (navigator as NavigatorWithContacts).contacts?.select === 'function'
+    /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
   );
 }
 
+export function getNativeContactPickerStatus(): NativeContactPickerStatus {
+  if (typeof navigator === 'undefined') return 'unsupported_browser';
+  const hasApi =
+    'contacts' in navigator &&
+    typeof (navigator as NavigatorWithContacts).contacts?.select === 'function';
+  if (isRunningInsideIframe()) {
+    return hasApi ? 'iframe_blocked' : isIOSMobileBrowser() ? 'unsupported_ios' : 'iframe_blocked';
+  }
+  if (hasApi) return 'supported';
+  if (isIOSMobileBrowser()) return 'unsupported_ios';
+  return 'unsupported_browser';
+}
+
+export function supportsNativeContactPicker(): boolean {
+  return getNativeContactPickerStatus() === 'supported';
+}
+
+export function getNativeContactPickerHint(status: NativeContactPickerStatus): string {
+  switch (status) {
+    case 'iframe_blocked':
+      return 'O navegador bloqueia a agenda nativa dentro da tela de prévia (iframe). Abra o link direto do ChatFi no Chrome do celular (ou instale como app) para abrir sua lista de contatos, ou use "Importar .vcf" agora.';
+    case 'unsupported_ios':
+      return 'No iPhone/iPad (Safari), o sistema não libera acesso direto à agenda para sites. Exporte o contato como .vcf ou adicione/convide abaixo.';
+    case 'unsupported_browser':
+      return 'Este navegador não suporta a abertura direta da agenda (disponível no Chrome/Edge do Android). Use "Importar .vcf" ou escolha nos contatos salvos abaixo.';
+    default:
+      return 'Selecione um ou mais contatos diretamente da agenda do seu aparelho.';
+  }
+}
+
 /**
- * Invokes the real browser/mobile Contact Picker API (Android Chrome / supported PWAs).
+ * Invokes the real browser/mobile Contact Picker API (Android Chrome / Edge / supported PWAs).
+ * CRITICAL: calls nav.contacts.select() synchronously on the click gesture with zero
+ * preceding awaits so Android Chrome never drops transient user activation.
  */
 export async function pickRealDeviceContacts(): Promise<ImportedPhonebookContact[]> {
+  const status = getNativeContactPickerStatus();
   const nav = navigator as NavigatorWithContacts;
   if (!nav.contacts?.select) {
-    throw new Error('UNSUPPORTED_CONTACT_PICKER');
+    throw new Error(
+      status === 'unsupported_ios' ? 'UNSUPPORTED_IOS_PICKER' : 'UNSUPPORTED_CONTACT_PICKER'
+    );
   }
-  const picked = await nav.contacts.select(['name', 'tel'], { multiple: true });
+  if (status === 'iframe_blocked') {
+    throw new Error('IFRAME_CONTACT_PICKER_BLOCKED');
+  }
+
+  let picked: Array<{ name?: string[]; tel?: string[]; email?: string[] }>;
+  try {
+    // Call select() immediately (no await before it!) to preserve transient user gesture
+    picked = await nav.contacts.select(['name', 'tel'], { multiple: true });
+  } catch (err) {
+    const name = err instanceof Error ? err.name : '';
+    const message = err instanceof Error ? err.message : '';
+    if (name === 'SecurityError' || /iframe|top-level|browsing context/i.test(message)) {
+      throw new Error('IFRAME_CONTACT_PICKER_BLOCKED');
+    }
+    if (name === 'AbortError' || name === 'InvalidStateError') {
+      throw new Error('USER_CANCELLED_CONTACT_PICKER');
+    }
+    throw err;
+  }
+
   const results: ImportedPhonebookContact[] = [];
   for (const entry of picked) {
     const name = entry.name?.[0]?.trim() || '';
+    const email = entry.email?.[0]?.trim() || undefined;
     const phones = entry.tel ?? [];
     for (const tel of phones) {
       const cleaned = tel.trim();
@@ -85,6 +157,7 @@ export async function pickRealDeviceContacts(): Promise<ImportedPhonebookContact
         results.push({
           name: name || formatPhoneDisplay(cleaned),
           phone: formatPhoneDisplay(cleaned),
+          ...(email ? { email } : {}),
         });
         break;
       }
@@ -104,6 +177,7 @@ export function parseVCardText(vcfContent: string): ImportedPhonebookContact[] {
     const lines = card.replace(/\r\n[ \t]/g, '').split(/\r?\n/);
     let name = '';
     let phone = '';
+    let email = '';
 
     for (const line of lines) {
       const upper = line.toUpperCase();
@@ -128,6 +202,14 @@ export function parseVCardText(vcfContent: string): ImportedPhonebookContact[] {
             phone = formatPhoneDisplay(rawTel);
           }
         }
+      } else if (!email && (upper.startsWith('EMAIL:') || upper.startsWith('EMAIL;'))) {
+        const idx = line.indexOf(':');
+        if (idx >= 0) {
+          const rawEmail = line.slice(idx + 1).trim();
+          if (rawEmail.includes('@')) {
+            email = rawEmail;
+          }
+        }
       }
     }
 
@@ -135,6 +217,7 @@ export function parseVCardText(vcfContent: string): ImportedPhonebookContact[] {
       parsed.push({
         name: name || phone,
         phone,
+        ...(email ? { email } : {}),
       });
     }
   }
@@ -428,15 +511,40 @@ export async function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
+export function buildChatFiInviteMessage(contactName?: string): string {
+  const appUrl = typeof window !== 'undefined' ? window.location.origin : '';
+  const greeting = contactName?.trim() ? `Oi ${contactName.trim()}!` : 'Oi!';
+  return `${greeting} Estou usando o ChatFi para conversas, chamadas de áudio/vídeo e vitrines. Baixe ou acesse aqui: ${appUrl}`;
+}
+
+export function buildWhatsAppInviteUrl(contactName?: string, contactPhone?: string): string {
+  const text = buildChatFiInviteMessage(contactName);
+  const digits = contactPhone ? normalizePhoneDigits(contactPhone) : '';
+  if (digits.length >= 10) {
+    return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
+  }
+  return `https://wa.me/?text=${encodeURIComponent(text)}`;
+}
+
+export function buildSmsInviteUrl(contactName?: string, contactPhone?: string): string {
+  const text = buildChatFiInviteMessage(contactName);
+  const digits = contactPhone ? normalizePhoneDigits(contactPhone) : '';
+  const sep = isIOSMobileBrowser() ? '&' : '?';
+  if (digits.length >= 8) {
+    return `sms:+${digits}${sep}body=${encodeURIComponent(text)}`;
+  }
+  return `sms:${sep}body=${encodeURIComponent(text)}`;
+}
+
 /**
  * Real native invite using Web Share API, falling back to clipboard + SMS URI.
  */
 export async function shareRealZapeiInvite(
-  contactName: string,
-  contactPhone: string
+  contactName = '',
+  contactPhone = ''
 ): Promise<'shared' | 'copied'> {
-  const appUrl = window.location.origin;
-  const text = `Oi ${contactName}! Estou usando o ChatFi para conversas, chamadas de áudio/vídeo e vitrines. Baixe ou acesse aqui: ${appUrl}`;
+  const appUrl = typeof window !== 'undefined' ? window.location.origin : '';
+  const text = buildChatFiInviteMessage(contactName);
 
   if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
     try {
@@ -452,11 +560,17 @@ export async function shareRealZapeiInvite(
   }
 
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text);
-  } else {
-    const digits = normalizePhoneDigits(contactPhone);
+    try {
+      await navigator.clipboard.writeText(text);
+      return 'copied';
+    } catch {
+      // Clipboard blocked in restricted context; try SMS link if phone exists
+    }
+  }
+
+  if (contactPhone) {
     const link = document.createElement('a');
-    link.href = `sms:+${digits}?body=${encodeURIComponent(text)}`;
+    link.href = buildSmsInviteUrl(contactName, contactPhone);
     link.click();
   }
   return 'copied';

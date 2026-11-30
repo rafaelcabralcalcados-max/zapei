@@ -23,11 +23,16 @@ import {
   Loader2,
   Lock,
   LockOpen,
+  Mail,
+  MapPin,
+  MessageCircle,
   Mic,
   MoreVertical,
+  Navigation,
   Pause,
   Phone,
   Play,
+  Plus,
   Printer,
   Radio,
   Receipt,
@@ -36,11 +41,11 @@ import {
   Search,
   Send,
   Share2,
-  Smile,
   Star,
   Store,
   Trash2,
   User as UserIcon,
+  UserPlus,
   Video,
   WifiOff,
   X,
@@ -54,16 +59,14 @@ import {
   subscribeLocalMediaChanges,
 } from '../lib/localMediaCache';
 import {
-  IMAGE_JPEG_QUALITY,
-  MAX_IMAGE_WIDTH,
   MAX_MEDIA_BYTES,
   MAX_VIDEO_BYTES,
   type MediaResolveResult,
   receiveAndDeliverTransitMedia,
 } from '../lib/mediaTransitService';
 import {
-  compressImageFileToBlob,
   extractVideoDurationLabel,
+  shareRealZapeiInvite,
 } from '../lib/phoneUtils';
 import {
   classifySharedFile,
@@ -77,7 +80,26 @@ import {
 import { unlockCallAudio } from '../lib/webrtcService';
 import { BACK_PRIORITY, useSystemBackHandler } from '../lib/backNavigation';
 import type { ChatActivityKind } from '../lib/realtimeClient';
+import {
+  formatLocationMessageText,
+  formatReferencePointMessageText,
+  getLocationReplySnippet,
+  parseLocationMessage,
+  type ParsedSharedLocation,
+  type SharedLocationPayload,
+} from '../lib/locationMessage';
+import {
+  buildContactTelHref,
+  downloadContactVcard,
+  formatContactMessageText,
+  getContactInitials,
+  getContactReplySnippet,
+  parseContactMessage,
+  type SharedContactPayload,
+} from '../lib/contactMessage';
 import type { AvatarPreviewTarget } from './AvatarLightboxModal';
+import { ContactShareModal, type SavedChatFiContactOption } from './ContactShareModal';
+import { LocationPickerModal, LocationViewerModal } from './LocationPickerModal';
 import { PdfViewerCanvas, renderPdfToPrintHtml } from './PdfViewerCanvas';
 import { StarRatingBadge } from './StarRatingBadge';
 
@@ -196,20 +218,24 @@ interface ChatThreadViewProps {
   onToggleMuteChat?: () => void;
   onClearChat?: () => void;
   onToggleBlockPeer?: () => void;
+  savedContacts?: SavedChatFiContactOption[];
+  onSaveSharedContact?: (contact: SharedContactPayload) => Promise<{ matched?: boolean } | void>;
+  onStartChatWithSharedContact?: (contact: SharedContactPayload) => Promise<void> | void;
 }
-
-const QUICK_EMOJIS = [
-  '😀', '😂', '😍', '🥰', '😘', '😊', '😉', '😎',
-  '🤔', '😢', '😭', '😡', '👍', '👎', '👏', '🙏',
-  '🔥', '❤️', '💚', '🎉', '🥳', '🙌', '👌', '💪',
-  '🤝', '📸', '📞', '✅', '❌', '💯', '✨', '🚀',
-];
 
 function isIOSDevice(): boolean {
   if (typeof navigator === 'undefined') return false;
   return (
     /iPad|iPhone|iPod/.test(navigator.userAgent) ||
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  );
+}
+
+function isMobileCaptureDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return (
+    isIOSDevice() ||
+    /Android|Mobile|Silk|Kindle|BlackBerry|Opera Mini|IEMobile/i.test(navigator.userAgent)
   );
 }
 
@@ -223,6 +249,24 @@ function isPdfMessage(
   if (url.startsWith('data:application/pdf') || /\.pdf(\?|$)/i.test(url)) return true;
   if (msg.type === 'image' && /\.pdf$/i.test((msg.text || '').trim())) return true;
   return false;
+}
+
+function isGenericFileMessage(
+  msg: Pick<ChatMessage, 'type' | 'mediaMimeType' | 'mediaUrl' | 'text'>,
+  resolvedMimeType?: string
+): boolean {
+  if (msg.type !== 'image' || isPdfMessage(msg, resolvedMimeType)) return false;
+  const mime = (resolvedMimeType || msg.mediaMimeType || '').toLowerCase();
+  if (
+    mime &&
+    !mime.startsWith('image/') &&
+    !mime.startsWith('video/') &&
+    !mime.startsWith('audio/')
+  ) {
+    return true;
+  }
+  const textName = (msg.text || '').trim().toLowerCase();
+  return /\.(docx?|xlsx?|pptx?|txt|csv|zip|rar|7z|xml|json|odt|ods)$/i.test(textName);
 }
 
 function getExtensionFromMime(mime: string, fallback: string): string {
@@ -353,6 +397,9 @@ function getReplySnippet(msg: ChatMessage): string {
   if (isPdfMessage(msg)) {
     return `📄 ${cleanBody || 'Documento.pdf'}`.slice(0, 72);
   }
+  if (isGenericFileMessage(msg)) {
+    return `📎 ${cleanBody || 'Arquivo'}`.slice(0, 72);
+  }
   if (msg.type === 'image') {
     const cleanCaption = cleanBody && cleanBody !== 'Foto' ? ` — ${cleanBody}` : '';
     return `📷 Foto${cleanCaption}`.slice(0, 72);
@@ -369,6 +416,14 @@ function getReplySnippet(msg: ChatMessage): string {
   }
   if (msg.type === 'order_card') {
     return `📦 Pedido ${msg.orderCode || ''}`.trim();
+  }
+  const parsedLoc = parseLocationMessage(cleanBody);
+  if (parsedLoc) {
+    return getLocationReplySnippet(parsedLoc);
+  }
+  const parsedContact = parseContactMessage(cleanBody);
+  if (parsedContact) {
+    return getContactReplySnippet(parsedContact);
   }
   return cleanBody.replace(/\s+/g, ' ').trim().slice(0, 72);
 }
@@ -791,20 +846,31 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   onToggleMuteChat,
   onClearChat,
   onToggleBlockPeer,
+  savedContacts = [],
+  onSaveSharedContact,
+  onStartChatWithSharedContact,
 }) => {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [recording, setRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [isTypingActive, setIsTypingActive] = useState(false);
-  const [showVideoMenu, setShowVideoMenu] = useState(false);
+  const [showAttachMenu, setShowAttachMenu] = useState(false);
+  const [showCameraMenu, setShowCameraMenu] = useState(false);
+  const [showLocationPicker, setShowLocationPicker] = useState(false);
+  const [showContactPicker, setShowContactPicker] = useState(false);
+  const [savingContactMsgIds, setSavingContactMsgIds] = useState<Set<string>>(() => new Set());
+  const [savedContactMsgIds, setSavedContactMsgIds] = useState<Set<string>>(() => new Set());
+  const [viewingLocation, setViewingLocation] = useState<{
+    location: ParsedSharedLocation;
+    senderName: string;
+  } | null>(null);
   const [liveVideoRecorderOpen, setLiveVideoRecorderOpen] = useState(false);
   const [videoRecording, setVideoRecording] = useState(false);
   const [videoRecordSeconds, setVideoRecordSeconds] = useState(0);
   const [videoFacingMode, setVideoFacingMode] = useState<'user' | 'environment'>('environment');
   const [nativeVideoCaptureActive, setNativeVideoCaptureActive] = useState(false);
   const [mediaError, setMediaError] = useState('');
-  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [showHeaderMenu, setShowHeaderMenu] = useState(false);
   const [presenceNowMs, setPresenceNowMs] = useState<number>(() => Date.now());
   const appliedPrefillIdRef = useRef<string | null>(null);
@@ -921,9 +987,9 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   const liveVideoCancelledRef = useRef<boolean>(false);
   const liveVideoMimeRef = useRef<string>('video/webm');
   const nativeVideoCameraRef = useRef<HTMLInputElement | null>(null);
-  const galleryInputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const photoGalleryInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
-  const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const composerInputRef = useRef<HTMLInputElement | null>(null);
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
@@ -983,10 +1049,11 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     return 'idle';
   }, [isPeerBlocked, recording, videoRecording, nativeVideoCaptureActive, isTypingActive, draft]);
 
-  // Reset typing/video menu when switching conversations
+  // Reset typing & composer menus when switching conversations
   useEffect(() => {
     clearTypingIndicator();
-    setShowVideoMenu(false);
+    setShowAttachMenu(false);
+    setShowCameraMenu(false);
     setNativeVideoCaptureActive(false);
   }, [peer.uid, clearTypingIndicator]);
 
@@ -1131,7 +1198,11 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
 
   useEffect(() => {
     setReplyingTo(null);
-    setShowEmojiPicker(false);
+    setShowAttachMenu(false);
+    setShowCameraMenu(false);
+    setShowLocationPicker(false);
+    setShowContactPicker(false);
+    setViewingLocation(null);
     setActionSheetMsg(null);
     setSelectionMode(false);
     setSelectedMsgIds(new Set());
@@ -2096,10 +2167,64 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     clearTypingIndicator();
     setDraft('');
     setReplyingTo(null);
-    setShowEmojiPicker(false);
+    setShowAttachMenu(false);
+    setShowCameraMenu(false);
     setSending(true);
     try {
       await onSendText(payload);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleSendSharedLocation = async (loc: SharedLocationPayload) => {
+    const formatted = formatLocationMessageText(loc);
+    const payload = replyingTo
+      ? `» ${replyingTo.senderName}: ${replyingTo.snippet}\n${formatted}`
+      : formatted;
+    setReplyingTo(null);
+    setShowAttachMenu(false);
+    setShowCameraMenu(false);
+    setSending(true);
+    try {
+      await onSendText(payload);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleSendReferenceLocation = async (label: string, referenceText: string) => {
+    const formatted = formatReferencePointMessageText(label, referenceText);
+    const payload = replyingTo
+      ? `» ${replyingTo.senderName}: ${replyingTo.snippet}\n${formatted}`
+      : formatted;
+    setReplyingTo(null);
+    setShowAttachMenu(false);
+    setShowCameraMenu(false);
+    setSending(true);
+    try {
+      await onSendText(payload);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleSendSharedContacts = async (contactsToSend: SharedContactPayload[]) => {
+    if (contactsToSend.length === 0) return;
+    const replyContext = replyingTo;
+    setReplyingTo(null);
+    setShowAttachMenu(false);
+    setShowCameraMenu(false);
+    setSending(true);
+    try {
+      for (let idx = 0; idx < contactsToSend.length; idx += 1) {
+        const formatted = formatContactMessageText(contactsToSend[idx]);
+        const payload =
+          idx === 0 && replyContext
+            ? `» ${replyContext.senderName}: ${replyContext.snippet}\n${formatted}`
+            : formatted;
+        await onSendText(payload);
+      }
     } finally {
       setSending(false);
     }
@@ -2109,7 +2234,8 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     if (recording || sending) return;
     stopAllChatMediaExcept(null);
     setMediaError('');
-    setShowEmojiPicker(false);
+    setShowAttachMenu(false);
+    setShowCameraMenu(false);
     isStoppingRecordingRef.current = false;
     try {
       const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
@@ -2405,13 +2531,19 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   };
 
   const preparePendingVideo = async (file: File) => {
-    if (file.size > MAX_VIDEO_BYTES) {
+    if (!file || file.size === 0) {
       setMediaError(
-        `Vídeo muito grande (${formatBytesPtBr(file.size)}). O limite máximo é de 25 MB.`
+        'Não foi possível ler o vídeo capturado. Verifique as permissões de câmera e arquivos no navegador ou selecione um vídeo da galeria.'
       );
       return;
     }
-    // Open the preview modal immediately (0ms) without blocking on iOS off-DOM metadata probes
+    if (file.size > MAX_VIDEO_BYTES) {
+      setMediaError(
+        `O vídeo selecionado tem ${formatBytesPtBr(file.size)} e ultrapassa o limite máximo de 25 MB do ChatFi. Grave um vídeo mais curto ou escolha um arquivo menor da galeria.`
+      );
+      return;
+    }
+    // Preserve original video file untouched and open preview modal immediately (0ms)
     const previewUrl = URL.createObjectURL(file);
     setPendingVideo({
       blob: file,
@@ -2433,22 +2565,27 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   const sendSelectedPdfFile = async (file: File) => {
     if (file.size > MAX_MEDIA_BYTES) {
       setMediaError(
-        `PDF muito grande (${formatBytesPtBr(file.size)}). O limite máximo é de 25 MB.`
+        `Arquivo muito grande (${formatBytesPtBr(file.size)}). O limite máximo é de 25 MB.`
       );
       return;
     }
-    const pdfBlob =
-      file.type === 'application/pdf'
+    const isPdf =
+      file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+    const resolvedMime = isPdf
+      ? 'application/pdf'
+      : file.type || 'application/octet-stream';
+    const docBlob =
+      file.type === resolvedMime
         ? file
-        : new Blob([await file.arrayBuffer()], { type: 'application/pdf' });
-    const fileName = (file.name || 'Documento.pdf').trim().slice(0, 120);
-    const tempId = `opt_pdf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const tempUrl = URL.createObjectURL(pdfBlob);
+        : new Blob([await file.arrayBuffer()], { type: resolvedMime });
+    const fileName = (file.name || (isPdf ? 'Documento.pdf' : 'Arquivo')).trim().slice(0, 120);
+    const tempId = `opt_doc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const tempUrl = URL.createObjectURL(docBlob);
     const nowTime = new Date().toLocaleTimeString('pt-BR', {
       hour: '2-digit',
       minute: '2-digit',
     });
-    const optimisticPdf: ChatMessage = {
+    const optimisticDoc: ChatMessage = {
       id: tempId,
       chatId: activeChatId,
       senderId: myUid,
@@ -2456,19 +2593,19 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       type: 'image',
       text: fileName,
       mediaUrl: tempUrl,
-      mediaSizeBytes: pdfBlob.size,
-      mediaMimeType: 'application/pdf',
+      mediaSizeBytes: docBlob.size,
+      mediaMimeType: resolvedMime,
       mediaDelivered: false,
       deliveryStatus: 'sending',
       timestamp: nowTime,
       createdAtMs: Date.now(),
     };
-    setOptimisticAudios((prev) => [...prev, optimisticPdf]);
+    setOptimisticAudios((prev) => [...prev, optimisticDoc]);
     try {
       if (onSendPdf) {
-        await onSendPdf(pdfBlob, fileName);
+        await onSendPdf(docBlob, fileName);
       } else {
-        await onSendImage(pdfBlob, fileName);
+        await onSendImage(docBlob, fileName);
       }
     } finally {
       window.setTimeout(() => {
@@ -2483,9 +2620,16 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     e.target.value = '';
     if (!file) return;
     setMediaError('');
-    setShowEmojiPicker(false);
+    setShowAttachMenu(false);
+    setShowCameraMenu(false);
     setSending(true);
     try {
+      if (file.size === 0) {
+        setMediaError(
+          'Não foi possível ler a imagem capturada. Verifique as permissões de câmera e arquivos no navegador ou escolha uma foto da galeria.'
+        );
+        return;
+      }
       const detectedKind = classifySharedFile(file);
       if (detectedKind === 'pdf') {
         await sendSelectedPdfFile(file);
@@ -2503,40 +2647,29 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
         await onSendAudio(audioBlob, durationLabel);
         return;
       }
-      const { blob } = await compressImageFileToBlob(
-        file,
-        MAX_IMAGE_WIDTH,
-        IMAGE_JPEG_QUALITY,
-        325 * 1024
-      );
-      const previewUrl = URL.createObjectURL(blob);
+      if (detectedKind === 'unsupported') {
+        await sendSelectedPdfFile(file);
+        return;
+      }
+      if (file.size > MAX_MEDIA_BYTES) {
+        setMediaError(
+          `A imagem selecionada tem ${formatBytesPtBr(file.size)} e ultrapassa o limite máximo de 25 MB do ChatFi. Escolha ou capture uma imagem de até 25 MB.`
+        );
+        return;
+      }
+      // Preserve the original photo file untouched (no aggressive downscaling or recompression)
+      const previewUrl = URL.createObjectURL(file);
       setPendingPhoto({
-        blob,
+        blob: file,
         previewUrl,
-        sizeBytes: blob.size,
+        sizeBytes: file.size,
         caption: '',
       });
     } catch (err) {
       setMediaError(
-        err instanceof Error ? err.message : 'Não foi possível processar o arquivo selecionado.'
-      );
-    } finally {
-      setSending(false);
-    }
-  };
-
-  const handlePdfPicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setMediaError('');
-    setShowEmojiPicker(false);
-    setSending(true);
-    try {
-      await sendSelectedPdfFile(file);
-    } catch (err) {
-      setMediaError(
-        err instanceof Error ? err.message : 'Não foi possível enviar o arquivo PDF.'
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível processar a mídia selecionada. Verifique as permissões do navegador e tente novamente.'
       );
     } finally {
       setSending(false);
@@ -2549,14 +2682,67 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     setNativeVideoCaptureActive(false);
     if (!file) return;
     setMediaError('');
-    setShowEmojiPicker(false);
+    setShowAttachMenu(false);
+    setShowCameraMenu(false);
     setSending(true);
     try {
       await preparePendingVideo(file);
     } catch {
-      setMediaError('Não foi possível preparar o vídeo selecionado.');
+      setMediaError(
+        'Não foi possível preparar o vídeo selecionado. Verifique a permissão da câmera/arquivos ou escolha um vídeo da galeria.'
+      );
     } finally {
       setSending(false);
+    }
+  };
+
+  const triggerNativePhotoCapture = () => {
+    if (recording || sending) return;
+    setMediaError('');
+    setShowAttachMenu(false);
+    setShowCameraMenu(false);
+    const input = cameraInputRef.current;
+    if (!input) {
+      setMediaError(
+        'Não foi possível abrir a câmera nativa neste navegador. Use "Imagem" no botão + para selecionar da galeria.'
+      );
+      return;
+    }
+    try {
+      input.click();
+    } catch {
+      setMediaError(
+        'Não foi possível abrir a câmera nativa. Verifique a permissão da câmera ou selecione uma foto pela galeria.'
+      );
+    }
+  };
+
+  const triggerNativeVideoCapture = () => {
+    if (recording || sending) return;
+    setMediaError('');
+    setShowAttachMenu(false);
+    setShowCameraMenu(false);
+    stopAllChatMediaExcept(null);
+    const input = nativeVideoCameraRef.current;
+    if (!input) {
+      setMediaError(
+        'Não foi possível abrir a câmera de vídeo nativa neste navegador. Use "Vídeo" no botão + para selecionar da galeria.'
+      );
+      return;
+    }
+    setNativeVideoCaptureActive(true);
+    const clearCaptureFlagOnReturn = () => {
+      window.setTimeout(() => setNativeVideoCaptureActive(false), 600);
+    };
+    window.addEventListener('focus', clearCaptureFlagOnReturn, { once: true });
+    try {
+      input.click();
+    } catch {
+      window.removeEventListener('focus', clearCaptureFlagOnReturn);
+      setNativeVideoCaptureActive(false);
+      setMediaError(
+        'Não foi possível abrir a câmera de vídeo nativa. Verifique a permissão da câmera ou selecione um vídeo pela galeria.'
+      );
     }
   };
 
@@ -2596,8 +2782,8 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
 
   const openLiveVideoRecorder = async (requestedFacing: 'user' | 'environment' = videoFacingMode) => {
     if (recording || sending) return;
-    setShowVideoMenu(false);
-    setShowEmojiPicker(false);
+    setShowAttachMenu(false);
+    setShowCameraMenu(false);
     setMediaError('');
     stopAllChatMediaExcept(null);
     stopLiveVideoTracks();
@@ -2824,8 +3010,13 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
 
   // Android system Back arrow (◀) & browser Back for all in-chat overlays/viewers
   useSystemBackHandler(
-    showEmojiPicker,
-    () => setShowEmojiPicker(false),
+    showAttachMenu,
+    () => setShowAttachMenu(false),
+    BACK_PRIORITY.DRAWER
+  );
+  useSystemBackHandler(
+    showCameraMenu,
+    () => setShowCameraMenu(false),
     BACK_PRIORITY.DRAWER
   );
   useSystemBackHandler(
@@ -2851,11 +3042,6 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   useSystemBackHandler(
     showHeaderMenu,
     () => setShowHeaderMenu(false),
-    BACK_PRIORITY.DRAWER
-  );
-  useSystemBackHandler(
-    showVideoMenu,
-    () => setShowVideoMenu(false),
     BACK_PRIORITY.DRAWER
   );
   useSystemBackHandler(
@@ -3788,6 +3974,82 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                         </div>
                       )}
                     </div>
+                  ) : msg.type === 'image' && isGenericFileMessage(msg, resolvedState?.mimeType) ? (
+                    <div className="space-y-2 pr-6">
+                      {resolvedUrl ? (
+                        <div
+                          className={`flex w-full items-center gap-3 rounded-xl border p-2.5 ${
+                            isMine
+                              ? 'border-white/20 bg-white/10'
+                              : 'border-slate-200 bg-slate-50'
+                          }`}
+                        >
+                          <div
+                            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${
+                              isMine ? 'bg-white/20 text-white' : 'bg-indigo-50 text-indigo-600'
+                            }`}
+                          >
+                            <FileText className="h-5 w-5" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-xs font-bold leading-snug">
+                              {msg.text && msg.text !== 'Foto' ? msg.text : 'Arquivo'}
+                            </p>
+                            <p
+                              className={`mt-0.5 text-[10px] font-medium ${
+                                isMine ? 'text-emerald-100/80' : 'text-slate-500'
+                              }`}
+                            >
+                              Arquivo
+                              {msg.mediaSizeBytes ? ` · ${formatBytesPtBr(msg.mediaSizeBytes)}` : ''}
+                            </p>
+                          </div>
+                        </div>
+                      ) : (
+                        <div>{mediaStatusPlaceholder('Arquivo')}</div>
+                      )}
+                      {resolvedUrl && (
+                        <div
+                          className={`flex flex-wrap items-center gap-1 pt-0.5 ${
+                            isMine ? 'border-t border-white/15' : 'border-t border-slate-100'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleSaveMedia(
+                                resolvedUrl,
+                                'pdf',
+                                msg.text && msg.text !== 'Foto' ? msg.text : 'Arquivo'
+                              )
+                            }
+                            disabled={mediaBusy}
+                            className={`flex items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                              isMine
+                                ? 'bg-white text-[#0E7A34] hover:bg-emerald-50'
+                                : 'bg-[#0D2B3E] text-white hover:bg-[#143d57]'
+                            }`}
+                          >
+                            <Download className="h-3.5 w-3.5 shrink-0" />
+                            <span>Baixar</span>
+                          </button>
+                          {onForwardMessage && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenForward(msg)}
+                              className={`flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-semibold transition ${
+                                isMine
+                                  ? 'text-emerald-50 hover:bg-white/15'
+                                  : 'text-slate-700 hover:bg-slate-100'
+                              }`}
+                              title="Encaminhar arquivo"
+                            >
+                              <Forward className="h-3.5 w-3.5 shrink-0" />
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   ) : msg.type === 'image' ? (
                     <div className="space-y-1.5">
                       {resolvedUrl ? (
@@ -4020,11 +4282,312 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                       </div>
                       <p className="mt-1.5 text-xs leading-relaxed">{msg.text}</p>
                     </div>
-                  ) : (
-                    <p className="whitespace-pre-wrap pr-6 text-sm leading-relaxed">
-                      {cleanBodyText}
-                    </p>
-                  )}
+                  ) : (() => {
+                    const parsedLocation = parseLocationMessage(cleanBodyText);
+                    if (parsedLocation) {
+                      const isCurrentLoc = parsedLocation.mode === 'current';
+                      return (
+                        <div className="min-w-[220px] max-w-[270px] space-y-2 pr-5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setViewingLocation({
+                                location: parsedLocation,
+                                senderName: isMine ? myName : peer.name,
+                              })
+                            }
+                            className={`group block w-full overflow-hidden rounded-xl border text-left transition ${
+                              isMine
+                                ? 'border-white/25 bg-white/10 hover:bg-white/15'
+                                : 'border-slate-200 bg-slate-50 hover:bg-slate-100'
+                            }`}
+                          >
+                            <div
+                              className={`relative flex h-24 w-full items-center justify-center overflow-hidden ${
+                                isCurrentLoc
+                                  ? 'bg-gradient-to-br from-emerald-600 via-emerald-700 to-teal-800'
+                                  : 'bg-gradient-to-br from-sky-600 via-sky-700 to-blue-900'
+                              }`}
+                            >
+                              <div className="absolute inset-0 opacity-20 [background-image:linear-gradient(to_right,#fff_1px,transparent_1px),linear-gradient(to_bottom,#fff_1px,transparent_1px)] [background-size:20px_20px]" />
+                              <div className="relative flex flex-col items-center">
+                                <span className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-[#0E7A34] shadow-md transition group-hover:scale-105">
+                                  <MapPin
+                                    className={`h-5 w-5 ${
+                                      isCurrentLoc ? 'text-[#0E7A34]' : 'text-[#0284C7]'
+                                    }`}
+                                  />
+                                </span>
+                                <span className="mt-1.5 rounded-full bg-black/35 px-2.5 py-0.5 text-[10px] font-bold text-white backdrop-blur-xs">
+                                  {isCurrentLoc ? 'Localização atual' : 'Localização fixa'}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="p-2.5">
+                              {parsedLocation.label && (
+                                <p className="line-clamp-2 text-xs font-bold leading-snug">
+                                  {parsedLocation.label}
+                                </p>
+                              )}
+                              {parsedLocation.address && (
+                                <p
+                                  className={`mt-0.5 line-clamp-2 text-[11px] leading-snug ${
+                                    isMine ? 'text-emerald-100/90' : 'text-slate-600'
+                                  }`}
+                                >
+                                  {parsedLocation.address}
+                                </p>
+                              )}
+                              <p
+                                className={`mt-1 font-mono text-[10px] ${
+                                  isMine ? 'text-emerald-100/80' : 'text-slate-500'
+                                }`}
+                              >
+                                {parsedLocation.lat.toFixed(6)}, {parsedLocation.lng.toFixed(6)}
+                                {parsedLocation.accuracyMeters
+                                  ? ` · ~${parsedLocation.accuracyMeters} m`
+                                  : ''}
+                              </p>
+                            </div>
+                          </button>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setViewingLocation({
+                                  location: parsedLocation,
+                                  senderName: isMine ? myName : peer.name,
+                                })
+                              }
+                              className={`flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-bold transition ${
+                                isMine
+                                  ? 'bg-white text-[#0E7A34] hover:bg-emerald-50'
+                                  : 'bg-[#0E7A34] text-white hover:bg-[#0B5D27]'
+                              }`}
+                            >
+                              <MapPin className="h-3.5 w-3.5 shrink-0" />
+                              <span>Ver no mapa</span>
+                            </button>
+                            <a
+                              href={parsedLocation.mapsUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className={`flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-bold transition ${
+                                isMine
+                                  ? 'bg-white/15 text-white hover:bg-white/25'
+                                  : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              <Navigation className="h-3.5 w-3.5 shrink-0" />
+                              <span>Abrir Maps</span>
+                            </a>
+                          </div>
+                        </div>
+                      );
+                    }
+                    const parsedContact = parseContactMessage(cleanBodyText);
+                    if (parsedContact) {
+                      const isSavingContact = savingContactMsgIds.has(msg.id);
+                      const isSavedContact = savedContactMsgIds.has(msg.id);
+                      return (
+                        <div className="min-w-[230px] max-w-[280px] space-y-2 pr-5">
+                          <div
+                            className={`overflow-hidden rounded-xl border p-3 ${
+                              isMine
+                                ? 'border-white/25 bg-white/10 text-white'
+                                : 'border-slate-200 bg-slate-50 text-slate-900'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5">
+                              <span
+                                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-sm font-extrabold shadow-xs ${
+                                  isMine
+                                    ? 'bg-white text-[#0E7A34]'
+                                    : 'bg-amber-500 text-white'
+                                }`}
+                              >
+                                {getContactInitials(parsedContact.name)}
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <span
+                                  className={`block text-[10px] font-bold uppercase tracking-wide ${
+                                    isMine ? 'text-emerald-100/90' : 'text-amber-700'
+                                  }`}
+                                >
+                                  Contato compartilhado
+                                </span>
+                                <p className="truncate text-sm font-bold leading-snug">
+                                  {parsedContact.name}
+                                </p>
+                                <p
+                                  className={`truncate text-xs font-medium ${
+                                    isMine ? 'text-emerald-100' : 'text-slate-600'
+                                  }`}
+                                >
+                                  {parsedContact.phone}
+                                </p>
+                              </div>
+                            </div>
+                            {parsedContact.email && (
+                              <div
+                                className={`mt-2 flex items-center gap-1.5 border-t pt-2 text-[11px] ${
+                                  isMine
+                                    ? 'border-white/15 text-emerald-100/95'
+                                    : 'border-slate-200 text-slate-600'
+                                }`}
+                              >
+                                <Mail className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                                <span className="truncate">{parsedContact.email}</span>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isSavingContact}
+                              onClick={async () => {
+                                if (onSaveSharedContact) {
+                                  setSavingContactMsgIds((prev) => new Set(prev).add(msg.id));
+                                  try {
+                                    await onSaveSharedContact(parsedContact);
+                                    setSavedContactMsgIds((prev) => new Set(prev).add(msg.id));
+                                  } catch {
+                                    onNotify?.('Não foi possível salvar o contato na agenda agora.');
+                                  } finally {
+                                    setSavingContactMsgIds((prev) => {
+                                      const next = new Set(prev);
+                                      next.delete(msg.id);
+                                      return next;
+                                    });
+                                  }
+                                } else {
+                                  downloadContactVcard(parsedContact);
+                                  onNotify?.('Arquivo .vcf do contato baixado!');
+                                }
+                              }}
+                              className={`flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-bold transition disabled:opacity-60 ${
+                                isMine
+                                  ? 'bg-white text-[#0E7A34] hover:bg-emerald-50'
+                                  : 'bg-[#0E7A34] text-white hover:bg-[#0B5D27]'
+                              }`}
+                            >
+                              {isSavingContact ? (
+                                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                              ) : isSavedContact ? (
+                                <Check className="h-3.5 w-3.5 shrink-0" />
+                              ) : (
+                                <UserPlus className="h-3.5 w-3.5 shrink-0" />
+                              )}
+                              <span>{isSavedContact ? 'Salvo' : 'Salvar'}</span>
+                            </button>
+
+                            {onStartChatWithSharedContact ? (
+                              <button
+                                type="button"
+                                onClick={() => void onStartChatWithSharedContact(parsedContact)}
+                                className={`flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-bold transition ${
+                                  isMine
+                                    ? 'bg-white/15 text-white hover:bg-white/25'
+                                    : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                                }`}
+                              >
+                                <MessageCircle className="h-3.5 w-3.5 shrink-0" />
+                                <span>Conversar</span>
+                              </button>
+                            ) : (
+                              <a
+                                href={buildContactTelHref(parsedContact.phone)}
+                                className={`flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-bold transition ${
+                                  isMine
+                                    ? 'bg-white/15 text-white hover:bg-white/25'
+                                    : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                                }`}
+                              >
+                                <Phone className="h-3.5 w-3.5 shrink-0" />
+                                <span>Ligar</span>
+                              </a>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <a
+                              href={buildContactTelHref(parsedContact.phone)}
+                              className={`flex items-center justify-center gap-1 rounded-lg px-2 py-1 text-[10px] font-semibold transition ${
+                                isMine
+                                  ? 'bg-white/10 text-emerald-50 hover:bg-white/20'
+                                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                              }`}
+                            >
+                              <Phone className="h-3 w-3 shrink-0" />
+                              <span>Ligar</span>
+                            </a>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const outcome = await shareRealZapeiInvite(
+                                  parsedContact.name,
+                                  parsedContact.phone
+                                );
+                                onNotify?.(
+                                  outcome === 'shared'
+                                    ? `Convite do ChatFi compartilhado com ${parsedContact.name}!`
+                                    : `Link de convite copiado para ${parsedContact.name}!`
+                                );
+                              }}
+                              className={`flex items-center justify-center gap-1 rounded-lg px-2 py-1 text-[10px] font-semibold transition ${
+                                isMine
+                                  ? 'bg-amber-400/25 text-white hover:bg-amber-400/35'
+                                  : 'bg-amber-50 text-amber-900 hover:bg-amber-100'
+                              }`}
+                            >
+                              <Share2 className="h-3 w-3 shrink-0" />
+                              <span>Convidar</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await navigator.clipboard.writeText(parsedContact.phone);
+                                  onNotify?.('Número copiado!');
+                                } catch {
+                                  onNotify?.(parsedContact.phone);
+                                }
+                              }}
+                              className={`flex items-center justify-center gap-1 rounded-lg px-2 py-1 text-[10px] font-semibold transition ${
+                                isMine
+                                  ? 'bg-white/10 text-emerald-50 hover:bg-white/20'
+                                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                              }`}
+                            >
+                              <Copy className="h-3 w-3 shrink-0" />
+                              <span>Copiar</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                downloadContactVcard(parsedContact);
+                                onNotify?.('Cartão .vcf salvo para importar na agenda do celular.');
+                              }}
+                              className={`flex items-center justify-center gap-1 rounded-lg px-2 py-1 text-[10px] font-semibold transition ${
+                                isMine
+                                  ? 'bg-white/10 text-emerald-50 hover:bg-white/20'
+                                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                              }`}
+                            >
+                              <Download className="h-3 w-3 shrink-0" />
+                              <span>Baixar .vcf</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    }
+                    return (
+                      <p className="whitespace-pre-wrap pr-6 text-sm leading-relaxed">
+                        {cleanBodyText}
+                      </p>
+                    );
+                  })()}
 
                   <div
                     className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${
@@ -4136,84 +4699,174 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
         </div>
       )}
 
-      {/* Quick Emoji Picker Drawer */}
-      {showEmojiPicker && (
-        <div className="shrink-0 border-t border-slate-200 bg-white px-3 py-2.5">
-          <div className="grid grid-cols-8 gap-1 sm:grid-cols-16">
-            {QUICK_EMOJIS.map((emoji) => (
-              <button
-                key={emoji}
-                type="button"
-                onClick={() => {
-                  setDraft((prev) => prev + emoji);
-                  markTypingIndicator();
-                  composerInputRef.current?.focus();
-                }}
-                className="flex h-9 items-center justify-center rounded-lg text-xl transition hover:bg-slate-100 active:scale-95"
-              >
-                {emoji}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Quick Video Action Sheet (Record Live Video vs Pick Video from Gallery) */}
-      {showVideoMenu && !recording && !isPeerBlocked && (
-        <div className="shrink-0 border-t border-slate-200 bg-white px-3 py-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void openLiveVideoRecorder(videoFacingMode)}
-                className="flex min-h-[44px] items-center gap-2 rounded-xl bg-[#0E7A34] px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-[#0B5D27] active:scale-95"
-              >
-                <Video className="h-4 w-4 shrink-0" />
-                <span>Gravar vídeo agora</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowVideoMenu(false);
-                  videoInputRef.current?.click();
-                }}
-                className="flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-800 transition hover:bg-slate-100 active:scale-95"
-              >
-                <Film className="h-4 w-4 shrink-0 text-[#0E7A34]" />
-                <span>Escolher vídeo da galeria</span>
-              </button>
-            </div>
+      {/* "+" Attachment Options Sheet (Arquivo, Imagem, Vídeo, Localização) */}
+      {showAttachMenu && !recording && !isPeerBlocked && (
+        <div className="shrink-0 border-t border-slate-200 bg-white px-3 py-3 shadow-[0_-6px_20px_rgba(15,23,42,0.06)] sm:px-5">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+              Anexar na conversa
+            </span>
             <button
               type="button"
-              onClick={() => setShowVideoMenu(false)}
-              aria-label="Fechar opções de vídeo"
-              className="flex h-9 w-9 items-center justify-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              onClick={() => setShowAttachMenu(false)}
+              aria-label="Fechar opções de anexo"
+              className="flex h-7 w-7 items-center justify-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-700"
             >
               <X className="h-4 w-4" />
+            </button>
+          </div>
+          <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
+            <button
+              type="button"
+              onClick={() => {
+                setShowAttachMenu(false);
+                fileInputRef.current?.click();
+              }}
+              className="flex flex-col items-center gap-1.5 rounded-2xl border border-slate-100 bg-slate-50/80 px-2 py-2.5 transition hover:border-indigo-200 hover:bg-indigo-50/70 active:scale-95"
+            >
+              <span className="flex h-11 w-11 items-center justify-center rounded-full bg-indigo-600 text-white shadow-sm">
+                <FileText className="h-5 w-5" />
+              </span>
+              <span className="text-[11px] font-bold text-slate-800">Arquivo</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowAttachMenu(false);
+                photoGalleryInputRef.current?.click();
+              }}
+              className="flex flex-col items-center gap-1.5 rounded-2xl border border-slate-100 bg-slate-50/80 px-2 py-2.5 transition hover:border-emerald-200 hover:bg-emerald-50/70 active:scale-95"
+            >
+              <span className="flex h-11 w-11 items-center justify-center rounded-full bg-[#0E7A34] text-white shadow-sm">
+                <ImageIcon className="h-5 w-5" />
+              </span>
+              <span className="text-[11px] font-bold text-slate-800">Imagem</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowAttachMenu(false);
+                videoInputRef.current?.click();
+              }}
+              className="flex flex-col items-center gap-1.5 rounded-2xl border border-slate-100 bg-slate-50/80 px-2 py-2.5 transition hover:border-purple-200 hover:bg-purple-50/70 active:scale-95"
+            >
+              <span className="flex h-11 w-11 items-center justify-center rounded-full bg-purple-600 text-white shadow-sm">
+                <Film className="h-5 w-5" />
+              </span>
+              <span className="text-[11px] font-bold text-slate-800">Vídeo</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowAttachMenu(false);
+                setShowLocationPicker(true);
+              }}
+              className="flex flex-col items-center gap-1.5 rounded-2xl border border-slate-100 bg-slate-50/80 px-2 py-2.5 transition hover:border-sky-200 hover:bg-sky-50/70 active:scale-95"
+            >
+              <span className="flex h-11 w-11 items-center justify-center rounded-full bg-[#0284C7] text-white shadow-sm">
+                <MapPin className="h-5 w-5" />
+              </span>
+              <span className="text-[11px] font-bold text-slate-800">Localização</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowAttachMenu(false);
+                setShowContactPicker(true);
+              }}
+              className="flex flex-col items-center gap-1.5 rounded-2xl border border-slate-100 bg-slate-50/80 px-2 py-2.5 transition hover:border-amber-200 hover:bg-amber-50/70 active:scale-95"
+            >
+              <span className="flex h-11 w-11 items-center justify-center rounded-full bg-amber-500 text-white shadow-sm">
+                <UserPlus className="h-5 w-5" />
+              </span>
+              <span className="text-[11px] font-bold text-slate-800">Contato</span>
             </button>
           </div>
         </div>
       )}
 
-      {/* Composer — Floating Pill Bar */}
+      {/* Camera Action Sheet (Native Camera: Tirar foto vs Gravar vídeo + Gallery fallback) */}
+      {showCameraMenu && !recording && !isPeerBlocked && (
+        <div className="shrink-0 border-t border-slate-200 bg-white px-3 py-2.5 shadow-[0_-6px_20px_rgba(15,23,42,0.06)] sm:px-5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="grid flex-1 grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={triggerNativePhotoCapture}
+                className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[#0E7A34] px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-[#0B5D27] active:scale-95"
+              >
+                <Camera className="h-4 w-4 shrink-0" />
+                <span>Tirar foto</span>
+              </button>
+              <button
+                type="button"
+                onClick={triggerNativeVideoCapture}
+                className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-[#0E7A34] transition hover:bg-emerald-100 active:scale-95"
+              >
+                <Video className="h-4 w-4 shrink-0" />
+                <span>Gravar vídeo</span>
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowCameraMenu(false)}
+              aria-label="Fechar opções da câmera"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+            <span>Câmera nativa em qualidade original (até 25 MB)</span>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCameraMenu(false);
+                  photoGalleryInputRef.current?.click();
+                }}
+                className="font-semibold text-[#0E7A34] hover:underline"
+              >
+                Foto da galeria
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCameraMenu(false);
+                  videoInputRef.current?.click();
+                }}
+                className="font-semibold text-[#0E7A34] hover:underline"
+              >
+                Vídeo da galeria
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Composer — Clean Minimal Bar (+, Input, Camera, Mic/Send) */}
       <footer className="shrink-0 border-t border-emerald-950/10 bg-white/95 px-2 pt-2 pb-safe backdrop-blur-md shadow-[0_-4px_16px_rgba(4,61,27,0.05)] sm:px-4">
-        {/* Gallery photo, video, PDF & phone audio picker */}
+        {/* General file / document picker (up to 25 MB) */}
         <input
-          ref={galleryInputRef}
+          ref={fileInputRef}
           type="file"
-          accept="image/*,video/*,audio/*,application/pdf,.pdf,.opus,.ogg,.mp3,.m4a,.aac,.wav,.amr,.3gp"
+          accept=".pdf,application/pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.rar,.xml,audio/*,.opus,.ogg,.mp3,.m4a,.aac,.wav"
           onChange={handleImagePicked}
           className="hidden"
         />
-        {/* Direct PDF picker (up to 25 MB) */}
+        {/* Direct phone image gallery picker */}
         <input
-          ref={pdfInputRef}
+          ref={photoGalleryInputRef}
           type="file"
-          accept="application/pdf,.pdf"
-          onChange={handlePdfPicked}
+          accept="image/*"
+          onChange={handleImagePicked}
           className="hidden"
         />
-        {/* Direct video picker (up to 25 MB) */}
+        {/* Direct phone video gallery picker (up to 25 MB) */}
         <input
           ref={videoInputRef}
           type="file"
@@ -4221,21 +4874,21 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
           onChange={handleVideoPicked}
           className="hidden"
         />
-        {/* Direct mobile video camera capture fallback */}
+        {/* Native device video camera capture (uses capture="environment" on mobile, native picker on desktop) */}
         <input
           ref={nativeVideoCameraRef}
           type="file"
           accept="video/*"
-          capture="environment"
+          capture={isMobileCaptureDevice() ? 'environment' : undefined}
           onChange={handleVideoPicked}
           className="hidden"
         />
-        {/* Direct mobile camera capture */}
+        {/* Native device photo camera capture (uses capture="environment" on mobile, native picker on desktop) */}
         <input
           ref={cameraInputRef}
           type="file"
           accept="image/*"
-          capture="environment"
+          capture={isMobileCaptureDevice() ? 'environment' : undefined}
           onChange={handleImagePicked}
           className="hidden"
         />
@@ -4317,19 +4970,27 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
             </button>
           </div>
         ) : (
-          <form onSubmit={handleSubmitText} className="flex w-full min-w-0 items-center gap-1 sm:gap-1.5">
+          <form onSubmit={handleSubmitText} className="flex w-full min-w-0 items-center gap-1.5 sm:gap-2">
             <button
               type="button"
-              onClick={() => setShowEmojiPicker((v) => !v)}
-              title="Emojis"
-              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition sm:h-11 sm:w-11 ${
-                showEmojiPicker
-                  ? 'bg-emerald-50 text-[#0E7A34] ring-1 ring-[#0E7A34]/30'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-[#0E7A34]'
+              onClick={() => {
+                setShowCameraMenu(false);
+                setShowAttachMenu((v) => !v);
+              }}
+              disabled={sending}
+              title="Anexar arquivo, imagem, vídeo ou localização"
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition active:scale-95 sm:h-11 sm:w-11 ${
+                showAttachMenu
+                  ? 'bg-[#0E7A34] text-white shadow-sm'
+                  : 'bg-slate-100 text-slate-700 hover:bg-emerald-50 hover:text-[#0E7A34]'
               }`}
-              aria-label="Abrir emojis"
+              aria-label="Abrir opções de anexo"
             >
-              <Smile className="h-5 w-5" />
+              <Plus
+                className={`h-5 w-5 transition-transform duration-200 ${
+                  showAttachMenu ? 'rotate-45' : ''
+                }`}
+              />
             </button>
 
             <input
@@ -4346,8 +5007,8 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                 }
               }}
               onFocus={() => {
-                setShowEmojiPicker(false);
-                setShowVideoMenu(false);
+                setShowAttachMenu(false);
+                setShowCameraMenu(false);
               }}
               onBlur={() => clearTypingIndicator()}
               placeholder="Mensagem"
@@ -4356,56 +5017,21 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
 
             <button
               type="button"
-              onClick={() => galleryInputRef.current?.click()}
-              disabled={sending}
-              title="Enviar foto, vídeo ou áudio do aparelho"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-slate-600 transition hover:bg-emerald-50 hover:text-[#0E7A34] sm:h-10 sm:w-10"
-              aria-label="Galeria de fotos e áudios"
-            >
-              <ImageIcon className="h-5 w-5" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => pdfInputRef.current?.click()}
-              disabled={sending}
-              title="Enviar arquivo PDF (até 25 MB)"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-slate-600 transition hover:bg-emerald-50 hover:text-[#0E7A34] sm:h-10 sm:w-10"
-              aria-label="Enviar PDF"
-            >
-              <FileText className="h-5 w-5" />
-            </button>
-
-            <button
-              type="button"
               onClick={() => {
-                setShowEmojiPicker(false);
-                setShowVideoMenu((v) => !v);
+                setShowAttachMenu(false);
+                setShowCameraMenu((v) => !v);
               }}
               disabled={sending}
-              title="Gravar ou enviar vídeo (até 25 MB)"
-              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition sm:h-10 sm:w-10 ${
-                showVideoMenu
+              title="Tirar foto ou gravar vídeo"
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition active:scale-95 sm:h-11 sm:w-11 ${
+                showCameraMenu
                   ? 'bg-emerald-50 text-[#0E7A34] ring-1 ring-[#0E7A34]/30'
                   : 'text-slate-600 hover:bg-emerald-50 hover:text-[#0E7A34]'
               }`}
-              aria-label="Gravar ou enviar vídeo"
+              aria-label="Câmera: tirar foto ou gravar vídeo"
             >
-              <Film className="h-5 w-5" />
+              <Camera className="h-5 w-5" />
             </button>
-
-            {!draft.trim() && (
-              <button
-                type="button"
-                onClick={() => cameraInputRef.current?.click()}
-                disabled={sending}
-                title="Tirar foto com a câmera"
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-slate-600 transition hover:bg-emerald-50 hover:text-[#0E7A34] sm:h-10 sm:w-10"
-                aria-label="Câmera"
-              >
-                <Camera className="h-5 w-5" />
-              </button>
-            )}
 
             {draft.trim() ? (
               <button
@@ -5493,6 +6119,32 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
         }}
         className="sr-only"
       />
+
+      {showLocationPicker && (
+        <LocationPickerModal
+          peerName={peer.name}
+          onClose={() => setShowLocationPicker(false)}
+          onSendLocation={handleSendSharedLocation}
+          onSendReferenceText={handleSendReferenceLocation}
+        />
+      )}
+
+      {showContactPicker && (
+        <ContactShareModal
+          peerName={peer.name}
+          savedContacts={savedContacts}
+          onClose={() => setShowContactPicker(false)}
+          onSendContacts={handleSendSharedContacts}
+        />
+      )}
+
+      {viewingLocation && (
+        <LocationViewerModal
+          location={viewingLocation.location}
+          senderName={viewingLocation.senderName}
+          onClose={() => setViewingLocation(null)}
+        />
+      )}
     </div>
   );
 };

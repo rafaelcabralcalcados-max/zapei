@@ -1,12 +1,16 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  Copy,
+  ExternalLink,
+  FileUp,
   Loader2,
   MessageSquare,
   Phone,
   RefreshCw,
   Search,
   Send,
+  Share2,
   Smartphone,
   Store,
   Trash2,
@@ -25,11 +29,16 @@ import {
 import { CategoryIcon } from '../lib/categoryIcons';
 import type { PhoneLookupResult, PublicDirectoryUser } from '../lib/firebase';
 import {
+  buildChatFiInviteMessage,
+  buildSmsInviteUrl,
+  buildWhatsAppInviteUrl,
   formatPhoneDisplay,
+  getNativeContactPickerHint,
+  getNativeContactPickerStatus,
   normalizePhoneDigits,
+  parseVCardText,
   pickRealDeviceContacts,
   shareRealZapeiInvite,
-  supportsNativeContactPicker,
 } from '../lib/phoneUtils';
 import { getContactPresenceDisplay } from '../lib/presenceUtils';
 import { BACK_PRIORITY, useSystemBackHandler } from '../lib/backNavigation';
@@ -102,20 +111,30 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
   >(null);
   const [selectedDirectorySubcategory, setSelectedDirectorySubcategory] =
     useState<string>('Todas');
+  const vcfInputRef = useRef<HTMLInputElement>(null);
   const [showAddForm, setShowAddForm] = useState(false);
+  const [showInvitePanel, setShowInvitePanel] = useState(false);
+  const [inviteFriendName, setInviteFriendName] = useState('');
+  const [inviteFriendPhone, setInviteFriendPhone] = useState('');
   const [newName, setNewName] = useState('');
   const [newPhone, setNewPhone] = useState('');
   const [busy, setBusy] = useState(false);
   const [statusFeedback, setStatusFeedback] = useState('');
+  const [statusFeedbackTone, setStatusFeedbackTone] = useState<'success' | 'info' | 'error'>(
+    'success'
+  );
   const [liveLookupBusy, setLiveLookupBusy] = useState(false);
   const [liveLookupResult, setLiveLookupResult] = useState<PhoneLookupResult | null>(null);
   const [liveLookupCheckedPhone, setLiveLookupCheckedPhone] = useState('');
 
-  const hasNativePicker = supportsNativeContactPicker();
+  const pickerStatus = getNativeContactPickerStatus();
 
   useSystemBackHandler(
-    showAddForm,
-    () => setShowAddForm(false),
+    showAddForm || showInvitePanel,
+    () => {
+      setShowAddForm(false);
+      setShowInvitePanel(false);
+    },
     BACK_PRIORITY.PANEL_SUBTAB
   );
   useSystemBackHandler(
@@ -339,20 +358,74 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
   ]);
 
   const handleNativeDeviceSync = async () => {
-    setBusy(true);
     setStatusFeedback('');
+    if (pickerStatus !== 'supported') {
+      setStatusFeedbackTone('info');
+      setStatusFeedback(getNativeContactPickerHint(pickerStatus));
+      return;
+    }
+    setBusy(true);
     try {
       const picked = await pickRealDeviceContacts();
       if (picked.length === 0) {
-        setStatusFeedback('Nenhum contato selecionado da agenda do celular.');
+        setStatusFeedbackTone('info');
+        setStatusFeedback('Nenhum contato com número válido foi selecionado da agenda do celular.');
         return;
       }
       const res = await onImportBatchContacts(picked);
+      setStatusFeedbackTone('success');
       setStatusFeedback(
-        `${res.total} contato(s) selecionado(s) · ${res.matched} encontrado(s) no ChatFi.`
+        `${res.total} contato(s) importado(s) · ${res.matched} já está(ão) no ChatFi.${
+          res.total > res.matched ? ' Você pode convidar os demais abaixo!' : ''
+        }`
+      );
+    } catch (err) {
+      const code = err instanceof Error ? err.message : '';
+      if (code === 'IFRAME_CONTACT_PICKER_BLOCKED') {
+        setStatusFeedbackTone('info');
+        setStatusFeedback(getNativeContactPickerHint('iframe_blocked'));
+      } else if (code === 'UNSUPPORTED_IOS_PICKER') {
+        setStatusFeedbackTone('info');
+        setStatusFeedback(getNativeContactPickerHint('unsupported_ios'));
+      } else if (code === 'UNSUPPORTED_CONTACT_PICKER') {
+        setStatusFeedbackTone('info');
+        setStatusFeedback(getNativeContactPickerHint('unsupported_browser'));
+      } else if (code === 'USER_CANCELLED_CONTACT_PICKER') {
+        setStatusFeedbackTone('info');
+        setStatusFeedback('Seleção da agenda cancelada.');
+      } else {
+        setStatusFeedbackTone('info');
+        setStatusFeedback(
+          'Não foi possível abrir a agenda nativa neste navegador. Use "Importar .vcf" ou "+ Novo contato".'
+        );
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleImportVcfContacts = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBusy(true);
+    setStatusFeedback('');
+    try {
+      const content = await file.text();
+      const parsed = parseVCardText(content);
+      if (parsed.length === 0) {
+        setStatusFeedbackTone('error');
+        setStatusFeedback('Nenhum contato com telefone válido foi encontrado neste arquivo .vcf.');
+        return;
+      }
+      const res = await onImportBatchContacts(parsed);
+      setStatusFeedbackTone('success');
+      setStatusFeedback(
+        `${res.total} contato(s) importado(s) do .vcf · ${res.matched} encontrado(s) no ChatFi.`
       );
     } catch {
-      setStatusFeedback('Use a busca por nome abaixo para encontrar quem já está no ChatFi.');
+      setStatusFeedbackTone('error');
+      setStatusFeedback('Não foi possível ler o arquivo .vcf selecionado.');
     } finally {
       setBusy(false);
     }
@@ -363,6 +436,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
     setStatusFeedback('');
     try {
       const matched = await onResyncContacts();
+      setStatusFeedbackTone('success');
       setStatusFeedback(
         `Lista atualizada: ${matched} contato(s) ativo(s) no ChatFi.`
       );
@@ -378,6 +452,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
     setStatusFeedback('');
     try {
       const res = await onSaveContact(newName.trim(), newPhone.trim());
+      setStatusFeedbackTone('success');
       setStatusFeedback(
         res.matched
           ? `${newName.trim()} salvo e encontrado no ChatFi (${res.matchedName})!`
@@ -394,10 +469,21 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
   const handleInvite = async (contact: Contact) => {
     const outcome = await shareRealZapeiInvite(contact.name, contact.phone);
     await onMarkInvited(contact.id);
+    setStatusFeedbackTone('success');
     setStatusFeedback(
       outcome === 'shared'
         ? `Convite compartilhado com ${contact.name}.`
         : `Link de convite copiado para enviar para ${contact.name} (${contact.phone}).`
+    );
+  };
+
+  const handleQuickInviteSubmit = async () => {
+    const outcome = await shareRealZapeiInvite(inviteFriendName.trim(), inviteFriendPhone.trim());
+    setStatusFeedbackTone('success');
+    setStatusFeedback(
+      outcome === 'shared'
+        ? 'Convite para o ChatFi compartilhado!'
+        : 'Mensagem e link de convite copiados! Cole na conversa para enviar.'
     );
   };
 
@@ -409,21 +495,46 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
           <div>
             <h1 className="text-lg font-bold text-slate-900">Contatos</h1>
             <p className="text-xs text-slate-500">
-              Apenas seus contatos salvos aparecem aqui. Importe sua agenda ou adicione um telefone ou Linha Virtual (CFI-...).
+              Importe sua agenda do celular, adicione um número ou convide amigos para o ChatFi.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {hasNativePicker && (
-              <button
-                type="button"
-                onClick={() => void handleNativeDeviceSync()}
-                disabled={busy}
-                className="flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#0E7A34] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#0B5D27] disabled:opacity-50"
-              >
-                <Smartphone className="h-4 w-4" />
-                Agenda do celular
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => void handleNativeDeviceSync()}
+              disabled={busy}
+              className="flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#0E7A34] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#0B5D27] disabled:opacity-50"
+            >
+              <Smartphone className="h-4 w-4" />
+              Agenda do celular
+            </button>
+            <button
+              type="button"
+              onClick={() => vcfInputRef.current?.click()}
+              disabled={busy}
+              className="flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+            >
+              <FileUp className="h-4 w-4" />
+              Importar .vcf
+            </button>
+            <input
+              ref={vcfInputRef}
+              type="file"
+              accept=".vcf,text/vcard,text/x-vcard"
+              onChange={(e) => void handleImportVcfContacts(e)}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                setShowInvitePanel((v) => !v);
+                setShowAddForm(false);
+              }}
+              className="flex min-h-[42px] items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 transition hover:bg-amber-100"
+            >
+              <Share2 className="h-4 w-4" />
+              Convidar para o ChatFi
+            </button>
             {contacts.length > 0 && (
               <button
                 type="button"
@@ -437,7 +548,10 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
             )}
             <button
               type="button"
-              onClick={() => setShowAddForm((v) => !v)}
+              onClick={() => {
+                setShowAddForm((v) => !v);
+                setShowInvitePanel(false);
+              }}
               className="flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#0D2B3E] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#143d57]"
             >
               <UserPlus className="h-4 w-4" />
@@ -447,8 +561,113 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
         </div>
 
         {statusFeedback && (
-          <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-[#0E7A34]">
-            {statusFeedback}
+          <div
+            className={`mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium ${
+              statusFeedbackTone === 'error'
+                ? 'border-red-200 bg-red-50 text-red-700'
+                : statusFeedbackTone === 'info'
+                  ? 'border-amber-200 bg-amber-50 text-amber-900'
+                  : 'border-emerald-200 bg-emerald-50 text-[#0E7A34]'
+            }`}
+          >
+            <span>{statusFeedback}</span>
+            {pickerStatus === 'iframe_blocked' && statusFeedbackTone === 'info' && (
+              <a
+                href={typeof window !== 'undefined' ? window.location.href : '#'}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-amber-700"
+              >
+                <ExternalLink className="h-3 w-3" />
+                Abrir fora da prévia
+              </a>
+            )}
+          </div>
+        )}
+
+        {/* Quick Invite Someone to ChatFi Panel */}
+        {showInvitePanel && (
+          <div className="mt-4 space-y-3 rounded-2xl border border-amber-200 bg-amber-50/70 p-4">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  Convidar pessoa para o ChatFi
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-600">
+                  Envie o link do ChatFi por WhatsApp, SMS ou compartilhamento nativo do celular.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowInvitePanel(false)}
+                aria-label="Fechar convite"
+                className="flex h-7 w-7 items-center justify-center rounded-full text-slate-500 hover:bg-amber-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <input
+                type="text"
+                value={inviteFriendName}
+                onChange={(e) => setInviteFriendName(e.target.value)}
+                placeholder="Nome da pessoa (opcional)"
+                className="h-10 rounded-xl border border-amber-200 bg-white px-3 text-xs text-slate-900 focus:border-[#0E7A34] focus:outline-none"
+              />
+              <input
+                type="tel"
+                value={inviteFriendPhone}
+                onChange={(e) => setInviteFriendPhone(e.target.value)}
+                placeholder="Telefone com DDD (opcional)"
+                className="h-10 rounded-xl border border-amber-200 bg-white px-3 text-xs text-slate-900 focus:border-[#0E7A34] focus:outline-none"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleQuickInviteSubmit()}
+                className="flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#0E7A34] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#0B5D27]"
+              >
+                <Share2 className="h-3.5 w-3.5" />
+                Compartilhar convite
+              </button>
+              <a
+                href={buildWhatsAppInviteUrl(inviteFriendName, inviteFriendPhone)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-50"
+              >
+                <Send className="h-3.5 w-3.5" />
+                Enviar por WhatsApp
+              </a>
+              <a
+                href={buildSmsInviteUrl(inviteFriendName, inviteFriendPhone)}
+                className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              >
+                <MessageSquare className="h-3.5 w-3.5" />
+                Enviar por SMS
+              </a>
+              <button
+                type="button"
+                onClick={async () => {
+                  const text = buildChatFiInviteMessage(inviteFriendName);
+                  try {
+                    await navigator.clipboard.writeText(text);
+                    setStatusFeedbackTone('success');
+                    setStatusFeedback('Texto e link de convite copiados!');
+                  } catch {
+                    setStatusFeedbackTone('info');
+                    setStatusFeedback(text);
+                  }
+                }}
+                className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                Copiar link
+              </button>
+            </div>
           </div>
         )}
 
@@ -1027,7 +1246,18 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                   </div>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-1.5">
+                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                  <a
+                    href={buildWhatsAppInviteUrl(contact.name, contact.phone)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => void onMarkInvited(contact.id)}
+                    title={`Convidar ${contact.name} pelo WhatsApp`}
+                    className="flex min-h-[38px] items-center gap-1 rounded-lg bg-[#0E7A34] px-2.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[#0B5D27]"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    WhatsApp
+                  </a>
                   <button
                     type="button"
                     onClick={() => void handleInvite(contact)}
@@ -1040,11 +1270,11 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                     {contact.invited ? (
                       <>
                         <Check className="h-3.5 w-3.5" />
-                        Reenviar convite
+                        Reenviar
                       </>
                     ) : (
                       <>
-                        <Send className="h-3.5 w-3.5" />
+                        <Share2 className="h-3.5 w-3.5" />
                         Convidar
                       </>
                     )}

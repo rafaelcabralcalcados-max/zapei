@@ -300,6 +300,41 @@ export async function getLocalMediaObjectUrlsForChat(
 }
 
 /**
+ * Returns every locally stored media record in IndexedDB (for backup & export).
+ */
+export async function getAllLocalMediaRecords(): Promise<LocalMediaRecord[]> {
+  const db = await openMediaDb();
+  if (!db) return [];
+
+  return new Promise<LocalMediaRecord[]>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).getAll();
+      req.onsuccess = () => {
+        const rows = Array.isArray(req.result) ? (req.result as LocalMediaRecord[]) : [];
+        rows.sort((a, b) => a.savedAtMs - b.savedAtMs);
+        resolve(rows);
+      };
+      req.onerror = () => resolve([]);
+    } catch {
+      resolve([]);
+    }
+  });
+}
+
+/**
+ * Returns the set of all messageIds currently saved in local IndexedDB media cache.
+ */
+export async function getExistingLocalMediaIds(): Promise<Set<string>> {
+  const all = await getAllLocalMediaRecords();
+  const ids = new Set<string>();
+  for (const item of all) {
+    ids.add(item.messageId);
+  }
+  return ids;
+}
+
+/**
  * Computes total on-device storage occupied by Zapei media in IndexedDB,
  * broken down by media type and by conversation (sorted largest first).
  */

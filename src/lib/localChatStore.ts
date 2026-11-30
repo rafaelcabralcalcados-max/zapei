@@ -223,6 +223,55 @@ export async function loadLocalChatMessages(
     .map(({ storageKey: _sk, ownerUid: _ou, ...msg }) => msg);
 }
 
+export async function loadAllLocalMessagesForOwner(
+  ownerUid: string
+): Promise<StoredLocalMessage[]> {
+  if (!ownerUid) return [];
+  const merged = new Map<string, StoredLocalMessage>();
+
+  // Include any in-memory cached messages for this owner
+  for (const [key, map] of messagesCacheByKey.entries()) {
+    if (!key.startsWith(`${ownerUid}::`)) continue;
+    for (const msg of map.values()) {
+      merged.set(msg.id, msg);
+    }
+  }
+
+  const db = await openChatDb();
+  if (db) {
+    const records = await new Promise<StoredLocalMessage[]>((resolve) => {
+      try {
+        const tx = db.transaction(STORE_MESSAGES, 'readonly');
+        const idx = tx.objectStore(STORE_MESSAGES).index('by_owner');
+        const req = idx.getAll(ownerUid);
+        req.onsuccess = () =>
+          resolve(Array.isArray(req.result) ? (req.result as StoredLocalMessage[]) : []);
+        req.onerror = () => resolve([]);
+      } catch {
+        resolve([]);
+      }
+    });
+    for (const r of records) {
+      if (!merged.has(r.id)) {
+        merged.set(r.id, r);
+      }
+    }
+  }
+
+  return Array.from(merged.values()).sort(
+    (a, b) => a.createdAtMs - b.createdAtMs || a.id.localeCompare(b.id)
+  );
+}
+
+export async function getExistingLocalMessageIds(ownerUid: string): Promise<Set<string>> {
+  const all = await loadAllLocalMessagesForOwner(ownerUid);
+  const ids = new Set<string>();
+  for (const m of all) {
+    ids.add(m.id);
+  }
+  return ids;
+}
+
 export function subscribeLocalChatThreads(
   ownerUid: string,
   callback: ThreadsListener

@@ -19,6 +19,7 @@ import type { PolicyConsentRecord } from '../lib/policyConsent';
 import { sanitizeStatusMessage } from '../lib/presenceUtils';
 import type { CommercialMode, ConnectedDevice, UserProfile } from '../types/zapei';
 import { AppearanceSettingsCard } from './AppearanceSettingsCard';
+import { BackupAndExportCard } from './BackupAndExportCard';
 import { ConnectedDevicesCard } from './ConnectedDevicesCard';
 import { CustomSoundsCard } from './CustomSoundsCard';
 import { PrivacyAndPermissionsCard } from './PrivacyAndPermissionsCard';
@@ -567,6 +568,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         devices={connectedDevices}
         currentDeviceId={currentDeviceId}
         onDisconnectDevice={onDisconnectDevice}
+      />
+
+      {/* Portable Backup & Export with Category Selection + Cross-Device Restore */}
+      <BackupAndExportCard
+        ownerUid={profile.uid}
+        ownerName={profile.name}
+        onNotify={onNotify}
       />
 
       {/* WhatsApp-Style Local Media Storage Manager (IndexedDB per chat + manual cleanup) */}

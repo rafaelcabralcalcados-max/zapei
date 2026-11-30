@@ -5843,6 +5843,51 @@ export default function App() {
                     onPreviewAvatar={setAvatarPreview}
                     messages={mergedActiveMessages}
                     forwardTargets={forwardTargets}
+                    savedContacts={contacts.map((c) => ({
+                      id: c.id,
+                      name: c.name,
+                      phone: c.phone,
+                      matchedUid: c.matchedUid,
+                    }))}
+                    onSaveSharedContact={async (contact) => {
+                      const res = await saveRealContactToPhonebook({
+                        ownerId: profile.uid,
+                        name: contact.name,
+                        phone: contact.phone,
+                      });
+                      showToast(
+                        res.matched
+                          ? `${contact.name} salvo na agenda e encontrado no ChatFi!`
+                          : `${contact.name} salvo na sua agenda do ChatFi!`
+                      );
+                      return { matched: res.matched };
+                    }}
+                    onStartChatWithSharedContact={async (contact) => {
+                      const found = await lookupRegisteredUserByPhone(contact.phone);
+                      if (found) {
+                        void saveRealContactToPhonebook({
+                          ownerId: profile.uid,
+                          name: contact.name || found.displayName,
+                          phone: contact.phone,
+                        }).catch(() => {});
+                        await openChatWithPeer({
+                          uid: found.uid,
+                          name: contact.name || found.displayName,
+                          initials: found.initials,
+                          avatarBg: found.avatarColor,
+                          avatarUrl: found.avatarUrl,
+                          phone: formatPhoneDisplay(contact.phone),
+                          role: found.role,
+                          hasStorefront: found.hasStorefront,
+                          storefrontName: found.storefrontName,
+                          deliveryPolicyLabel: found.deliveryPolicy.label,
+                        });
+                        return;
+                      }
+                      showToast(
+                        `${contact.name} ainda não usa o ChatFi. Toque em "Salvar" ou ".vcf" para guardar o número.`
+                      );
+                    }}
                     isOffline={!isOnline}
                     pendingCount={
                       pendingOutboxByChatId.get(
@@ -5971,6 +6016,15 @@ export default function App() {
                     }}
                     onSendPdf={async (pdfBlob, fileName) => {
                       const cleanName = (fileName || 'Documento.pdf').trim().slice(0, 120);
+                      const resolvedDocMime =
+                        pdfBlob.type && pdfBlob.type.trim()
+                          ? pdfBlob.type
+                          : cleanName.toLowerCase().endsWith('.pdf')
+                            ? 'application/pdf'
+                            : 'application/octet-stream';
+                      const isPdfDoc =
+                        resolvedDocMime === 'application/pdf' ||
+                        cleanName.toLowerCase().endsWith('.pdf');
                       if (!isOnline) {
                         if (pdfBlob.size <= 330 * 1024) {
                           const dataUrl = await blobToDataUrl(pdfBlob);
@@ -5983,16 +6037,20 @@ export default function App() {
                               type: 'image',
                               text: cleanName,
                               mediaUrl: dataUrl,
-                              mediaMimeType: 'application/pdf',
-                              pushPreviewText: `PDF: ${cleanName}`,
+                              mediaMimeType: resolvedDocMime,
+                              pushPreviewText: `${isPdfDoc ? 'PDF' : 'Arquivo'}: ${cleanName}`,
                               pushMessageType: 'image',
                             },
                             authUser
                           );
-                          showToast('PDF salvo na fila — será enviado assim que o sinal voltar.');
+                          showToast(
+                            `${isPdfDoc ? 'PDF' : 'Arquivo'} salvo na fila — será enviado assim que o sinal voltar.`
+                          );
                           return;
                         }
-                        throw new Error('Sem conexão para enviar este PDF. Tente novamente quando o sinal voltar.');
+                        throw new Error(
+                          `Sem conexão para enviar este ${isPdfDoc ? 'PDF' : 'arquivo'}. Tente novamente quando o sinal voltar.`
+                        );
                       }
                       await sendMediaWithTransitBridge({
                         myUid: profile.uid,
@@ -6001,7 +6059,7 @@ export default function App() {
                         recipientName: selectedPeer.name,
                         mediaType: 'image',
                         blob: pdfBlob,
-                        mimeType: 'application/pdf',
+                        mimeType: resolvedDocMime,
                         fileName: cleanName,
                         caption: cleanName,
                         authUser,

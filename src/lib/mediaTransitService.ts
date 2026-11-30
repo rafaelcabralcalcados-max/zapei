@@ -224,7 +224,7 @@ export async function sendMediaWithTransitBridge(
             body: blob,
           }
         ),
-        mediaType === 'video' ? 45000 : 12000,
+        mediaType === 'video' ? 60000 : blob.size > 2 * 1024 * 1024 ? 35000 : 15000,
         'Same-origin transit upload timeout'
       );
       if (res.ok) {
