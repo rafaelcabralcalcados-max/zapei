@@ -126,6 +126,13 @@ import {
 } from './lib/presenceUtils';
 import { getOrCreateLocalDeviceInfo, isVirtualLineFormat } from './lib/cpfAndDeviceUtils';
 import {
+  deleteLocalPhonebookContact,
+  markLocalPhonebookContactInvited,
+  mergePhonebookContacts,
+  readLocalPhonebookContacts,
+  upsertLocalPhonebookBatch,
+} from './lib/localContactsStore';
+import {
   answerRealIncomingCall,
   installAudioUnlockListeners,
   playMessageNotificationSound,
@@ -372,8 +379,13 @@ export default function App() {
   >('catalog');
   const [toastMessage, setToastMessage] = useState('');
 
-  // Real-time Firestore Collections
-  const [contacts, setContacts] = useState<Contact[]>([]);
+  // Real-time Firestore + Local Phonebook Collections
+  const [remoteContacts, setRemoteContacts] = useState<Contact[]>([]);
+  const [localContacts, setLocalContacts] = useState<Contact[]>([]);
+  const contacts = useMemo(
+    () => mergePhonebookContacts(remoteContacts, localContacts),
+    [remoteContacts, localContacts]
+  );
   const [directoryUsers, setDirectoryUsers] = useState<PublicDirectoryUser[]>([]);
   const [chats, setChats] = useState<ChatThreadSummary[]>([]);
   const [calls, setCalls] = useState<CallSessionRecord[]>([]);
@@ -611,7 +623,8 @@ export default function App() {
         setPendingIncomingAuthRequests([]);
         hasSeenSelfInDevicesRef.current = false;
         checkedDeviceUidRef.current = null;
-        setContacts([]);
+        setRemoteContacts([]);
+        setLocalContacts([]);
         setChats([]);
         setDeletedForMeIds(new Set());
         setDeletedForAllMap(new Map());
@@ -964,8 +977,9 @@ export default function App() {
     chatsHydratedRef.current = false;
     seenChatSigRef.current.clear();
     setDismissedCallIds(getDismissedCallIds(uid));
+    setLocalContacts(readLocalPhonebookContacts(uid));
     const unsubs = [
-      subscribeUserContacts(uid, setContacts),
+      subscribeUserContacts(uid, setRemoteContacts),
       subscribePublicDirectory(uid, setDirectoryUsers),
       subscribeUserChats(uid, setChats),
       subscribeLocalChatThreads(uid, setLocalThreads),
@@ -5850,17 +5864,24 @@ export default function App() {
                       matchedUid: c.matchedUid,
                     }))}
                     onSaveSharedContact={async (contact) => {
-                      const res = await saveRealContactToPhonebook({
+                      const batch = await upsertLocalPhonebookBatch({
+                        ownerId: profile.uid,
+                        entries: [{ name: contact.name, phone: contact.phone }],
+                        lookupPhone: lookupRegisteredUserByPhone,
+                      });
+                      setLocalContacts(batch.contacts);
+                      void saveRealContactToPhonebook({
                         ownerId: profile.uid,
                         name: contact.name,
                         phone: contact.phone,
-                      });
+                      }).catch(() => {});
+                      const matched = batch.matched > 0;
                       showToast(
-                        res.matched
+                        matched
                           ? `${contact.name} salvo na agenda e encontrado no ChatFi!`
                           : `${contact.name} salvo na sua agenda do ChatFi!`
                       );
-                      return { matched: res.matched };
+                      return { matched };
                     }}
                     onStartChatWithSharedContact={async (contact) => {
                       const found = await lookupRegisteredUserByPhone(contact.phone);
@@ -6365,24 +6386,50 @@ export default function App() {
                   type
                 );
               }}
-              onSaveContact={(name, phone) =>
-                saveRealContactToPhonebook({ ownerId: profile.uid, name, phone })
-              }
-              onImportBatchContacts={async (entries) => {
-                let matched = 0;
-                for (const entry of entries) {
-                  const res = await saveRealContactToPhonebook({
-                    ownerId: profile.uid,
-                    name: entry.name,
-                    phone: entry.phone,
-                  });
-                  if (res.matched) matched += 1;
-                }
-                return { total: entries.length, matched };
+              onSaveContact={async (name, phone) => {
+                const batch = await upsertLocalPhonebookBatch({
+                  ownerId: profile.uid,
+                  entries: [{ name, phone }],
+                  lookupPhone: lookupRegisteredUserByPhone,
+                });
+                setLocalContacts(batch.contacts);
+                void saveRealContactToPhonebook({
+                  ownerId: profile.uid,
+                  name,
+                  phone,
+                }).catch(() => {});
+                return {
+                  matched: batch.matched > 0,
+                  matchedName: batch.matched > 0 ? name : undefined,
+                };
               }}
-              onResyncContacts={() => resyncAllPhonebookContacts(profile.uid, contacts)}
-              onMarkInvited={(contactId) => markContactInvited(profile.uid, contactId)}
-              onDeleteContact={(contactId) => deletePhonebookContact(profile.uid, contactId)}
+              onImportBatchContacts={async (entries) => {
+                const batch = await upsertLocalPhonebookBatch({
+                  ownerId: profile.uid,
+                  entries,
+                  lookupPhone: lookupRegisteredUserByPhone,
+                });
+                setLocalContacts(batch.contacts);
+                return { total: batch.total, matched: batch.matched };
+              }}
+              onResyncContacts={async () => {
+                const batch = await upsertLocalPhonebookBatch({
+                  ownerId: profile.uid,
+                  entries: contacts.map((c) => ({ name: c.name, phone: c.phone })),
+                  lookupPhone: lookupRegisteredUserByPhone,
+                });
+                setLocalContacts(batch.contacts);
+                return batch.matched;
+              }}
+              onMarkInvited={async (contactId) => {
+                setLocalContacts(markLocalPhonebookContactInvited(profile.uid, contactId));
+                void markContactInvited(profile.uid, contactId).catch(() => {});
+              }}
+              onDeleteContact={async (contactId) => {
+                setLocalContacts(deleteLocalPhonebookContact(profile.uid, contactId));
+                setRemoteContacts((prev) => prev.filter((c) => c.id !== contactId));
+                void deletePhonebookContact(profile.uid, contactId).catch(() => {});
+              }}
               onOpenDirectFoundChat={async (found, rawPhone) => {
                 void saveRealContactToPhonebook({
                   ownerId: profile.uid,
