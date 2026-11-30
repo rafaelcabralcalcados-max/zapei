@@ -29,6 +29,11 @@ import {
 import { CategoryIcon } from '../lib/categoryIcons';
 import type { PhoneLookupResult, PublicDirectoryUser } from '../lib/firebase';
 import {
+  deduplicateContactsList,
+  getContactDedupKeys,
+  normalizeContactIdentifier,
+} from '../lib/localContactsStore';
+import {
   buildSmsInviteUrl,
   buildWhatsAppInviteUrl,
   formatPhoneDisplay,
@@ -51,23 +56,59 @@ function normalizeSearchText(value: string): string {
     .trim();
 }
 
+export interface ConversationPeerOption {
+  uid: string;
+  name: string;
+  initials: string;
+  avatarBg: string;
+  avatarUrl?: string;
+  phone?: string;
+  virtualLine?: string;
+  role: 'normal' | 'reseller' | 'manufacturer';
+  hasStorefront: boolean;
+  storefrontName?: string;
+  deliveryPolicyLabel?: string;
+  ratingAverage?: number;
+  ratingCount?: number;
+}
+
+export interface SaveContactOutcome {
+  matched: boolean;
+  matchedName?: string;
+  status?: 'added' | 'merged' | 'skipped';
+  existingName?: string;
+}
+
+export interface BatchImportOutcome {
+  total: number;
+  added?: number;
+  merged?: number;
+  skipped?: number;
+  matched: number;
+  inFileDuplicates?: number;
+}
+
 interface ContactsViewProps {
   currentUserUid: string;
   contacts: Contact[];
+  conversationPeers?: ConversationPeerOption[];
   directoryUsers: PublicDirectoryUser[];
   products?: Product[];
   connections?: FactoryConnection[];
   onLookupPhone: (rawPhone: string) => Promise<PhoneLookupResult | null>;
-  onSaveContact: (name: string, phone: string) => Promise<{ matched: boolean; matchedName?: string }>;
+  onSaveContact: (name: string, phone: string) => Promise<SaveContactOutcome>;
   onImportBatchContacts: (
     entries: Array<{ name: string; phone: string }>
-  ) => Promise<{ total: number; matched: number }>;
+  ) => Promise<BatchImportOutcome>;
   onResyncContacts: () => Promise<number>;
   onMarkInvited: (contactId: string) => Promise<void>;
   onDeleteContact: (contactId: string) => Promise<void>;
   onOpenChat: (contact: Contact, avatarUrl?: string) => void;
   onOpenStorefront: (contact: Contact) => void;
   onStartCall: (contact: Contact, type: 'audio' | 'video', avatarUrl?: string) => void;
+  onOpenConversationPeerChat?: (peer: ConversationPeerOption) => void;
+  onOpenConversationPeerStorefront?: (peer: ConversationPeerOption) => void;
+  onStartConversationPeerCall?: (peer: ConversationPeerOption, type: 'audio' | 'video') => void;
   onOpenDirectoryChat?: (user: PublicDirectoryUser) => void;
   onOpenDirectoryStorefront?: (user: PublicDirectoryUser) => void;
   onStartDirectoryCall?: (user: PublicDirectoryUser, type: 'audio' | 'video') => void;
@@ -81,9 +122,62 @@ interface ContactsViewProps {
   onPreviewAvatar?: (target: AvatarPreviewTarget) => void;
 }
 
+function formatBatchImportFeedback(res: BatchImportOutcome): {
+  tone: 'success' | 'info';
+  text: string;
+} {
+  const added = res.added ?? res.total;
+  const merged = res.merged ?? 0;
+  const skipped = res.skipped ?? 0;
+  const inFileDups = res.inFileDuplicates ?? 0;
+  const existingTotal = merged + skipped;
+
+  if (added === 0 && merged === 0 && skipped > 0) {
+    return {
+      tone: 'info',
+      text:
+        skipped === 1
+          ? 'Este contato já estava na sua lista e foi ignorado para evitar duplicata.'
+          : `Todos os ${skipped} contatos já estavam na sua lista e foram ignorados sem criar duplicatas.`,
+    };
+  }
+
+  if (added === 0 && merged > 0) {
+    return {
+      tone: 'info',
+      text: `Nenhum contato novo — ${merged} contato(s) já existente(s) mesclado(s)${
+        skipped > 0 ? ` e ${skipped} ignorado(s)` : ''
+      } sem duplicar.`,
+    };
+  }
+
+  const parts: string[] = [];
+  parts.push(`${added} novo(s) contato(s) adicionado(s)`);
+  if (existingTotal > 0) {
+    const label =
+      merged > 0 && skipped > 0
+        ? `${merged} mesclado(s) e ${skipped} ignorado(s)`
+        : merged > 0
+          ? `${merged} já existente(s) mesclado(s)`
+          : `${skipped} já existente(s) ignorado(s)`;
+    parts.push(`${label} sem duplicar`);
+  }
+  if (res.matched > 0) {
+    parts.push(`${res.matched} no ChatFi`);
+  }
+  if (inFileDups > 0) {
+    parts.push(`${inFileDups} repetido(s) no arquivo ignorado(s)`);
+  }
+  return {
+    tone: 'success',
+    text: `${parts.join(' · ')}.`,
+  };
+}
+
 export const ContactsView: React.FC<ContactsViewProps> = ({
   currentUserUid,
   contacts,
+  conversationPeers = [],
   directoryUsers,
   products = [],
   connections = [],
@@ -96,6 +190,9 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
   onOpenChat,
   onOpenStorefront,
   onStartCall,
+  onOpenConversationPeerChat,
+  onOpenConversationPeerStorefront,
+  onStartConversationPeerCall,
   onOpenDirectoryChat,
   onOpenDirectoryStorefront,
   onOpenDirectFoundChat,
@@ -116,6 +213,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
   const [newName, setNewName] = useState('');
   const [newPhone, setNewPhone] = useState('');
   const [busy, setBusy] = useState(false);
+  const [savingPeerUid, setSavingPeerUid] = useState<string | null>(null);
   const [statusFeedback, setStatusFeedback] = useState('');
   const [statusFeedbackTone, setStatusFeedbackTone] = useState<'success' | 'info' | 'error'>(
     'success'
@@ -156,9 +254,29 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
     return map;
   }, [directoryUsers]);
 
+  // Defensive UI-level strict deduplication of saved/imported contacts
+  const dedupedContacts = useMemo(() => deduplicateContactsList(contacts), [contacts]);
+
+  // Canonical key set of every saved/imported contact (uid + normalized digits + virtual line + phoneHash)
+  const savedContactCanonicalKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of dedupedContacts) {
+      const dir = c.matchedUid ? directoryByUid.get(c.matchedUid) : undefined;
+      for (const k of getContactDedupKeys({
+        phone: c.phone,
+        phoneHash: c.phoneHash,
+        matchedUid: c.matchedUid,
+        virtualLine: dir?.virtualLine,
+      })) {
+        set.add(k);
+      }
+    }
+    return set;
+  }, [dedupedContacts, directoryByUid]);
+
   const searchDigits = search.replace(/\D/g, '');
   const trimmedSearchUpper = search.trim().toUpperCase();
-  const looksLikeVirtualLineQuery = /^(CFI|ZAP)-\d{4}-\d{4}$/.test(trimmedSearchUpper);
+  const looksLikeVirtualLineQuery = /^(CFI|ZAP)-?\d{4}-?\d{4}$/.test(trimmedSearchUpper);
   const looksLikePhoneQuery =
     looksLikeVirtualLineQuery ||
     (searchDigits.length >= 10 && !/[a-zA-ZÀ-ÿ]/.test(search.trim()));
@@ -179,11 +297,12 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
     let cancelled = false;
     setLiveLookupBusy(true);
     const timer = window.setTimeout(async () => {
-      const label = looksLikeVirtualLineQuery
-        ? trimmedSearchUpper
-        : formatPhoneDisplay(search);
+      const canonicalInfo = normalizeContactIdentifier(search);
+      const label = canonicalInfo.display || formatPhoneDisplay(search);
       try {
-        const found = await onLookupPhone(looksLikeVirtualLineQuery ? trimmedSearchUpper : search);
+        const found = await onLookupPhone(
+          canonicalInfo.kind === 'vline' ? canonicalInfo.canonical : search
+        );
         if (cancelled) return;
         setLiveLookupResult(found && found.uid !== currentUserUid ? found : null);
         setLiveLookupCheckedPhone(label);
@@ -205,26 +324,31 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
     search,
     looksLikePhoneQuery,
     looksLikeVirtualLineQuery,
-    trimmedSearchUpper,
     currentUserUid,
     onLookupPhone,
   ]);
 
   const normalizedQuery = normalizeSearchText(search);
 
-  const filtered = contacts.filter((c) => {
-    if (!normalizedQuery) return true;
-    const dir = c.matchedUid ? directoryByUid.get(c.matchedUid) : undefined;
-    return (
-      normalizeSearchText(c.name).includes(normalizedQuery) ||
-      c.phone.toLowerCase().includes(normalizedQuery) ||
-      normalizeSearchText(c.storefrontName || '').includes(normalizedQuery) ||
-      (dir ? normalizeSearchText(dir.displayName).includes(normalizedQuery) : false) ||
-      (dir?.virtualLine
-        ? normalizeSearchText(dir.virtualLine).includes(normalizedQuery)
-        : false)
-    );
-  });
+  const filtered = useMemo(
+    () =>
+      dedupedContacts.filter((c) => {
+        if (!normalizedQuery) return true;
+        const dir = c.matchedUid ? directoryByUid.get(c.matchedUid) : undefined;
+        const qDigits = search.replace(/\D/g, '');
+        return (
+          normalizeSearchText(c.name).includes(normalizedQuery) ||
+          c.phone.toLowerCase().includes(normalizedQuery) ||
+          (qDigits.length >= 4 && normalizePhoneDigits(c.phone).includes(qDigits)) ||
+          normalizeSearchText(c.storefrontName || '').includes(normalizedQuery) ||
+          (dir ? normalizeSearchText(dir.displayName).includes(normalizedQuery) : false) ||
+          (dir?.virtualLine
+            ? normalizeSearchText(dir.virtualLine).includes(normalizedQuery)
+            : false)
+        );
+      }),
+    [dedupedContacts, directoryByUid, normalizedQuery, search]
+  );
 
   const onZapeiContacts = useMemo(
     () =>
@@ -241,6 +365,55 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
         .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR')),
     [filtered]
   );
+
+  // Safe, separate list of people from already-started conversations who are NOT already in saved/imported contacts
+  const unlistedConversationPeers = useMemo(() => {
+    const seenPeerKeys = new Set<string>();
+    const list: ConversationPeerOption[] = [];
+    const qDigits = search.replace(/\D/g, '');
+
+    for (const peer of conversationPeers) {
+      if (!peer.uid || peer.uid === currentUserUid) continue;
+      const dir = directoryByUid.get(peer.uid);
+      const peerVline = peer.virtualLine || dir?.virtualLine;
+      const peerKeys = getContactDedupKeys({
+        phone: peer.phone || '',
+        phoneHash: '',
+        matchedUid: peer.uid,
+        virtualLine: peerVline,
+      });
+
+      // Never duplicate anyone already in the user's saved/imported contacts
+      if (peerKeys.some((k) => savedContactCanonicalKeys.has(k))) continue;
+      // Never duplicate within conversationPeers itself
+      if (peerKeys.some((k) => seenPeerKeys.has(k))) continue;
+      for (const k of peerKeys) seenPeerKeys.add(k);
+
+      if (normalizedQuery) {
+        const matchesQuery =
+          normalizeSearchText(peer.name).includes(normalizedQuery) ||
+          normalizeSearchText(peer.storefrontName || '').includes(normalizedQuery) ||
+          (peer.phone ? peer.phone.toLowerCase().includes(normalizedQuery) : false) ||
+          (peer.phone && qDigits.length >= 4 && normalizePhoneDigits(peer.phone).includes(qDigits)) ||
+          (peerVline ? normalizeSearchText(peerVline).includes(normalizedQuery) : false);
+        if (!matchesQuery) continue;
+      }
+
+      list.push({
+        ...peer,
+        virtualLine: peerVline,
+      });
+    }
+
+    return list.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  }, [
+    conversationPeers,
+    currentUserUid,
+    directoryByUid,
+    savedContactCanonicalKeys,
+    normalizedQuery,
+    search,
+  ]);
 
   const storefrontCatalogByUid = useMemo(() => {
     const map = new Map<string, Product[]>();
@@ -381,7 +554,6 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
     setShowMoreMenu(false);
     setStatusFeedback('');
 
-    // On iOS / browsers without native picker, directly open the .vcf file picker
     if (!isNativeAndroidSupported) {
       vcfInputRef.current?.click();
       return;
@@ -396,16 +568,14 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
         return;
       }
       const res = await onImportBatchContacts(picked);
-      setStatusFeedbackTone('success');
-      setStatusFeedback(
-        `${res.total} contato(s) sincronizado(s) · ${res.matched} no ChatFi.`
-      );
+      const formatted = formatBatchImportFeedback(res);
+      setStatusFeedbackTone(formatted.tone);
+      setStatusFeedback(formatted.text);
     } catch (err) {
       const code = err instanceof Error ? err.message : '';
       if (code === 'USER_CANCELLED_CONTACT_PICKER') {
         return;
       }
-      // Fall back to .vcf file picker if native contact picker fails
       vcfInputRef.current?.click();
     } finally {
       setBusy(false);
@@ -427,10 +597,9 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
         return;
       }
       const res = await onImportBatchContacts(parsed);
-      setStatusFeedbackTone('success');
-      setStatusFeedback(
-        `${res.total} contato(s) importado(s) · ${res.matched} já está(ão) no ChatFi.`
-      );
+      const formatted = formatBatchImportFeedback(res);
+      setStatusFeedbackTone(formatted.tone);
+      setStatusFeedback(formatted.text);
     } catch {
       setStatusFeedbackTone('error');
       setStatusFeedback('Não foi possível ler o arquivo .vcf selecionado.');
@@ -454,17 +623,39 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
 
   const handleAddSingle = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newName.trim() || !newPhone.trim()) return;
+    const cleanName = newName.trim();
+    const cleanPhone = newPhone.trim();
+    if (!cleanName || !cleanPhone) return;
+
+    const idInfo = normalizeContactIdentifier(cleanPhone);
+    if (idInfo.kind === 'empty') {
+      setStatusFeedbackTone('error');
+      setStatusFeedback('Informe um telefone válido com DDD ou uma Linha Virtual (CFI-XXXX-XXXX).');
+      return;
+    }
+
     setBusy(true);
     setStatusFeedback('');
     try {
-      const res = await onSaveContact(newName.trim(), newPhone.trim());
-      setStatusFeedbackTone('success');
-      setStatusFeedback(
-        res.matched
-          ? `${newName.trim()} adicionado e encontrado no ChatFi!`
-          : `${newName.trim()} adicionado na lista para convidar.`
-      );
+      const res = await onSaveContact(cleanName, idInfo.display);
+      if (res.status === 'skipped') {
+        setStatusFeedbackTone('info');
+        setStatusFeedback(
+          `${res.existingName || cleanName} já consta na sua lista — contato ignorado para evitar duplicata.`
+        );
+      } else if (res.status === 'merged') {
+        setStatusFeedbackTone('info');
+        setStatusFeedback(
+          `Contato já existente (${res.existingName || cleanName}) foi mesclado e atualizado sem criar duplicata.`
+        );
+      } else {
+        setStatusFeedbackTone('success');
+        setStatusFeedback(
+          res.matched
+            ? `${cleanName} adicionado e encontrado no ChatFi!`
+            : `${cleanName} adicionado na lista para convidar.`
+        );
+      }
       setNewName('');
       setNewPhone('');
       setShowAddForm(false);
@@ -473,8 +664,38 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
     }
   };
 
+  const handleSaveConversationPeer = async (peer: ConversationPeerOption) => {
+    const identifier = peer.phone || peer.virtualLine;
+    if (!identifier) {
+      setStatusFeedbackTone('info');
+      setStatusFeedback(
+        `${peer.name} não possui número ou Linha Virtual pública disponível para salvar na agenda.`
+      );
+      return;
+    }
+    setSavingPeerUid(peer.uid);
+    try {
+      const res = await onSaveContact(peer.name, identifier);
+      if (res.status === 'skipped') {
+        setStatusFeedbackTone('info');
+        setStatusFeedback(
+          `${res.existingName || peer.name} já constava na sua agenda e não foi duplicado.`
+        );
+      } else if (res.status === 'merged') {
+        setStatusFeedbackTone('info');
+        setStatusFeedback(
+          `${peer.name} já existia na sua agenda e foi mesclado sem duplicar.`
+        );
+      } else {
+        setStatusFeedbackTone('success');
+        setStatusFeedback(`${peer.name} salvo na sua lista de contatos no ChatFi!`);
+      }
+    } finally {
+      setSavingPeerUid(null);
+    }
+  };
+
   const handleInviteClick = async (contact: Contact) => {
-    // On mobile browsers with Web Share API, open native share sheet directly (WhatsApp, SMS, etc.)
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       const outcome = await shareRealZapeiInvite(contact.name, contact.phone);
       await onMarkInvited(contact.id);
@@ -486,9 +707,26 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
       );
       return;
     }
-    // Otherwise toggle inline WhatsApp / SMS / Copiar chooser right under this contact row
     setInvitePickerContactId((prev) => (prev === contact.id ? null : contact.id));
   };
+
+  const liveLookupAlreadySaved = useMemo(() => {
+    if (!liveLookupResult) return false;
+    const dir = directoryByUid.get(liveLookupResult.uid);
+    const keys = getContactDedupKeys({
+      phone: search,
+      phoneHash: '',
+      matchedUid: liveLookupResult.uid,
+      virtualLine: dir?.virtualLine,
+    });
+    return keys.some((k) => savedContactCanonicalKeys.has(k));
+  }, [liveLookupResult, directoryByUid, search, savedContactCanonicalKeys]);
+
+  const hasAnySavedContacts = dedupedContacts.length > 0;
+  const hasVisiblePeople =
+    onZapeiContacts.length > 0 ||
+    inviteContacts.length > 0 ||
+    unlistedConversationPeers.length > 0;
 
   return (
     <div className="mx-auto w-full max-w-4xl overflow-x-hidden px-3.5 py-4 pb-safe-nav sm:px-4 sm:py-5 md:pb-8">
@@ -505,9 +743,13 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <h1 className="text-lg font-bold text-slate-900">Contatos</h1>
-            {contacts.length > 0 && (
+            {(hasAnySavedContacts || unlistedConversationPeers.length > 0) && (
               <p className="text-xs text-slate-500">
-                {onZapeiContacts.length} no ChatFi · {inviteContacts.length} para convidar
+                {onZapeiContacts.length} no ChatFi
+                {inviteContacts.length > 0 ? ` · ${inviteContacts.length} para convidar` : ''}
+                {unlistedConversationPeers.length > 0
+                  ? ` · ${unlistedConversationPeers.length} de conversas`
+                  : ''}
               </p>
             )}
           </div>
@@ -522,7 +764,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
               className="flex h-9 items-center gap-1.5 rounded-xl bg-[#0E7A34] px-3 text-xs font-semibold text-white transition hover:bg-[#0B5D27]"
             >
               <UserPlus className="h-4 w-4" />
-              <span>Novo</span>
+              <span>+ Novo</span>
             </button>
 
             <button
@@ -557,7 +799,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                       : 'Importar agenda (.vcf)'}
                   </span>
                 </button>
-                {contacts.length > 0 && (
+                {hasAnySavedContacts && (
                   <button
                     type="button"
                     onClick={() => void handleResync()}
@@ -834,25 +1076,44 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
               >
                 <Video className="h-4 w-4" />
               </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={async () => {
-                  setBusy(true);
-                  try {
-                    await onSaveContact(liveLookupResult.displayName, search);
-                    setStatusFeedbackTone('success');
-                    setStatusFeedback(`${liveLookupResult.displayName} salvo na sua lista.`);
-                    setSearch('');
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-                className="flex min-h-[36px] items-center gap-1 rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                <UserPlus className="h-3.5 w-3.5" />
-                Salvar
-              </button>
+              {liveLookupAlreadySaved ? (
+                <span className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-[#0E7A34]">
+                  <Check className="h-3.5 w-3.5" />
+                  Na lista
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      const res = await onSaveContact(liveLookupResult.displayName, search);
+                      if (res.status === 'skipped') {
+                        setStatusFeedbackTone('info');
+                        setStatusFeedback(
+                          `${res.existingName || liveLookupResult.displayName} já consta na sua lista (não duplicado).`
+                        );
+                      } else if (res.status === 'merged') {
+                        setStatusFeedbackTone('info');
+                        setStatusFeedback(
+                          `${liveLookupResult.displayName} mesclado com o contato já existente.`
+                        );
+                      } else {
+                        setStatusFeedbackTone('success');
+                        setStatusFeedback(`${liveLookupResult.displayName} salvo na sua lista.`);
+                      }
+                      setSearch('');
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="flex min-h-[36px] items-center gap-1 rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <UserPlus className="h-3.5 w-3.5" />
+                  Salvar
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -978,7 +1239,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
         </section>
       )}
 
-      {/* 1. CONTATOS QUE ESTÃO NO CHATFI (lista limpa estilo WhatsApp) */}
+      {/* 1. CONTATOS DA AGENDA QUE ESTÃO NO CHATFI */}
       {onZapeiContacts.length > 0 && (
         <section className="mt-4">
           <div className="mb-2 flex items-center justify-between px-1">
@@ -1046,7 +1307,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                       onClick={() => onOpenChat(contact, photoUrl)}
                       className="min-w-0 flex-1 text-left"
                     >
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <span className="truncate text-sm font-bold text-slate-900">
                           {contact.name}
                         </span>
@@ -1056,6 +1317,11 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                             Vitrine
                           </span>
                         )}
+                        <StarRatingBadge
+                          average={dir?.ratingAverage}
+                          count={dir?.ratingCount}
+                          variant="inline"
+                        />
                       </div>
                       <p
                         className={`truncate text-xs ${
@@ -1111,7 +1377,166 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
         </section>
       )}
 
-      {/* 2. CONTATOS QUE NÃO ESTÃO NO CHATFI — LOGO ABAIXO COM BOTÃO CONVIDAR AO LADO */}
+      {/* 2. PESSOAS DAS CONVERSAS JÁ INICIADAS (SEPARADAS DA AGENDA IMPORTADA, ZERO DUPLICATAS) */}
+      {unlistedConversationPeers.length > 0 && (
+        <section className="mt-4">
+          <div className="mb-2 flex items-center justify-between gap-2 px-1">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+              Pessoas das suas conversas ({unlistedConversationPeers.length})
+            </h2>
+            <span className="text-[10px] font-medium text-slate-400">
+              Fora da agenda importada
+            </span>
+          </div>
+
+          <div className="divide-y divide-slate-100 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+            {unlistedConversationPeers.map((peer) => {
+              const dir = directoryByUid.get(peer.uid);
+              const photoUrl = peer.avatarUrl || dir?.avatarUrl;
+              const activeStorefront = Boolean(peer.hasStorefront && !dir?.commercialBanned);
+              const presence = getContactPresenceDisplay(dir, {
+                fallback:
+                  (activeStorefront ? peer.storefrontName : undefined) ||
+                  peer.virtualLine ||
+                  peer.phone ||
+                  'Conversa iniciada',
+              });
+              const canSaveToAgenda = Boolean(peer.phone || peer.virtualLine);
+              const isSavingThis = savingPeerUid === peer.uid;
+
+              return (
+                <div
+                  key={peer.uid}
+                  className="flex items-center justify-between gap-2.5 px-3.5 py-3 transition hover:bg-slate-50/70"
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onPreviewAvatar?.({
+                          name: peer.name,
+                          initials: peer.initials,
+                          avatarBg: peer.avatarBg || '#0E7A34',
+                          avatarUrl: photoUrl,
+                          phone: peer.phone,
+                          virtualLine: peer.virtualLine,
+                          subtitle: activeStorefront ? peer.storefrontName : undefined,
+                          ratingAverage: peer.ratingAverage ?? dir?.ratingAverage,
+                          ratingCount: peer.ratingCount ?? dir?.ratingCount,
+                        })
+                      }
+                      className="relative shrink-0 cursor-pointer rounded-full transition hover:opacity-90 active:scale-95"
+                    >
+                      {photoUrl ? (
+                        <img
+                          src={photoUrl}
+                          alt={peer.name}
+                          className="h-11 w-11 shrink-0 rounded-full object-cover ring-1 ring-slate-200"
+                        />
+                      ) : (
+                        <div
+                          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white"
+                          style={{ backgroundColor: peer.avatarBg || '#0E7A34' }}
+                        >
+                          {peer.initials}
+                        </div>
+                      )}
+                      {presence.isOnline && (
+                        <span
+                          className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full bg-[#0E7A34] ring-2 ring-white"
+                          aria-label="Online"
+                        />
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenConversationPeerChat?.(peer)}
+                      className="min-w-0 flex-1 text-left"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="truncate text-sm font-bold text-slate-900">
+                          {peer.name}
+                        </span>
+                        {activeStorefront && (
+                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#0E7A34]">
+                            <Store className="h-2.5 w-2.5" />
+                            Vitrine
+                          </span>
+                        )}
+                        <StarRatingBadge
+                          average={peer.ratingAverage ?? dir?.ratingAverage}
+                          count={peer.ratingCount ?? dir?.ratingCount}
+                          variant="inline"
+                        />
+                      </div>
+                      <p
+                        className={`truncate text-xs ${
+                          presence.isOnline ? 'font-semibold text-[#0E7A34]' : 'text-slate-500'
+                        }`}
+                      >
+                        {presence.isOnline ? 'online' : presence.label}
+                      </p>
+                    </button>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1">
+                    {canSaveToAgenda && (
+                      <button
+                        type="button"
+                        disabled={isSavingThis}
+                        onClick={() => void handleSaveConversationPeer(peer)}
+                        title="Salvar na agenda"
+                        className="flex h-9 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                      >
+                        {isSavingThis ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <UserPlus className="h-3.5 w-3.5 text-[#0E7A34]" />
+                        )}
+                        <span className="hidden sm:inline">Salvar</span>
+                      </button>
+                    )}
+                    {activeStorefront && onOpenConversationPeerStorefront && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenConversationPeerStorefront(peer)}
+                        title="Ver Vitrine"
+                        className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-50 text-[#0E7A34] hover:bg-emerald-100"
+                      >
+                        <Store className="h-4 w-4" />
+                      </button>
+                    )}
+                    {onOpenConversationPeerChat && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenConversationPeerChat(peer)}
+                        title="Conversar"
+                        className="flex h-9 items-center gap-1 rounded-lg bg-[#0E7A34] px-2.5 text-xs font-semibold text-white hover:bg-[#0B5D27]"
+                      >
+                        <MessageSquare className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">Conversar</span>
+                      </button>
+                    )}
+                    {onStartConversationPeerCall && (
+                      <button
+                        type="button"
+                        onClick={() => onStartConversationPeerCall(peer, 'audio')}
+                        title="Ligação de voz"
+                        className="hidden h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:text-[#0E7A34] sm:flex"
+                      >
+                        <Phone className="h-4 w-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* 3. CONTATOS DA AGENDA QUE NÃO ESTÃO NO CHATFI — LOGO ABAIXO COM BOTÃO CONVIDAR AO LADO */}
       {inviteContacts.length > 0 && (
         <section className="mt-5">
           <div className="mb-2 flex items-center justify-between px-1">
@@ -1219,78 +1644,82 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
         </section>
       )}
 
-      {/* Clean Single-CTA Empty State when no contacts are loaded yet */}
-      {onZapeiContacts.length === 0 &&
-        inviteContacts.length === 0 &&
+      {/* Clean Single-CTA Phonebook Import Card (when no imported contacts yet, or empty search) */}
+      {!hasAnySavedContacts &&
+        !normalizedQuery &&
         !showStorefrontDirectoryResults &&
         !(looksLikePhoneQuery && liveLookupResult) && (
-          <div className="mt-5 rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-sm">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-emerald-50 text-[#0E7A34]">
-              <Smartphone className="h-6 w-6" />
+          <div className="mt-5 rounded-2xl border border-slate-200 bg-white p-5 text-center shadow-sm">
+            <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-emerald-50 text-[#0E7A34]">
+              <Smartphone className="h-5 w-5" />
             </div>
-            <h2 className="mt-3 text-base font-bold text-slate-900">
-              {normalizedQuery
-                ? `Nenhum contato encontrado para "${search.trim()}"`
-                : 'Traga sua agenda para o ChatFi'}
+            <h2 className="mt-2.5 text-sm font-bold text-slate-900">
+              Traga sua agenda para o ChatFi
             </h2>
+            <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-slate-500">
+              Quem já usa o ChatFi aparece no topo da lista e os demais aparecem logo abaixo com o botão <strong>Convidar</strong> ao lado, sem duplicar contatos.
+            </p>
 
-            {normalizedQuery ? (
-              <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-500">
-                Digite o telefone completo com DDD ou a Linha Virtual (CFI-XXXX-XXXX) na busca acima para encontrar qualquer pessoa no ChatFi.
-              </p>
-            ) : (
-              <>
-                <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-500">
-                  Quem já usa o ChatFi aparece no topo da lista e os demais aparecem logo abaixo com o botão <strong>Convidar</strong> ao lado.
+            <div className="mt-3.5 flex flex-col items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => void handleSyncPhonebook()}
+                disabled={busy}
+                className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-[#0E7A34] px-5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-[#0B5D27] disabled:opacity-60"
+              >
+                {busy ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : isNativeAndroidSupported ? (
+                  <Smartphone className="h-4 w-4" />
+                ) : (
+                  <FileUp className="h-4 w-4" />
+                )}
+                <span>
+                  {isNativeAndroidSupported
+                    ? 'Carregar contatos do celular'
+                    : isIOS
+                      ? 'Importar agenda do iPhone (.vcf)'
+                      : 'Importar contatos da agenda (.vcf)'}
+                </span>
+              </button>
+
+              {isIOS && (
+                <p className="max-w-sm rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left text-[11px] leading-relaxed text-slate-600">
+                  <strong className="text-slate-800">Como importar todos de uma vez no iPhone:</strong>{' '}
+                  o Safari da Apple não permite que sites leiam a agenda sozinhos. Abra o app{' '}
+                  <strong>Contatos</strong> → toque em <strong>Listas</strong> → segure{' '}
+                  <strong>Todos os Contatos</strong> → <strong>Exportar</strong> → salve em{' '}
+                  <strong>Arquivos</strong> e selecione aqui.
                 </p>
+              )}
 
-                <div className="mt-4 flex flex-col items-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => void handleSyncPhonebook()}
-                    disabled={busy}
-                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[#0E7A34] px-5 py-2.5 text-sm font-bold text-white shadow-xs transition hover:bg-[#0B5D27] disabled:opacity-60"
-                  >
-                    {busy ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : isNativeAndroidSupported ? (
-                      <Smartphone className="h-4 w-4" />
-                    ) : (
-                      <FileUp className="h-4 w-4" />
-                    )}
-                    <span>
-                      {isNativeAndroidSupported
-                        ? 'Carregar contatos do celular'
-                        : isIOS
-                          ? 'Importar agenda do iPhone (.vcf)'
-                          : 'Importar contatos da agenda (.vcf)'}
-                    </span>
-                  </button>
+              {isIframeBlocked && (
+                <a
+                  href={typeof window !== 'undefined' ? window.location.href : '#'}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#0E7A34] hover:underline"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Abrir app fora da prévia (Android)
+                </a>
+              )}
+            </div>
+          </div>
+        )}
 
-                  {isIOS && (
-                    <p className="max-w-sm rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left text-[11px] leading-relaxed text-slate-600">
-                      <strong className="text-slate-800">Como importar todos de uma vez no iPhone:</strong>{' '}
-                      o Safari da Apple não permite que sites leiam a agenda sozinhos. Abra o app{' '}
-                      <strong>Contatos</strong> → toque em <strong>Listas</strong> → segure{' '}
-                      <strong>Todos os Contatos</strong> → <strong>Exportar</strong> → salve em{' '}
-                      <strong>Arquivos</strong> e selecione aqui.
-                    </p>
-                  )}
-
-                  {isIframeBlocked && (
-                    <a
-                      href={typeof window !== 'undefined' ? window.location.href : '#'}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#0E7A34] hover:underline"
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" />
-                      Abrir app fora da prévia (Android)
-                    </a>
-                  )}
-                </div>
-              </>
-            )}
+      {/* Search returned no results */}
+      {normalizedQuery &&
+        !hasVisiblePeople &&
+        !showStorefrontDirectoryResults &&
+        !(looksLikePhoneQuery && liveLookupResult) && (
+          <div className="mt-5 rounded-2xl border border-dashed border-slate-300 bg-white p-6 text-center">
+            <p className="text-sm font-bold text-slate-800">
+              Nenhum contato encontrado para &ldquo;{search.trim()}&rdquo;
+            </p>
+            <p className="mt-1 text-xs text-slate-500">
+              Digite o telefone completo com DDD ou a Linha Virtual (CFI-XXXX-XXXX) na busca acima.
+            </p>
           </div>
         )}
     </div>
