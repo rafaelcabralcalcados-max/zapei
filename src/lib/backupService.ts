@@ -13,7 +13,14 @@ import {
   type CachedMediaType,
   type LocalMediaRecord,
 } from './localMediaCache';
+import { buildLocalOnlyVideoMarker } from './mediaTransitService';
 import { blobToDataUrl, dataUrlToBlob } from './phoneUtils';
+
+// Safe inline ceilings for portable .chatfi.json backup files so large videos
+// are NEVER converted to giant base64 strings that freeze/OOM mobile browsers.
+export const MAX_BACKUP_INLINE_MEDIA_BYTES = 15 * 1024 * 1024; // 15 MB per video/file
+export const MAX_BACKUP_TOTAL_EMBED_BYTES = 60 * 1024 * 1024; // 60 MB total embedded binary payload
+const MAX_BACKUP_JSON_READ_BYTES = 200 * 1024 * 1024; // 200 MB safe JSON read guard
 
 export type BackupCategory = 'texts' | 'images' | 'videos' | 'files';
 
@@ -41,6 +48,10 @@ export interface BackupInventory {
   totalItems: number;
   totalBytes: number;
   threadCount: number;
+  largeMediaCount: number;
+  largeMediaBytes: number;
+  largeVideosCount: number;
+  largeVideosBytes: number;
 }
 
 export interface LastBackupRecord {
@@ -51,6 +62,8 @@ export interface LastBackupRecord {
   totalMediaFiles: number;
   fileSizeBytes: number;
   fileName: string;
+  omittedLargeMediaCount?: number;
+  omittedLargeMediaBytes?: number;
 }
 
 export interface PortableBackupMediaItem {
@@ -68,6 +81,19 @@ export interface PortableBackupMediaItem {
   savedAtMs: number;
   category: Exclude<BackupCategory, 'texts'>;
   dataUrl: string;
+}
+
+export interface OmittedBackupMediaItem {
+  messageId: string;
+  chatId: string;
+  peerName: string;
+  mediaType: CachedMediaType;
+  category: Exclude<BackupCategory, 'texts'>;
+  sizeBytes: number;
+  durationLabel?: string;
+  fileName?: string;
+  caption?: string;
+  reason: 'item_too_large' | 'total_budget_exceeded';
 }
 
 export interface PortableBackupFile {
@@ -88,10 +114,14 @@ export interface PortableBackupFile {
     totalMediaFiles: number;
     totalMediaBytes: number;
     threadCount: number;
+    omittedLargeMediaCount?: number;
+    omittedLargeMediaBytes?: number;
+    omittedLargeVideosCount?: number;
   };
   threads: ChatThreadSummary[];
   messages: ChatMessage[];
   media: PortableBackupMediaItem[];
+  omittedLargeMedia?: OmittedBackupMediaItem[];
 }
 
 export interface BackupInspectPreview {
@@ -102,6 +132,9 @@ export interface BackupInspectPreview {
   duplicateMessagesCount: number;
   newMediaCount: number;
   duplicateMediaCount: number;
+  omittedLargeMediaCount: number;
+  omittedLargeMediaBytes: number;
+  omittedLargeVideosCount: number;
 }
 
 export interface BackupRestoreResult {
@@ -111,6 +144,9 @@ export interface BackupRestoreResult {
   skippedMedia: number;
   restoredThreads: number;
   restoredByCategory: Record<BackupCategory, number>;
+  omittedLargeMediaCount: number;
+  omittedLargeMediaBytes: number;
+  omittedLargeVideosCount: number;
 }
 
 const LAST_BACKUP_STORAGE_PREFIX = 'chatfi_last_backup_v1_';
@@ -237,6 +273,10 @@ export async function computeBackupInventory(ownerUid: string): Promise<BackupIn
   };
 
   const countedMediaIds = new Set<string>();
+  let largeMediaCount = 0;
+  let largeMediaBytes = 0;
+  let largeVideosCount = 0;
+  let largeVideosBytes = 0;
 
   for (const msg of messages) {
     const rec = mediaById.get(msg.id);
@@ -247,7 +287,16 @@ export async function computeBackupInventory(ownerUid: string): Promise<BackupIn
       byCategory.texts.bytes += estimateTextMessageBytes(msg);
     } else if (rec) {
       countedMediaIds.add(rec.messageId);
-      byCategory[cat].bytes += rec.sizeBytes || rec.blob?.size || 0;
+      const sz = rec.sizeBytes || rec.blob?.size || 0;
+      byCategory[cat].bytes += sz;
+      if (sz > MAX_BACKUP_INLINE_MEDIA_BYTES) {
+        largeMediaCount += 1;
+        largeMediaBytes += sz;
+        if (cat === 'videos') {
+          largeVideosCount += 1;
+          largeVideosBytes += sz;
+        }
+      }
     } else {
       const inlineBytes = msg.mediaSizeBytes || estimateDataUrlBytes(msg.mediaUrl);
       byCategory[cat].bytes += inlineBytes;
@@ -264,8 +313,17 @@ export async function computeBackupInventory(ownerUid: string): Promise<BackupIn
       knownChatIds.has(rec.chatId);
     if (!belongsToOwner) continue;
     const cat = classifyMediaRecordCategory(rec);
+    const sz = rec.sizeBytes || rec.blob?.size || 0;
     byCategory[cat].count += 1;
-    byCategory[cat].bytes += rec.sizeBytes || rec.blob?.size || 0;
+    byCategory[cat].bytes += sz;
+    if (sz > MAX_BACKUP_INLINE_MEDIA_BYTES) {
+      largeMediaCount += 1;
+      largeMediaBytes += sz;
+      if (cat === 'videos') {
+        largeVideosCount += 1;
+        largeVideosBytes += sz;
+      }
+    }
   }
 
   const totalItems =
@@ -284,6 +342,10 @@ export async function computeBackupInventory(ownerUid: string): Promise<BackupIn
     totalItems,
     totalBytes,
     threadCount: threads.length,
+    largeMediaCount,
+    largeMediaBytes,
+    largeVideosCount,
+    largeVideosBytes,
   };
 }
 
@@ -363,7 +425,11 @@ export async function exportPortableBackup(params: {
   }
 
   const exportedMedia: PortableBackupMediaItem[] = [];
+  const omittedLargeMedia: OmittedBackupMediaItem[] = [];
+  const omittedByMessageId = new Map<string, OmittedBackupMediaItem>();
   let totalMediaBytes = 0;
+  let omittedLargeMediaBytes = 0;
+  let omittedLargeVideosCount = 0;
 
   for (let i = 0; i < mediaRecordsToEncode.length; i++) {
     const { rec, category } = mediaRecordsToEncode[i];
@@ -374,9 +440,36 @@ export async function exportPortableBackup(params: {
         `Empacotando mídias (${i + 1} de ${mediaRecordsToEncode.length})...`
       );
     }
+
+    const sizeBytes = rec.sizeBytes || rec.blob?.size || 0;
+    // Never convert large videos/files into giant base64 strings inside .chatfi.json
+    // so mobile browsers and low-RAM phones never freeze or run out of memory.
+    const exceedsSingleLimit = sizeBytes > MAX_BACKUP_INLINE_MEDIA_BYTES;
+    const exceedsTotalBudget = totalMediaBytes + sizeBytes > MAX_BACKUP_TOTAL_EMBED_BYTES;
+    if (exceedsSingleLimit || exceedsTotalBudget) {
+      const omitted: OmittedBackupMediaItem = {
+        messageId: rec.messageId,
+        chatId: rec.chatId,
+        peerName: rec.peerName || 'Contato',
+        mediaType: rec.mediaType,
+        category,
+        sizeBytes,
+        durationLabel: rec.durationLabel,
+        fileName: rec.fileName,
+        caption: rec.caption,
+        reason: exceedsSingleLimit ? 'item_too_large' : 'total_budget_exceeded',
+      };
+      omittedLargeMedia.push(omitted);
+      omittedByMessageId.set(rec.messageId, omitted);
+      omittedLargeMediaBytes += sizeBytes;
+      if (category === 'videos') {
+        omittedLargeVideosCount += 1;
+      }
+      continue;
+    }
+
     try {
       const dataUrl = await blobToDataUrl(rec.blob);
-      const sizeBytes = rec.sizeBytes || rec.blob.size || 0;
       totalMediaBytes += sizeBytes;
       exportedMedia.push({
         messageId: rec.messageId,
@@ -398,6 +491,31 @@ export async function exportPortableBackup(params: {
       // Skip unreadable blob without aborting entire export
     }
   }
+
+  // Ensure messages whose large video was omitted keep a clean lightweight local reference
+  // and never carry giant inline data URLs inside backup.messages.
+  const safeExportedMessages: ChatMessage[] = exportedMessages.map((m) => {
+    const omitted = omittedByMessageId.get(m.id);
+    if (omitted) {
+      return {
+        ...m,
+        mediaUrl:
+          m.type === 'video' ? buildLocalOnlyVideoMarker(omitted.sizeBytes) : undefined,
+        mediaSizeBytes: omitted.sizeBytes || m.mediaSizeBytes,
+        mediaDelivered: false,
+      };
+    }
+    if (m.mediaUrl && m.mediaUrl.startsWith('data:') && m.mediaUrl.length > 500000) {
+      return {
+        ...m,
+        mediaUrl:
+          m.type === 'video'
+            ? buildLocalOnlyVideoMarker(m.mediaSizeBytes || estimateDataUrlBytes(m.mediaUrl))
+            : undefined,
+      };
+    }
+    return m;
+  });
 
   const exportedThreads = allThreads.filter((t) => referencedChatIds.has(t.id));
 
@@ -424,14 +542,22 @@ export async function exportPortableBackup(params: {
       imagesCount: counts.images,
       videosCount: counts.videos,
       filesCount: counts.files,
-      totalMessages: exportedMessages.length,
+      totalMessages: safeExportedMessages.length,
       totalMediaFiles: exportedMedia.length,
       totalMediaBytes,
       threadCount: exportedThreads.length,
+      ...(omittedLargeMedia.length > 0
+        ? {
+            omittedLargeMediaCount: omittedLargeMedia.length,
+            omittedLargeMediaBytes,
+            omittedLargeVideosCount,
+          }
+        : {}),
     },
     threads: exportedThreads,
-    messages: exportedMessages,
+    messages: safeExportedMessages,
     media: exportedMedia,
+    ...(omittedLargeMedia.length > 0 ? { omittedLargeMedia } : {}),
   };
 
   const jsonString = JSON.stringify(backup);
@@ -454,10 +580,16 @@ export async function exportPortableBackup(params: {
     exportedAtIso: backup.exportedAtIso,
     exportedAtMs: nowMs,
     categories: uniqueCategories,
-    totalMessages: exportedMessages.length,
+    totalMessages: safeExportedMessages.length,
     totalMediaFiles: exportedMedia.length,
     fileSizeBytes: blob.size,
     fileName,
+    ...(omittedLargeMedia.length > 0
+      ? {
+          omittedLargeMediaCount: omittedLargeMedia.length,
+          omittedLargeMediaBytes,
+        }
+      : {}),
   };
   saveLastBackupRecord(ownerUid, record);
   onProgress?.(100, 'Backup concluído!');
@@ -472,13 +604,18 @@ export async function inspectBackupFile(
   if (!file || file.size === 0) {
     throw new Error('O arquivo selecionado está vazio ou não pôde ser lido.');
   }
+  if (file.size > MAX_BACKUP_JSON_READ_BYTES) {
+    throw new Error(
+      'Este arquivo de backup é muito grande para a memória do navegador. Gere um novo backup no aparelho de origem (vídeos grandes são mantidos como referências leves para evitar travamentos).'
+    );
+  }
   let parsed: unknown;
   try {
     const text = await file.text();
     parsed = JSON.parse(text);
   } catch {
     throw new Error(
-      'Arquivo inválido. Selecione um arquivo de backup gerado pelo ChatFi (.chatfi.json).'
+      'Arquivo inválido ou grande demais para leitura. Selecione um backup válido gerado pelo ChatFi (.chatfi.json).'
     );
   }
 
@@ -507,16 +644,38 @@ export async function inspectBackupFile(
   }
 
   const normalizedThreads = Array.isArray(candidate.threads) ? candidate.threads : [];
-  const normalizedSummary = candidate.summary || {
-    textsCount: 0,
-    imagesCount: 0,
-    videosCount: 0,
-    filesCount: 0,
-    totalMessages: candidate.messages.length,
-    totalMediaFiles: candidate.media.length,
-    totalMediaBytes: candidate.media.reduce((acc, m) => acc + (m.sizeBytes || 0), 0),
-    threadCount: normalizedThreads.length,
-  };
+  const normalizedOmitted = Array.isArray(candidate.omittedLargeMedia)
+    ? candidate.omittedLargeMedia
+    : [];
+  const omittedLargeMediaCount =
+    candidate.summary?.omittedLargeMediaCount ?? normalizedOmitted.length;
+  const omittedLargeMediaBytes =
+    candidate.summary?.omittedLargeMediaBytes ??
+    normalizedOmitted.reduce((acc, item) => acc + (item?.sizeBytes || 0), 0);
+  const omittedLargeVideosCount =
+    candidate.summary?.omittedLargeVideosCount ??
+    normalizedOmitted.filter((item) => item?.category === 'videos').length;
+
+  const normalizedSummary = candidate.summary
+    ? {
+        ...candidate.summary,
+        omittedLargeMediaCount,
+        omittedLargeMediaBytes,
+        omittedLargeVideosCount,
+      }
+    : {
+        textsCount: 0,
+        imagesCount: 0,
+        videosCount: 0,
+        filesCount: 0,
+        totalMessages: candidate.messages.length,
+        totalMediaFiles: candidate.media.length,
+        totalMediaBytes: candidate.media.reduce((acc, m) => acc + (m.sizeBytes || 0), 0),
+        threadCount: normalizedThreads.length,
+        omittedLargeMediaCount,
+        omittedLargeMediaBytes,
+        omittedLargeVideosCount,
+      };
 
   const backup: PortableBackupFile = {
     format: 'chatfi-backup',
@@ -532,6 +691,7 @@ export async function inspectBackupFile(
     threads: normalizedThreads,
     messages: candidate.messages,
     media: candidate.media,
+    ...(normalizedOmitted.length > 0 ? { omittedLargeMedia: normalizedOmitted } : {}),
   };
 
   const [existingMsgIds, existingMediaIds] = await Promise.all([
@@ -569,6 +729,9 @@ export async function inspectBackupFile(
     duplicateMessagesCount,
     newMediaCount,
     duplicateMediaCount,
+    omittedLargeMediaCount,
+    omittedLargeMediaBytes,
+    omittedLargeVideosCount,
   };
 }
 
@@ -658,6 +821,12 @@ export async function restorePortableBackup(params: {
   let skippedMessages = 0;
   const upsertBatch: UpsertLocalMessageInput[] = [];
   const touchedThreadIds = new Set<string>();
+  const omittedById = new Map<string, OmittedBackupMediaItem>();
+  for (const omitted of backup.omittedLargeMedia || []) {
+    if (omitted?.messageId) {
+      omittedById.set(omitted.messageId, omitted);
+    }
+  }
 
   for (const msg of backup.messages) {
     if (!msg || typeof msg.id !== 'string' || typeof msg.chatId !== 'string') continue;
@@ -680,13 +849,26 @@ export async function restorePortableBackup(params: {
         ? msg.createdAtMs
         : Date.now();
 
+    const omittedItem = omittedById.get(msg.id);
+    const restoredMessage: ChatMessage = {
+      ...msg,
+      createdAtMs,
+      mediaDelivered: omittedItem
+        ? false
+        : msg.type === 'text'
+          ? msg.mediaDelivered
+          : true,
+      ...(omittedItem && msg.type === 'video'
+        ? {
+            mediaUrl: buildLocalOnlyVideoMarker(omittedItem.sizeBytes || msg.mediaSizeBytes || 0),
+            mediaSizeBytes: omittedItem.sizeBytes || msg.mediaSizeBytes,
+          }
+        : {}),
+    };
+
     upsertBatch.push({
       ownerUid,
-      message: {
-        ...msg,
-        createdAtMs,
-        mediaDelivered: msg.type === 'text' ? msg.mediaDelivered : true,
-      },
+      message: restoredMessage,
       createdAtMs,
       otherUid,
       otherName,
@@ -715,6 +897,14 @@ export async function restorePortableBackup(params: {
   }
 
   const restoredThreads = threadsToRestore.filter((t) => !existingThreadIds.has(t.id)).length;
+  const omittedLargeMediaCount =
+    backup.summary?.omittedLargeMediaCount ?? (backup.omittedLargeMedia?.length || 0);
+  const omittedLargeMediaBytes =
+    backup.summary?.omittedLargeMediaBytes ??
+    (backup.omittedLargeMedia || []).reduce((acc, item) => acc + (item?.sizeBytes || 0), 0);
+  const omittedLargeVideosCount =
+    backup.summary?.omittedLargeVideosCount ??
+    (backup.omittedLargeMedia || []).filter((item) => item?.category === 'videos').length;
   onProgress?.(100, 'Restauração concluída!');
 
   return {
@@ -724,5 +914,8 @@ export async function restorePortableBackup(params: {
     skippedMedia,
     restoredThreads,
     restoredByCategory,
+    omittedLargeMediaCount,
+    omittedLargeMediaBytes,
+    omittedLargeVideosCount,
   };
 }

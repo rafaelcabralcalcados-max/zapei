@@ -177,6 +177,7 @@ import {
 } from './lib/localChatStore';
 import {
   deleteLocalMediaItems,
+  formatBytesPtBr,
   getLocalMedia,
   getLocalMediaByChat,
 } from './lib/localMediaCache';
@@ -6060,9 +6061,9 @@ export default function App() {
                     }}
                     onSendVideo={async (videoBlob, videoDuration, caption) => {
                       if (!isOnline) {
-                        throw new Error('Sem internet para enviar vídeo. Conecte-se para enviar.');
+                        throw new Error('Sem internet para registrar o vídeo na conversa. Conecte-se para enviar.');
                       }
-                      await sendMediaWithTransitBridge({
+                      const res = await sendMediaWithTransitBridge({
                         myUid: profile.uid,
                         myName: profile.name,
                         recipientId: selectedPeer.uid,
@@ -6074,6 +6075,11 @@ export default function App() {
                         caption: caption || undefined,
                         authUser,
                       });
+                      if (res.localOnlyLargeVideo) {
+                        showToast(
+                          `Vídeo grande (${formatBytesPtBr(videoBlob.size)}) salvo em qualidade original neste aparelho (sem custo em nuvem). Use "Compartilhar" no vídeo para enviar o arquivo direto.`
+                        );
+                      }
                     }}
                     onSendPdf={async (pdfBlob, fileName) => {
                       const cleanName = (fileName || 'Documento.pdf').trim().slice(0, 120);
@@ -6141,7 +6147,7 @@ export default function App() {
                           showToast('Conecte-se à internet para encaminhar mídias.');
                           return;
                         }
-                        await sendMediaWithTransitBridge({
+                        const fwdRes = await sendMediaWithTransitBridge({
                           myUid: profile.uid,
                           myName: profile.name,
                           recipientId: target.uid,
@@ -6161,7 +6167,13 @@ export default function App() {
                               : undefined,
                           authUser,
                         });
-                        showToast(`Encaminhado para ${target.name}!`);
+                        if (fwdRes.localOnlyLargeVideo) {
+                          showToast(
+                            `Referência do vídeo grande (${formatBytesPtBr(blobToSend.size)}) encaminhada para ${target.name} sem custo em nuvem.`
+                          );
+                        } else {
+                          showToast(`Encaminhado para ${target.name}!`);
+                        }
                         return;
                       }
 

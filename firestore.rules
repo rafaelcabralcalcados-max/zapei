@@ -449,7 +449,7 @@ service cloud.firestore {
         && (!('videoDuration' in data) || (data.videoDuration is string && data.videoDuration.size() <= 16))
         && (!('mediaTransitPath' in data) || (data.mediaTransitPath is string && data.mediaTransitPath.size() <= 260))
         && (!('mediaDelivered' in data) || data.mediaDelivered is bool)
-        && (!('mediaSizeBytes' in data) || (data.mediaSizeBytes is number && data.mediaSizeBytes >= 0 && data.mediaSizeBytes <= 26214400))
+        && (!('mediaSizeBytes' in data) || (data.mediaSizeBytes is number && data.mediaSizeBytes >= 0 && data.mediaSizeBytes <= 10737418240))
         && (!('mediaMimeType' in data) || (data.mediaMimeType is string && data.mediaMimeType.size() <= 80))
         && (!('mediaExpiresAtMs' in data) || (data.mediaExpiresAtMs is number && data.mediaExpiresAtMs >= 0))
         && (!('orderId' in data) || (data.orderId is string && data.orderId.size() <= 128))

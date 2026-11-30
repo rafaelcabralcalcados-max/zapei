@@ -36,10 +36,40 @@ import { checkPeerReachability } from './realtimeClient';
 
 export const MAX_IMAGE_WIDTH = 1280;
 export const IMAGE_JPEG_QUALITY = 0.8;
-export const MAX_VIDEO_BYTES = 25 * 1024 * 1024; // 25 MB
-export const MAX_MEDIA_BYTES = 25 * 1024 * 1024; // 25 MB
+// Ephemeral same-origin relay threshold for automatic transit delivery (zero cloud storage cost).
+// Videos larger than this are NEVER blocked: they are saved in original quality on the device
+// via Blob/IndexedDB + URL.createObjectURL with lightweight metadata in Firestore.
+export const MAX_VIDEO_RELAY_BYTES = 25 * 1024 * 1024; // 25 MB ephemeral relay threshold
+export const MAX_MEDIA_BYTES = 25 * 1024 * 1024; // 25 MB for non-video attachments
 export const TRANSIT_RETENTION_DAYS = 14;
 export const TRANSIT_RETENTION_MS = TRANSIT_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+
+export const LOCAL_VIDEO_MARKER_PREFIX = 'local://device-video';
+
+export function buildLocalOnlyVideoMarker(sizeBytes: number): string {
+  const safeSize = Number.isFinite(sizeBytes) && sizeBytes > 0 ? Math.round(sizeBytes) : 0;
+  return `${LOCAL_VIDEO_MARKER_PREFIX}?size=${safeSize}`;
+}
+
+export function isLocalOnlyVideoMarker(mediaUrl?: string): boolean {
+  return typeof mediaUrl === 'string' && mediaUrl.startsWith(LOCAL_VIDEO_MARKER_PREFIX);
+}
+
+export function parseLocalVideoSizeBytes(
+  msg: Pick<ChatMessage, 'mediaUrl' | 'mediaSizeBytes'>
+): number | undefined {
+  if (typeof msg.mediaSizeBytes === 'number' && msg.mediaSizeBytes > 0) {
+    return msg.mediaSizeBytes;
+  }
+  if (isLocalOnlyVideoMarker(msg.mediaUrl) && msg.mediaUrl) {
+    const match = msg.mediaUrl.match(/[?&]size=(\d+)/);
+    if (match) {
+      const parsed = Number(match[1]);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+  }
+  return undefined;
+}
 
 // Safe Firestore direct-delivery ceiling for voice messages & compact photos
 // (340 KB binary ≈ 453 KB base64, safely under the 500 KB Firestore message mediaUrl rule)
@@ -83,6 +113,7 @@ export interface SendTransitMediaResult {
   chatId: string;
   localObjectUrl: string;
   usedStorageTransit: boolean;
+  localOnlyLargeVideo?: boolean;
 }
 
 export async function sendMediaWithTransitBridge(
@@ -101,10 +132,11 @@ export async function sendMediaWithTransitBridge(
     authUser,
   } = params;
 
-  if (mediaType === 'video' && blob.size > MAX_VIDEO_BYTES) {
-    throw new Error('O vídeo ultrapassa o limite de 25 MB. Escolha um vídeo menor.');
+  if (!blob || blob.size === 0) {
+    throw new Error('O arquivo selecionado está vazio ou não pôde ser lido.');
   }
-  if (blob.size > MAX_MEDIA_BYTES) {
+  // Videos have NO artificial size cap — only non-video attachments check MAX_MEDIA_BYTES
+  if (mediaType !== 'video' && blob.size > MAX_MEDIA_BYTES) {
     throw new Error('O arquivo ultrapassa o limite máximo de 25 MB.');
   }
 
@@ -128,13 +160,13 @@ export async function sendMediaWithTransitBridge(
   let downloadUrl = '';
   let storedTransitPath: string | undefined = undefined;
   let usedStorageTransit = false;
+  let localOnlyLargeVideo = false;
 
-  // FAST PATH 1: Voice messages, photos & short clips <= 340 KB.
-  // Encode Data URL in parallel with local IndexedDB save (~10ms) and send directly
-  // in Firestore without stalling waiting on extra upload round-trips.
+  // FAST PATH 1: Voice messages & compact photos <= 340 KB.
+  // Videos NEVER use base64 encoding — they always stay binary Blob + URL.createObjectURL + IndexedDB.
   const canUseInstantInline =
     !isPdfFile &&
-    (mediaType === 'audio' || mediaType === 'image' || mediaType === 'video') &&
+    (mediaType === 'audio' || mediaType === 'image') &&
     blob.size <= INLINE_FALLBACK_MAX_BYTES;
 
   const stripQuoteHeader = (raw?: string): string => {
@@ -238,7 +270,37 @@ export async function sendMediaWithTransitBridge(
   };
 
   let localObjectUrl: string;
-  if (canUseInstantInline) {
+  if (mediaType === 'video') {
+    // ZERO-COST, ZERO-BASE64 VIDEO PIPELINE:
+    // - Always keep the full original binary Blob in local IndexedDB (URL.createObjectURL).
+    // - Never convert video blobs to base64 and never upload videos to paid Firebase Storage.
+    // - Up to MAX_VIDEO_RELAY_BYTES (25 MB): relay via free same-origin ephemeral transit (auto-deleted after delivery).
+    // - Larger than MAX_VIDEO_RELAY_BYTES (or if ephemeral relay unavailable): save locally in full quality
+    //   and write ONLY lightweight metadata (< 400 bytes) to Firestore.
+    if (blob.size <= MAX_VIDEO_RELAY_BYTES) {
+      const [savedUrl, serverUrl] = await Promise.all([
+        saveLocalTask(),
+        uploadToSameOriginTransit(),
+      ]);
+      localObjectUrl = savedUrl;
+      if (serverUrl) {
+        downloadUrl = serverUrl;
+        storedTransitPath = undefined;
+        usedStorageTransit = true;
+      } else {
+        downloadUrl = buildLocalOnlyVideoMarker(blob.size);
+        storedTransitPath = undefined;
+        usedStorageTransit = false;
+        localOnlyLargeVideo = true;
+      }
+    } else {
+      localObjectUrl = await saveLocalTask();
+      downloadUrl = buildLocalOnlyVideoMarker(blob.size);
+      storedTransitPath = undefined;
+      usedStorageTransit = false;
+      localOnlyLargeVideo = true;
+    }
+  } else if (canUseInstantInline) {
     const [savedUrl, inlineDataUrl] = await Promise.all([
       saveLocalTask(),
       blobToDataUrl(blob),
@@ -257,8 +319,8 @@ export async function sendMediaWithTransitBridge(
       }
     }
   } else {
-    // FAST PATH 2: Larger videos, PDFs & large photos -> run local IndexedDB save AND
-    // same-origin transit upload IN PARALLEL so big files don't wait twice!
+    // FAST PATH 2: PDFs & large photos -> run local IndexedDB save AND
+    // same-origin transit upload IN PARALLEL so files don't wait twice!
     const [savedUrl, serverUrl] = await Promise.all([
       saveLocalTask(),
       uploadToSameOriginTransit(),
@@ -271,11 +333,11 @@ export async function sendMediaWithTransitBridge(
     }
   }
 
-  // FALLBACK 3: Firebase Storage transit bucket (only if same-origin transit was unavailable)
-  if (!downloadUrl && !firebaseStorageUnavailable) {
+  // FALLBACK 3: Firebase Storage transit bucket ONLY for non-video attachments if same-origin transit was unavailable
+  if (mediaType !== 'video' && !downloadUrl && !firebaseStorageUnavailable) {
     try {
       const storageRef = ref(storage, transitPath);
-      const timeoutMs = mediaType === 'video' ? 30000 : 5000;
+      const timeoutMs = 5000;
       downloadUrl = await withTimeout(
         (async () => {
           await uploadBytes(storageRef, blob, {
@@ -354,6 +416,7 @@ export async function sendMediaWithTransitBridge(
     chatId,
     localObjectUrl,
     usedStorageTransit,
+    localOnlyLargeVideo,
   };
 }
 
@@ -361,6 +424,7 @@ export type MediaResolveStatus =
   | 'ready'
   | 'downloading'
   | 'deleted_locally'
+  | 'local_only_large'
   | 'expired'
   | 'offline_waiting'
   | 'error';
@@ -375,6 +439,11 @@ export interface MediaResolveResult {
 const inFlightDownloads = new Map<string, Promise<MediaResolveResult>>();
 
 async function downloadTransitBlob(msg: ChatMessage): Promise<Blob | null> {
+  // 0. Local-only large video metadata marker (never downloaded from cloud)
+  if (isLocalOnlyVideoMarker(msg.mediaUrl)) {
+    return null;
+  }
+
   // 1. Legacy or inline fallback Data URL
   if (msg.mediaUrl && msg.mediaUrl.startsWith('data:')) {
     return dataUrlToBlob(msg.mediaUrl);
@@ -451,6 +520,21 @@ export async function receiveAndDeliverTransitMedia(params: {
   // Fast path 2: User explicitly deleted this file from this device in Storage Manager
   if (isMediaManuallyDeletedLocally(msg.id)) {
     return { status: 'deleted_locally' };
+  }
+
+  // Fast path 3: Large video kept locally on the origin device (zero cloud storage cost)
+  if (
+    isLocalOnlyVideoMarker(msg.mediaUrl) ||
+    (mediaType === 'video' &&
+      !msg.mediaUrl &&
+      !msg.mediaTransitPath &&
+      (msg.mediaSizeBytes || 0) > MAX_VIDEO_RELAY_BYTES)
+  ) {
+    return {
+      status: 'local_only_large',
+      sizeBytes: parseLocalVideoSizeBytes(msg),
+      mimeType: msg.mediaMimeType,
+    };
   }
 
   // Deduplicate concurrent downloads for the same messageId

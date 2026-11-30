@@ -1691,7 +1691,16 @@ export function subscribeChatMessages(
             : d.mediaDelivered === false
               ? 'sent'
               : undefined,
-        mediaSizeBytes: typeof d.mediaSizeBytes === 'number' ? d.mediaSizeBytes : undefined,
+        mediaSizeBytes:
+          typeof d.mediaSizeBytes === 'number'
+            ? d.mediaSizeBytes
+            : typeof d.mediaUrl === 'string' && d.mediaUrl.startsWith('local://device-video')
+              ? (() => {
+                  const m = d.mediaUrl.match(/[?&]size=(\d+)/);
+                  const n = m ? Number(m[1]) : NaN;
+                  return Number.isFinite(n) && n > 0 ? n : undefined;
+                })()
+              : undefined,
         mediaMimeType: d.mediaMimeType ? String(d.mediaMimeType) : undefined,
         mediaExpiresAtMs: typeof d.mediaExpiresAtMs === 'number' ? d.mediaExpiresAtMs : undefined,
         orderId: d.orderId ? String(d.orderId) : undefined,
@@ -1776,7 +1785,12 @@ export async function sendRealChatMessage(params: {
     createdAt: serverTimestamp(),
   };
   if (typeof params.mediaUrl === 'string' && params.mediaUrl.length > 0) {
-    payload.mediaUrl = params.mediaUrl;
+    // Hard safety guard: never write binary/base64 video payloads into Firestore documents
+    const isUnsafeVideoBinary =
+      params.type === 'video' && params.mediaUrl.startsWith('data:');
+    if (!isUnsafeVideoBinary && params.mediaUrl.length <= 498000) {
+      payload.mediaUrl = params.mediaUrl;
+    }
   }
   if (params.audioDuration) payload.audioDuration = params.audioDuration.slice(0, 16);
   if (params.videoDuration) payload.videoDuration = params.videoDuration.slice(0, 16);
@@ -1796,6 +1810,25 @@ export async function sendRealChatMessage(params: {
   if (typeof params.orderTotal === 'number') payload.orderTotal = params.orderTotal;
   if (params.orderStatusLabel) payload.orderStatusLabel = params.orderStatusLabel.slice(0, 120);
 
+  const writeMessageDocSafe = async () => {
+    try {
+      await setDoc(doc(db, 'chats', chatId, 'messages', msgId), payload);
+    } catch (err) {
+      // Defense-in-depth: if deployed rules still cap mediaSizeBytes at 25 MB,
+      // omit mediaSizeBytes and rely on the lightweight local://device-video?size=... marker.
+      if (
+        typeof payload.mediaSizeBytes === 'number' &&
+        payload.mediaSizeBytes > 26214400
+      ) {
+        const fallbackPayload = { ...payload };
+        delete fallbackPayload.mediaSizeBytes;
+        await setDoc(doc(db, 'chats', chatId, 'messages', msgId), fallbackPayload);
+        return;
+      }
+      throw err;
+    }
+  };
+
   const chatUpdateFields = {
     userAName,
     userBName,
@@ -1809,7 +1842,7 @@ export async function sendRealChatMessage(params: {
   if (knownExistingChatIds.has(chatId)) {
     try {
       await Promise.all([
-        setDoc(doc(db, 'chats', chatId, 'messages', msgId), payload),
+        writeMessageDocSafe(),
         updateDoc(chatRef, chatUpdateFields),
       ]);
       return chatId;
@@ -1831,7 +1864,7 @@ export async function sendRealChatMessage(params: {
     if (chatExists) {
       knownExistingChatIds.add(chatId);
       await Promise.all([
-        setDoc(doc(db, 'chats', chatId, 'messages', msgId), payload),
+        writeMessageDocSafe(),
         updateDoc(chatRef, chatUpdateFields),
       ]);
       return chatId;
@@ -1849,7 +1882,7 @@ export async function sendRealChatMessage(params: {
   }
 
   try {
-    await setDoc(doc(db, 'chats', chatId, 'messages', msgId), payload);
+    await writeMessageDocSafe();
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `chats/${chatId}/messages/${msgId}`);
   }

@@ -22,6 +22,8 @@ import {
   formatBackupDateTimePtBr,
   getLastBackupRecord,
   inspectBackupFile,
+  MAX_BACKUP_INLINE_MEDIA_BYTES,
+  MAX_BACKUP_TOTAL_EMBED_BYTES,
   restorePortableBackup,
   type BackupCategory,
   type BackupInspectPreview,
@@ -97,6 +99,7 @@ export const BackupAndExportCard: React.FC<BackupAndExportCardProps> = ({
   const [exporting, setExporting] = useState(false);
   const [progressInfo, setProgressInfo] = useState<{ percent: number; label: string } | null>(null);
   const [exportSuccessText, setExportSuccessText] = useState('');
+  const [exportOmittedWarning, setExportOmittedWarning] = useState('');
 
   const [inspectingFile, setInspectingFile] = useState(false);
   const [importError, setImportError] = useState('');
@@ -174,6 +177,7 @@ export const BackupAndExportCard: React.FC<BackupAndExportCardProps> = ({
 
   const handleExportBackup = async () => {
     setExportSuccessText('');
+    setExportOmittedWarning('');
     if (selectedCategories.size === 0) {
       setValidationError(
         'Selecione pelo menos uma categoria (Textos, Imagens, Vídeos ou Arquivos) antes de gerar o backup.'
@@ -186,7 +190,7 @@ export const BackupAndExportCard: React.FC<BackupAndExportCardProps> = ({
     setProgressInfo({ percent: 5, label: 'Preparando backup...' });
     try {
       const orderedCats = ALL_BACKUP_CATEGORIES.filter((c) => selectedCategories.has(c));
-      const { record } = await exportPortableBackup({
+      const { record, backup } = await exportPortableBackup({
         ownerUid,
         ownerName,
         categories: orderedCats,
@@ -194,9 +198,25 @@ export const BackupAndExportCard: React.FC<BackupAndExportCardProps> = ({
       });
       setLastBackup(record);
       const catsLabel = orderedCats.map((c) => BACKUP_CATEGORY_LABELS[c]).join(', ');
+      const omittedCount = backup.summary.omittedLargeMediaCount || 0;
+      const omittedBytes = backup.summary.omittedLargeMediaBytes || 0;
+      const omittedVideos = backup.summary.omittedLargeVideosCount || 0;
+      if (omittedCount > 0) {
+        const mediaLabel =
+          omittedVideos === omittedCount
+            ? `${omittedVideos} vídeo${omittedVideos === 1 ? '' : 's'} grande${omittedVideos === 1 ? '' : 's'}`
+            : `${omittedCount} mídia${omittedCount === 1 ? '' : 's'} grande${omittedCount === 1 ? '' : 's'}`;
+        setExportOmittedWarning(
+          `Aviso: ${mediaLabel} (${formatBytesPtBr(omittedBytes)}) não ${omittedCount === 1 ? 'foi embutido' : 'foram embutidos'} diretamente no arquivo .chatfi.json para evitar travar o celular/navegador. As referências na conversa foram salvas no backup e os arquivos originais continuam salvos neste aparelho.`
+        );
+      }
       const msg = `Backup gerado e baixado (${formatBytesPtBr(record.fileSizeBytes)}) com: ${catsLabel}.`;
       setExportSuccessText(msg);
-      onNotify?.(msg);
+      onNotify?.(
+        omittedCount > 0
+          ? `${msg} (${omittedCount} mídia${omittedCount === 1 ? '' : 's'} grande${omittedCount === 1 ? '' : 's'} mantida${omittedCount === 1 ? '' : 's'} como referência leve).`
+          : msg
+      );
     } catch (err) {
       setValidationError(
         err instanceof Error ? err.message : 'Não foi possível gerar o arquivo de backup.'
@@ -407,6 +427,28 @@ export const BackupAndExportCard: React.FC<BackupAndExportCardProps> = ({
               que pode gerar um arquivo maior e levar alguns segundos extras para exportar ou
               transferir para outro aparelho.
             </p>
+            {selectedCategories.has('videos') && (
+              <p className="pt-1 leading-relaxed text-amber-900/95">
+                <strong>Proteção contra travamentos:</strong> vídeos maiores que{' '}
+                {formatBytesPtBr(MAX_BACKUP_INLINE_MEDIA_BYTES)} (ou acima de{' '}
+                {formatBytesPtBr(MAX_BACKUP_TOTAL_EMBED_BYTES)} no pacote) não são embutidos
+                diretamente no arquivo <code>.chatfi.json</code> — ficam salvos como referências
+                leves para que o backup e a importação em outro aparelho nunca travem o navegador.
+                {inventory && inventory.largeVideosCount > 0 && (
+                  <>
+                    {' '}
+                    Detectado(s) atualmente:{' '}
+                    <strong>
+                      {inventory.largeVideosCount} vídeo
+                      {inventory.largeVideosCount === 1 ? '' : 's'} grande
+                      {inventory.largeVideosCount === 1 ? '' : 's'} (
+                      {formatBytesPtBr(inventory.largeVideosBytes)})
+                    </strong>
+                    .
+                  </>
+                )}
+              </p>
+            )}
           </div>
         </div>
       )}
@@ -449,6 +491,14 @@ export const BackupAndExportCard: React.FC<BackupAndExportCardProps> = ({
         <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-900">
           <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#0E7A34]" />
           <span className="font-semibold">{exportSuccessText}</span>
+        </div>
+      )}
+
+      {/* Large Video Omitted Notice after Export */}
+      {exportOmittedWarning && (
+        <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+          <span className="leading-relaxed font-medium">{exportOmittedWarning}</span>
         </div>
       )}
 
@@ -601,6 +651,27 @@ export const BackupAndExportCard: React.FC<BackupAndExportCardProps> = ({
             )}
           </div>
 
+          {/* Omitted large media warning on Import Preview */}
+          {importPreview.omittedLargeMediaCount > 0 && (
+            <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-950">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+              <p className="leading-relaxed">
+                <strong>Vídeos/mídias grandes não embutidos:</strong> este backup contém referência
+                de{' '}
+                <strong>
+                  {importPreview.omittedLargeMediaCount}{' '}
+                  {importPreview.omittedLargeVideosCount === importPreview.omittedLargeMediaCount
+                    ? `vídeo${importPreview.omittedLargeMediaCount === 1 ? '' : 's'} grande${importPreview.omittedLargeMediaCount === 1 ? '' : 's'}`
+                    : `mídia${importPreview.omittedLargeMediaCount === 1 ? '' : 's'} grande${importPreview.omittedLargeMediaCount === 1 ? '' : 's'}`}{' '}
+                  ({formatBytesPtBr(importPreview.omittedLargeMediaBytes)})
+                </strong>{' '}
+                que não foram embutidos diretamente no arquivo <code>.chatfi.json</code> para evitar
+                travamentos. As mensagens serão restauradas como referências leves e os arquivos
+                originais permanecem no aparelho de origem.
+              </p>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center justify-end gap-2">
             <button
               type="button"
@@ -650,6 +721,17 @@ export const BackupAndExportCard: React.FC<BackupAndExportCardProps> = ({
             <p className="text-[11px] text-emerald-800/85">
               Sem duplicações: {restoreResult.skippedMessages} mensagens e{' '}
               {restoreResult.skippedMedia} mídias já existentes foram preservadas.
+            </p>
+          )}
+          {restoreResult.omittedLargeMediaCount > 0 && (
+            <p className="mt-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] leading-relaxed text-amber-950">
+              <strong>Atenção:</strong> {restoreResult.omittedLargeMediaCount}{' '}
+              {restoreResult.omittedLargeVideosCount === restoreResult.omittedLargeMediaCount
+                ? `vídeo${restoreResult.omittedLargeMediaCount === 1 ? '' : 's'} grande${restoreResult.omittedLargeMediaCount === 1 ? '' : 's'}`
+                : `mídia${restoreResult.omittedLargeMediaCount === 1 ? '' : 's'} grande${restoreResult.omittedLargeMediaCount === 1 ? '' : 's'}`}{' '}
+              ({formatBytesPtBr(restoreResult.omittedLargeMediaBytes)}) não estavam embutidos no
+              arquivo <code>.chatfi.json</code> e aparecem nas conversas como referências leves,
+              mantidos no aparelho original.
             </p>
           )}
         </div>

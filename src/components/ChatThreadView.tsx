@@ -59,9 +59,11 @@ import {
   subscribeLocalMediaChanges,
 } from '../lib/localMediaCache';
 import {
+  isLocalOnlyVideoMarker,
   MAX_MEDIA_BYTES,
-  MAX_VIDEO_BYTES,
+  MAX_VIDEO_RELAY_BYTES,
   type MediaResolveResult,
+  parseLocalVideoSizeBytes,
   receiveAndDeliverTransitMedia,
 } from '../lib/mediaTransitService';
 import {
@@ -1405,7 +1407,11 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   const getResolvedMediaUrl = (msg: ChatMessage): string | undefined => {
     const resolved = resolvedMedia[msg.id];
     if (resolved?.status === 'ready' && resolved.url) return resolved.url;
-    if (resolved?.status === 'deleted_locally' || resolved?.status === 'expired') {
+    if (
+      resolved?.status === 'deleted_locally' ||
+      resolved?.status === 'expired' ||
+      resolved?.status === 'local_only_large'
+    ) {
       return undefined;
     }
     if (
@@ -1457,7 +1463,11 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   ): string | undefined => {
     const resolved = mediaMap[msg.id];
     if (resolved?.status === 'ready' && resolved.url) return resolved.url;
-    if (resolved?.status === 'deleted_locally' || resolved?.status === 'expired') {
+    if (
+      resolved?.status === 'deleted_locally' ||
+      resolved?.status === 'expired' ||
+      resolved?.status === 'local_only_large'
+    ) {
       return undefined;
     }
     if (
@@ -2588,13 +2598,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       );
       return;
     }
-    if (file.size > MAX_VIDEO_BYTES) {
-      setMediaError(
-        `O vídeo selecionado tem ${formatBytesPtBr(file.size)} e ultrapassa o limite máximo de 25 MB do ChatFi. Grave um vídeo mais curto ou escolha um arquivo menor da galeria.`
-      );
-      return;
-    }
-    // Preserve original video file untouched and open preview modal immediately (0ms)
+    // No artificial video size block: preserve original Blob via URL.createObjectURL (zero base64)
     const previewUrl = URL.createObjectURL(file);
     setPendingVideo({
       blob: file,
@@ -3043,9 +3047,6 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
         Math.floor((Date.now() - liveVideoStartMsRef.current) / 1000)
       );
       setVideoRecordSeconds(elapsed);
-      if (elapsed >= 90) {
-        stopLiveVideoRecording(false);
-      }
     }, 500);
   };
 
@@ -3656,6 +3657,36 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
 
             const mediaStatusPlaceholder = (kindLabel: string) => {
               const st = resolvedState?.status;
+              if (st === 'local_only_large') {
+                const videoSize = resolvedState?.sizeBytes ?? parseLocalVideoSizeBytes(msg);
+                return (
+                  <div
+                    className={`space-y-1.5 rounded-xl border px-3 py-2.5 text-xs ${
+                      isMine
+                        ? 'border-white/20 bg-white/10 text-emerald-50'
+                        : 'border-slate-200 bg-slate-50 text-slate-700'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 font-bold">
+                      <Film className="h-4 w-4 shrink-0" />
+                      <span>
+                        Vídeo grande salvo localmente
+                        {msg.videoDuration ? ` · ${msg.videoDuration}` : ''}
+                        {videoSize ? ` (${formatBytesPtBr(videoSize)})` : ''}
+                      </span>
+                    </div>
+                    <p
+                      className={`text-[11px] leading-relaxed ${
+                        isMine ? 'text-emerald-100/90' : 'text-slate-600'
+                      }`}
+                    >
+                      {isMine
+                        ? 'Mantido em qualidade original no aparelho onde foi gravado/enviado (sem custo em nuvem). Se você abriu em outro dispositivo ou restaurou um backup leve, o vídeo original permanece no aparelho de origem.'
+                        : `Vídeo acima de ${formatBytesPtBr(MAX_VIDEO_RELAY_BYTES)} mantido no aparelho de ${peer.name} para manter o ChatFi 100% gratuito e sem travamentos. Peça para ${peer.name} tocar em "Compartilhar" no vídeo para enviar o arquivo direto.`}
+                    </p>
+                  </div>
+                );
+              }
               if (st === 'deleted_locally') {
                 return (
                   <div
@@ -4238,6 +4269,20 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                       {hasRealCaption && (
                         <p className="px-1.5 text-sm leading-snug">{cleanBodyText}</p>
                       )}
+                      {resolvedUrl &&
+                        (isLocalOnlyVideoMarker(msg.mediaUrl) ||
+                          (parseLocalVideoSizeBytes(msg) || 0) > MAX_VIDEO_RELAY_BYTES) && (
+                          <div
+                            className={`mx-1 rounded-lg px-2.5 py-1.5 text-[11px] leading-snug ${
+                              isMine
+                                ? 'bg-white/12 text-emerald-50'
+                                : 'bg-amber-50 text-amber-900'
+                            }`}
+                          >
+                            Salvo em qualidade original neste aparelho (sem custo em nuvem). Toque
+                            em <strong>Compartilhar</strong> abaixo para enviar o arquivo direto.
+                          </div>
+                        )}
                       {resolvedUrl && (
                         <div
                           className={`flex items-center gap-1 px-1 pt-0.5 ${
@@ -4878,7 +4923,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
             </button>
           </div>
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-            <span>Câmera nativa em qualidade original (até 25 MB)</span>
+            <span>Câmera nativa em qualidade original · vídeos sem limite de tamanho</span>
             <button
               type="button"
               onClick={() => {
@@ -5178,7 +5223,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
             <div className="h-10 w-10" />
           </div>
 
-          <div className="flex min-h-0 flex-1 items-center justify-center p-3">
+          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2.5 p-3">
             <video
               data-chatfi-media="1"
               src={pendingVideo.previewUrl}
@@ -5200,6 +5245,13 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
               onPlay={(e) => stopAllChatMediaExcept(e.currentTarget)}
               className="max-h-full max-w-full rounded-xl bg-black"
             />
+            {pendingVideo.sizeBytes > MAX_VIDEO_RELAY_BYTES && (
+              <div className="max-w-md rounded-xl border border-emerald-400/35 bg-emerald-950/80 px-3.5 py-2 text-center text-[11px] leading-relaxed text-emerald-100">
+                Vídeo grande ({formatBytesPtBr(pendingVideo.sizeBytes)}): será salvo em qualidade
+                original no seu aparelho sem travar e sem custo em nuvem, registrado na conversa
+                com botão <strong>Compartilhar</strong> para envio direto.
+              </div>
+            )}
           </div>
 
           <form
