@@ -1010,10 +1010,62 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
 
   const [optimisticAudios, setOptimisticAudios] = useState<ChatMessage[]>([]);
 
+  const doesRealMessageMatchOptimistic = useCallback(
+    (real: ChatMessage, opt: ChatMessage): boolean => {
+      if (real.senderId !== myUid || real.type !== opt.type) return false;
+      const optMs = opt.createdAtMs || 0;
+      const realMs = real.createdAtMs || 0;
+      const deltaMs = realMs - optMs;
+      if (deltaMs < -10_000 || deltaMs > 90_000) return false;
+      if (opt.mediaSizeBytes && real.mediaSizeBytes && real.mediaSizeBytes === opt.mediaSizeBytes) {
+        return true;
+      }
+      if (opt.type === 'audio') {
+        if (opt.audioDuration && real.audioDuration === opt.audioDuration) return true;
+        if ((opt.text || '').trim() && (real.text || '').trim() === (opt.text || '').trim()) {
+          return true;
+        }
+        // Any outgoing audio from myUid created right after this optimistic audio replaces it
+        if (deltaMs >= -2_000 && deltaMs <= 20_000) return true;
+      }
+      if (opt.type === 'video' && opt.videoDuration && real.videoDuration === opt.videoDuration) {
+        return true;
+      }
+      if ((opt.text || '').trim() && (real.text || '').trim() === (opt.text || '').trim()) {
+        return true;
+      }
+      return false;
+    },
+    [myUid]
+  );
+
+  const unmatchedOptimisticAudios = useMemo(() => {
+    if (optimisticAudios.length === 0) return [];
+    const matchedRealIds = new Set<string>();
+    return optimisticAudios.filter((opt) => {
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        const real = messages[i];
+        if (matchedRealIds.has(real.id)) continue;
+        if (doesRealMessageMatchOptimistic(real, opt)) {
+          matchedRealIds.add(real.id);
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [messages, optimisticAudios, doesRealMessageMatchOptimistic]);
+
+  useEffect(() => {
+    if (optimisticAudios.length === 0) return;
+    if (unmatchedOptimisticAudios.length === optimisticAudios.length) return;
+    const keepIds = new Set(unmatchedOptimisticAudios.map((m) => m.id));
+    setOptimisticAudios((prev) => prev.filter((m) => keepIds.has(m.id)));
+  }, [optimisticAudios.length, unmatchedOptimisticAudios]);
+
   const renderedMessages = useMemo(() => {
-    if (optimisticAudios.length === 0) return messages;
-    return [...messages, ...optimisticAudios];
-  }, [messages, optimisticAudios]);
+    if (unmatchedOptimisticAudios.length === 0) return messages;
+    return [...messages, ...unmatchedOptimisticAudios];
+  }, [messages, unmatchedOptimisticAudios]);
 
   const notify = (text: string) => {
     if (onNotify) {
@@ -2607,10 +2659,14 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
         await onSendImage(docBlob, fileName);
       }
     } finally {
+      setOptimisticAudios((prev) => prev.filter((m) => m.id !== tempId));
       window.setTimeout(() => {
-        setOptimisticAudios((prev) => prev.filter((m) => m.id !== tempId));
-        URL.revokeObjectURL(tempUrl);
-      }, 220);
+        try {
+          URL.revokeObjectURL(tempUrl);
+        } catch {
+          // Ignore revoke error
+        }
+      }, 2000);
     }
   };
 
@@ -3106,10 +3162,14 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     } catch (err) {
       setMediaError(err instanceof Error ? err.message : 'Erro ao enviar foto.');
     } finally {
+      setOptimisticAudios((prev) => prev.filter((m) => m.id !== tempId));
       window.setTimeout(() => {
-        setOptimisticAudios((prev) => prev.filter((m) => m.id !== tempId));
-        URL.revokeObjectURL(previewUrl);
-      }, 220);
+        try {
+          URL.revokeObjectURL(previewUrl);
+        } catch {
+          // Ignore revoke error
+        }
+      }, 2000);
     }
   };
 
@@ -3151,10 +3211,14 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     } catch (err) {
       setMediaError(err instanceof Error ? err.message : 'Erro ao enviar vídeo.');
     } finally {
+      setOptimisticAudios((prev) => prev.filter((m) => m.id !== tempId));
       window.setTimeout(() => {
-        setOptimisticAudios((prev) => prev.filter((m) => m.id !== tempId));
-        URL.revokeObjectURL(previewUrl);
-      }, 260);
+        try {
+          URL.revokeObjectURL(previewUrl);
+        } catch {
+          // Ignore revoke error
+        }
+      }, 2000);
     }
   };
 
