@@ -11,6 +11,7 @@ import {
   Loader2,
   MessageSquare,
   RefreshCw,
+  ShieldCheck,
   Upload,
   X,
 } from 'lucide-react';
@@ -308,6 +309,17 @@ export const BackupAndExportCard: React.FC<BackupAndExportCardProps> = ({
           <RefreshCw className={`h-3.5 w-3.5 ${loadingInventory ? 'animate-spin' : ''}`} />
           Atualizar
         </button>
+      </div>
+
+      {/* Explicit Storefront Protection Guarantee on Backup / Device Switch */}
+      <div className="flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-950">
+        <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#0E7A34]" />
+        <p className="leading-relaxed">
+          <strong>Vitrines sempre protegidas:</strong> nenhuma vitrine é apagada automaticamente —
+          mesmo ao trocar de aparelho celular ou importar/restaurar um backup neste ou em outro
+          dispositivo. O backup restaura apenas conversas e mídias locais, mantendo sua vitrine
+          intacta.
+        </p>
       </div>
 
       {/* Last Backup Metadata Banner */}
@@ -649,6 +661,9 @@ export const BackupAndExportCard: React.FC<BackupAndExportCardProps> = ({
                 mantidas sem duplicação.
               </p>
             )}
+            <p className="mt-1 text-[11px] font-medium text-[#0E7A34]">
+              Sua vitrine, anúncios e parcerias existentes não serão apagados nem alterados por esta restauração.
+            </p>
           </div>
 
           {/* Omitted large media warning on Import Preview */}
@@ -734,6 +749,9 @@ export const BackupAndExportCard: React.FC<BackupAndExportCardProps> = ({
               mantidos no aparelho original.
             </p>
           )}
+          <p className="text-[11px] font-medium text-[#0E7A34]">
+            Todas as vitrines existentes e sua vitrine comercial permaneceram integralmente preservadas.
+          </p>
         </div>
       )}
     </section>

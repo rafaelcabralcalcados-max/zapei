@@ -343,6 +343,13 @@ export const DeviceAuthorizationGate: React.FC<DeviceAuthorizationGateProps> = (
             </div>
           </div>
 
+          <div className="flex items-start gap-2.5 rounded-2xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-950">
+            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#0E7A34]" />
+            <p className="leading-relaxed">
+              <strong>Troca de aparelho segura:</strong> nenhuma vitrine é apagada automaticamente ao trocar de celular ou assumir este dispositivo como principal.
+            </p>
+          </div>
+
           {isRejected || isExpired ? (
             <div className="rounded-2xl border border-red-200 bg-red-50 p-4 text-center space-y-3">
               <ShieldAlert className="mx-auto h-8 w-8 text-red-600" />

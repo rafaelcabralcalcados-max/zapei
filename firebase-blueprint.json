@@ -486,6 +486,8 @@
         "orderCode": { "type": "string", "maxLength": 32 },
         "description": { "type": "string", "minLength": 5, "maxLength": 2000 },
         "status": { "type": "string", "enum": ["Aberto", "Em análise", "Resolvido"] },
+        "adminNote": { "type": "string", "maxLength": 500 },
+        "resolvedByUid": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -591,6 +593,19 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["banKey", "identifierType", "targetUid", "targetName", "status", "reason", "bannedByUid", "bannedAtMs", "createdAt", "updatedAt"]
+    },
+    "AdminMember": {
+      "title": "AdminMember",
+      "description": "Authorized administrative account marker granting access to the ChatFi Central de Controle.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "accessCode": { "type": "string", "maxLength": 32 },
+        "virtualLine": { "type": "string", "maxLength": 24 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "active"]
     }
   },
   "firestore": {
@@ -693,6 +708,10 @@
     "/commercial_bans/{banKey}": {
       "schema": { "$ref": "#/entities/CommercialBan" },
       "description": "Exclusive commercial role bans indexed by UID, CPF hash, phone hash, and virtual line hash."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminMember" },
+      "description": "Authorized ChatFi administrative accounts for the Central de Controle."
     }
   }
 }

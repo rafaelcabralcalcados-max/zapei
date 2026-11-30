@@ -1,5 +1,6 @@
 import type {
   CategoryMargin,
+  MainProductCategory,
   MinimumDeliveryPolicy,
   Product,
   ProductCategory,
@@ -472,14 +473,50 @@ export function buildDefaultMarginsMap(): Record<string, CategoryMargin> {
   return map;
 }
 
+export function cloneMarginsMap(
+  source?: Record<string, CategoryMargin>
+): Record<string, CategoryMargin> {
+  const base = source && Object.keys(source).length > 0 ? source : buildDefaultMarginsMap();
+  const cloned: Record<string, CategoryMargin> = {};
+  for (const [key, val] of Object.entries(base)) {
+    if (!val) continue;
+    cloned[key] = {
+      mode: val.mode === 'percent' ? 'percent' : 'fixed',
+      value: Math.max(0, Number(val.value) || 0),
+    };
+  }
+  return cloned;
+}
+
+export function updateConnectionCategoryMargin(
+  existingMargins: Record<string, CategoryMargin> | undefined,
+  categoryId: MainProductCategory,
+  nextMargin: CategoryMargin
+): Record<string, CategoryMargin> {
+  const sanitized: CategoryMargin = {
+    mode: nextMargin.mode === 'percent' ? 'percent' : 'fixed',
+    value: Math.max(0, Number(nextMargin.value) || 0),
+  };
+  const nextMap = cloneMarginsMap(existingMargins);
+  nextMap[categoryId] = sanitized;
+
+  // Keep legacy keys that normalize to the same canonical category in sync for this connection only
+  for (const key of Object.keys(nextMap)) {
+    if (key !== categoryId && normalizeProductCategory(key) === categoryId) {
+      nextMap[key] = { ...sanitized };
+    }
+  }
+  return nextMap;
+}
+
 export function resolveMarginForProduct(
   margins: Record<string, CategoryMargin> | undefined,
   category: string
 ): CategoryMargin | undefined {
   if (!margins) return undefined;
-  if (margins[category]) return margins[category];
   const main = normalizeProductCategory(category);
   if (margins[main]) return margins[main];
+  if (margins[category]) return margins[category];
   if (main === 'Calçados & Acessórios' && margins['Calçados']) {
     return margins['Calçados'];
   }

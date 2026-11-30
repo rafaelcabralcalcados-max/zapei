@@ -44,6 +44,7 @@ import {
 import { deleteObject, getStorage, ref, type FirebaseStorage } from 'firebase/storage';
 import appletConfig from '../../firebase-applet-config.json';
 import type {
+  AdminUserAccount,
   CallSessionRecord,
   CategoryMargin,
   ChatMessage,
@@ -82,7 +83,14 @@ import type {
   TargetCommercialRole,
   UserProfile,
 } from '../types/zapei';
-import { buildDefaultMarginsMap } from './categories';
+import { buildDefaultMarginsMap, cloneMarginsMap } from './categories';
+import {
+  isSupportAdminEmail,
+  OFFICIAL_SUPPORT_EMAIL,
+  OFFICIAL_SUPPORT_NAME,
+  OFFICIAL_SUPPORT_VIRTUAL_LINE,
+  resolveAdminLoginCandidates,
+} from './supportConfig';
 import { DEFAULT_STATUS_MESSAGE, sanitizeStatusMessage } from './presenceUtils';
 import {
   generateRequestToken,
@@ -447,23 +455,101 @@ export async function registerOrUpdateUserProfile(params: {
   const safeDisplayName = params.displayName.trim() || 'Usuário ChatFi';
   const existingBanned = Boolean(existingPubData?.commercialBanned);
   const initials = getInitials(safeDisplayName);
-  const requestedMode = params.commercialMode ?? 'buyer';
+
+  // Storefront protection: NEVER reset or wipe existing commercial/storefront fields
+  // when logging in on another device, self-healing a profile, or updating personal fields.
+  const existingMode: CommercialMode =
+    existingPubData?.commercialMode === 'manufacturer' ||
+    existingPubData?.commercialMode === 'reseller' ||
+    existingPubData?.commercialMode === 'buyer'
+      ? (existingPubData.commercialMode as CommercialMode)
+      : 'buyer';
+  const requestedMode = params.commercialMode ?? existingMode;
   const mode: CommercialMode = existingBanned
     ? 'buyer'
     : requestedMode !== 'buyer' && !resolvedCpfVerified
       ? 'buyer'
       : requestedMode;
-  const subStatus = params.subscriptionStatus ?? 'free';
+
+  const existingSubStatus: SubscriptionStatus =
+    existingPubData?.subscriptionStatus === 'trial' ||
+    existingPubData?.subscriptionStatus === 'active' ||
+    existingPubData?.subscriptionStatus === 'expired' ||
+    existingPubData?.subscriptionStatus === 'free'
+      ? (existingPubData.subscriptionStatus as SubscriptionStatus)
+      : 'free';
+  const subStatus = params.subscriptionStatus ?? existingSubStatus;
+
+  const resolvedManufacturerActivated =
+    params.manufacturerActivated !== undefined
+      ? Boolean(params.manufacturerActivated)
+      : Boolean(existingPubData?.manufacturerActivated);
+  const resolvedResellerActivated =
+    params.resellerActivated !== undefined
+      ? Boolean(params.resellerActivated)
+      : Boolean(existingPubData?.resellerActivated);
+
   const hasStorefront =
     !existingBanned &&
     (mode === 'manufacturer' || mode === 'reseller') &&
     subStatus !== 'expired';
-  const policy = params.factoryPolicy ?? {
-    type: 'pieces',
-    value: 1,
-    allowCounterPickup: false,
-    label: '',
-  };
+
+  const existingDeliveryType =
+    existingPubData?.deliveryPolicyType === 'boxes' ||
+    existingPubData?.deliveryPolicyType === 'pieces' ||
+    existingPubData?.deliveryPolicyType === 'amount'
+      ? (existingPubData.deliveryPolicyType as MinimumDeliveryPolicy['type'])
+      : 'pieces';
+  const policy: MinimumDeliveryPolicy =
+    params.factoryPolicy ??
+    (existingPubData
+      ? {
+          type: existingDeliveryType,
+          value: Math.max(0, Number(existingPubData.deliveryPolicyValue ?? 1) || 0),
+          allowCounterPickup: Boolean(existingPubData.deliveryPolicyPickup),
+          label: existingPubData.deliveryPolicyLabel
+            ? String(existingPubData.deliveryPolicyLabel)
+            : '',
+        }
+      : {
+          type: 'pieces',
+          value: 1,
+          allowCounterPickup: false,
+          label: '',
+        });
+
+  const resolvedStorefrontNameValue = (
+    params.storefrontName !== undefined
+      ? params.storefrontName
+      : existingPubData?.storefrontName !== undefined
+        ? String(existingPubData.storefrontName)
+        : `Vitrine ${safeDisplayName}`
+  ).slice(0, 80);
+  const resolvedStorefrontPrivacyValue: 'open' | 'approved' =
+    params.storefrontPrivacy ??
+    (existingPubData?.storefrontPrivacy === 'approved' ? 'approved' : 'open');
+  const resolvedFactoryNameValue = (
+    params.factoryName !== undefined
+      ? params.factoryName
+      : existingPubData?.factoryName
+        ? String(existingPubData.factoryName)
+        : safeDisplayName
+  ).slice(0, 80);
+  const resolvedTrialEndsAt =
+    params.trialEndsAt !== undefined
+      ? params.trialEndsAt
+      : Number(existingPubData?.trialEndsAt ?? 0) || 0;
+  const resolvedAvatarColor = (
+    params.avatarColor ??
+    (existingPubData?.avatarColor ? String(existingPubData.avatarColor) : '#0E7A34')
+  ).slice(0, 20);
+  const resolvedAvatarUrl = (
+    params.avatarUrl !== undefined
+      ? params.avatarUrl
+      : existingPubData?.avatarUrl
+        ? String(existingPubData.avatarUrl)
+        : ''
+  ).slice(0, 450000);
 
   const resolvedShowOnline =
     params.showOnlineStatus ??
@@ -505,15 +591,15 @@ export async function registerOrUpdateUserProfile(params: {
     displayName: safeDisplayName.slice(0, 80),
     initials,
     statusMessage: cleanStatusMessage,
-    avatarColor: (params.avatarColor ?? '#0E7A34').slice(0, 20),
-    avatarUrl: (params.avatarUrl ?? '').slice(0, 450000),
+    avatarColor: resolvedAvatarColor,
+    avatarUrl: resolvedAvatarUrl,
     commercialMode: mode,
-    manufacturerActivated: Boolean(params.manufacturerActivated),
-    resellerActivated: Boolean(params.resellerActivated),
+    manufacturerActivated: resolvedManufacturerActivated,
+    resellerActivated: resolvedResellerActivated,
     hasStorefront,
-    storefrontName: (params.storefrontName ?? `Vitrine ${safeDisplayName}`).slice(0, 80),
-    storefrontPrivacy: params.storefrontPrivacy ?? 'open',
-    factoryName: (params.factoryName ?? safeDisplayName).slice(0, 80),
+    storefrontName: resolvedStorefrontNameValue,
+    storefrontPrivacy: resolvedStorefrontPrivacyValue,
+    factoryName: resolvedFactoryNameValue,
     asaasWalletId: resolvedWalletId,
     anchorDiscountPercent: resolvedAnchorDiscount,
     deliveryPolicyType: policy.type,
@@ -521,7 +607,7 @@ export async function registerOrUpdateUserProfile(params: {
     deliveryPolicyPickup: policy.allowCounterPickup,
     deliveryPolicyLabel: policy.label.slice(0, 160),
     subscriptionStatus: subStatus,
-    trialEndsAt: params.trialEndsAt ?? 0,
+    trialEndsAt: resolvedTrialEndsAt,
     authMethod: resolvedAuthMethod,
     showOnlineStatus: resolvedShowOnline,
     showLastSeen: resolvedShowLastSeen,
@@ -596,13 +682,18 @@ export async function registerOrUpdateUserProfile(params: {
     handleFirestoreError(error, OperationType.WRITE, `users/${params.uid}`);
   }
 
+  const resolvedFavoriteGrades =
+    params.favoriteGrades ??
+    (Array.isArray(existingPrivData?.favoriteGrades)
+      ? (existingPrivData.favoriteGrades as FavoriteGrade[])
+      : DEFAULT_FAVORITE_GRADES);
   const privateData: Record<string, unknown> = {
     ownerId: params.uid,
     phone: cleanPhone.slice(0, 32),
     phoneHash,
     authMethod: resolvedAuthMethod,
     email: params.email.slice(0, 120),
-    favoriteGrades: params.favoriteGrades ?? DEFAULT_FAVORITE_GRADES,
+    favoriteGrades: resolvedFavoriteGrades,
     updatedAt: serverTimestamp(),
   };
   if (resolvedVirtualLine) {
@@ -647,9 +738,7 @@ export async function registerOrUpdateUserProfile(params: {
           ? 'reseller'
           : 'normal';
   const resolvedStorefrontName = (
-    mode === 'manufacturer'
-      ? params.factoryName ?? safeDisplayName
-      : params.storefrontName ?? `Vitrine ${safeDisplayName}`
+    mode === 'manufacturer' ? resolvedFactoryNameValue : resolvedStorefrontNameValue
   ).slice(0, 80);
 
   const existingRatingAvg = Number(existingPubData?.ratingAverage ?? 0) || 0;
@@ -2501,7 +2590,7 @@ export function subscribeConnections(
       },
       reviewPhotos: Boolean(d.reviewPhotos),
       paused: Boolean(d.paused),
-      margins: (d.margins as Record<string, CategoryMargin>) ?? DEFAULT_CATEGORY_MARGINS,
+      margins: cloneMarginsMap(d.margins as Record<string, CategoryMargin> | undefined),
       approvedProductIds: Array.isArray(d.approvedProductIds)
         ? (d.approvedProductIds as string[])
         : [],
@@ -2593,7 +2682,7 @@ export async function createRealFactoryConnection(params: {
       deliveryPolicyLabel: (params.factory.deliveryPolicy.label || '').slice(0, 160),
       reviewPhotos: true,
       paused: false,
-      margins: DEFAULT_CATEGORY_MARGINS,
+      margins: buildDefaultMarginsMap(),
       approvedProductIds: [],
       rejectedProductIds: [],
       createdAt: serverTimestamp(),
@@ -2641,6 +2730,9 @@ export async function updateRealConnection(
   if (typeof updates.resellerStorefrontName === 'string') {
     sanitized.resellerStorefrontName = updates.resellerStorefrontName.trim().slice(0, 80);
   }
+  if (updates.margins) {
+    sanitized.margins = cloneMarginsMap(updates.margins);
+  }
   try {
     await updateDoc(doc(db, 'connections', connectionId), {
       ...sanitized,
@@ -2648,6 +2740,106 @@ export async function updateRealConnection(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `connections/${connectionId}`);
+  }
+}
+
+/**
+ * Unlinks a commercial partnership between reseller and manufacturer/advertiser.
+ * Strictly removes ONLY the `connections/{connectionId}` link document —
+ * NEVER deletes or modifies either party's storefront (`users`, `public_directory`, or `products`).
+ */
+export async function unlinkFactoryConnection(connectionId: string): Promise<void> {
+  if (!auth.currentUser) {
+    throw new Error('Faça login para desvincular a parceria.');
+  }
+  if (!connectionId.trim()) return;
+  try {
+    await deleteDoc(doc(db, 'connections', connectionId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `connections/${connectionId}`);
+  }
+}
+
+/**
+ * Owner-only explicit storefront deletion.
+ * No storefront is ever deleted automatically (including on device switches or backup restores).
+ * Only the authenticated storefront owner (`auth.currentUser.uid === params.uid`) can execute this
+ * after typing the explicit Portuguese confirmation phrase `EXCLUIR VITRINE`.
+ * Preserves the owner's personal ChatFi account, conversations, contacts, calls, and ratings.
+ */
+export async function deleteOwnStorefrontByOwner(params: {
+  uid: string;
+  confirmText: string;
+}): Promise<void> {
+  const currentUid = auth.currentUser?.uid;
+  if (!currentUid || currentUid !== params.uid) {
+    throw new Error('Somente o próprio dono da vitrine pode excluí-la.');
+  }
+  const normalizedConfirm = params.confirmText
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, ' ');
+  if (normalizedConfirm !== 'EXCLUIR VITRINE') {
+    throw new Error('Digite exatamente "EXCLUIR VITRINE" para confirmar a exclusão da sua vitrine.');
+  }
+
+  const userRef = doc(db, 'users', params.uid);
+  const directoryRef = doc(db, 'public_directory', params.uid);
+  const privateRef = doc(db, 'users', params.uid, 'private', 'info');
+
+  try {
+    await updateDoc(userRef, {
+      commercialMode: 'buyer',
+      manufacturerActivated: false,
+      resellerActivated: false,
+      hasStorefront: false,
+      storefrontName: '',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${params.uid}`);
+  }
+
+  try {
+    const dirSnap = await getDoc(directoryRef);
+    if (dirSnap.exists()) {
+      await updateDoc(directoryRef, {
+        role: 'normal',
+        hasStorefront: false,
+        storefrontName: '',
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `public_directory/${params.uid}`);
+  }
+
+  // Sync phone_index entries (best-effort; personal account stays discoverable as normal user)
+  try {
+    const privSnap = await getDoc(privateRef);
+    const privData = privSnap.exists() ? (privSnap.data() as Record<string, unknown>) : null;
+    const hashes = new Set<string>();
+    if (privData?.phoneHash) hashes.add(String(privData.phoneHash));
+    if (privData?.virtualLine) {
+      const vlHash = await computeContactLookupHash(String(privData.virtualLine).toUpperCase());
+      if (vlHash) hashes.add(vlHash);
+    }
+    await Promise.all(
+      Array.from(hashes).map(async (h) => {
+        const idxRef = doc(db, 'phone_index', h);
+        const idxSnap = await getDoc(idxRef).catch(() => null);
+        if (idxSnap && idxSnap.exists() && String(idxSnap.data().ownerId || '') === params.uid) {
+          await updateDoc(idxRef, {
+            role: 'normal',
+            hasStorefront: false,
+            storefrontName: '',
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+      })
+    );
+  } catch {
+    // Non-fatal sync
   }
 }
 
@@ -4383,6 +4575,8 @@ export function subscribeUserSupportTickets(
           orderCode: d.orderCode ? String(d.orderCode) : undefined,
           description: String(d.description || ''),
           status: (d.status as SupportTicketStatus) ?? 'Aberto',
+          adminNote: d.adminNote ? String(d.adminNote) : undefined,
+          resolvedByUid: d.resolvedByUid ? String(d.resolvedByUid) : undefined,
           createdAt: formatDateTimePtBr(createdAtTs),
           updatedAt: formatDateTimePtBr(updatedAtTs),
           createdAtMs: timestampToMs(createdAtTs),
@@ -5148,6 +5342,8 @@ export function subscribeAllSupportTicketsForAdmin(
             orderCode: d.orderCode ? String(d.orderCode) : undefined,
             description: String(d.description || ''),
             status: (d.status as SupportTicketStatus) ?? 'Aberto',
+            adminNote: d.adminNote ? String(d.adminNote) : undefined,
+            resolvedByUid: d.resolvedByUid ? String(d.resolvedByUid) : undefined,
             createdAt: formatDateTimePtBr(createdAtTs),
             updatedAt: formatDateTimePtBr(updatedAtTs),
             createdAtMs: timestampToMs(createdAtTs),
@@ -5380,6 +5576,415 @@ export async function liftCommercialBan(params: {
     }).catch(() => {});
   }
 }
+
+// --- CENTRAL DE CONTROLE ADMINISTRATIVA (SUPORTE-CHATFI / CFI-6178-2601) ---
+
+export async function checkFirestoreAdminMembership(uid: string): Promise<boolean> {
+  if (!uid) return false;
+  try {
+    const snap = await getDoc(doc(db, 'admins', uid));
+    if (!snap.exists()) return false;
+    const d = snap.data();
+    return d?.active !== false;
+  } catch {
+    return false;
+  }
+}
+
+async function ensureAdminProfileExists(signedUser: User, email: string): Promise<void> {
+  const [pubSnap, privSnap] = await Promise.all([
+    getDocFromServer(doc(db, 'users', signedUser.uid)).catch(() =>
+      getDoc(doc(db, 'users', signedUser.uid))
+    ),
+    getDocFromServer(doc(db, 'users', signedUser.uid, 'private', 'info')).catch(() =>
+      getDoc(doc(db, 'users', signedUser.uid, 'private', 'info'))
+    ),
+  ]);
+  if (pubSnap.exists() && privSnap.exists()) return;
+
+  const isOfficialSupportEmail = email.trim().toLowerCase() === OFFICIAL_SUPPORT_EMAIL.toLowerCase();
+  const virtualLine = isOfficialSupportEmail
+    ? OFFICIAL_SUPPORT_VIRTUAL_LINE
+    : generateVirtualLine();
+  const displayName = isOfficialSupportEmail
+    ? OFFICIAL_SUPPORT_NAME
+    : signedUser.displayName?.trim() || 'Administrador ChatFi';
+
+  await registerOrUpdateUserProfile({
+    uid: signedUser.uid,
+    email: email.trim().toLowerCase(),
+    displayName,
+    phone: virtualLine,
+    virtualLine,
+    authMethod: 'cpf',
+    cpfVerified: true,
+    primaryDevice: getOrCreateLocalDeviceInfo(),
+  });
+}
+
+export async function signInSupportAdminWithPassword(
+  identifierRaw: string,
+  password: string
+): Promise<{ user: User; email: string }> {
+  const candidateEmails = resolveAdminLoginCandidates(identifierRaw);
+  if (candidateEmails.length === 0) {
+    throw new CpfAuthError(
+      'invalid-admin',
+      'Identificador administrativo não autorizado. Use SUPORTE-CHATFI, CFI-6178-2601 ou um e-mail administrativo autorizado.'
+    );
+  }
+  if (!password || password.length < 6) {
+    throw new CpfAuthError('missing-password', 'Digite a senha administrativa (mínimo 6 caracteres).');
+  }
+
+  let lastAuthErr: unknown = null;
+  for (const email of candidateEmails) {
+    try {
+      const credential = await signInWithEmailAndPassword(auth, email, password);
+      const signedUser = credential.user;
+      await ensureAdminProfileExists(signedUser, email).catch(() => {});
+      return { user: signedUser, email };
+    } catch (err) {
+      lastAuthErr = err;
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      const isRetryableCredError =
+        code === 'auth/wrong-password' ||
+        code === 'auth/invalid-credential' ||
+        code === 'auth/invalid-login-credentials' ||
+        code === 'auth/user-not-found';
+      if (!isRetryableCredError) {
+        break;
+      }
+    }
+  }
+
+  const lastCode =
+    typeof lastAuthErr === 'object' && lastAuthErr !== null && 'code' in lastAuthErr
+      ? String((lastAuthErr as { code?: unknown }).code)
+      : '';
+  if (
+    lastCode === 'auth/wrong-password' ||
+    lastCode === 'auth/invalid-credential' ||
+    lastCode === 'auth/invalid-login-credentials' ||
+    lastCode === 'auth/user-not-found'
+  ) {
+    throw new CpfAuthError(
+      'wrong-password',
+      'Credenciais administrativas inválidas. Confira a senha ou utilize "Entrar com Google (Admin)".'
+    );
+  }
+  throw new CpfAuthError(
+    'auth-failed',
+    'Não foi possível autenticar o acesso administrativo. Tente novamente ou entre com Google.'
+  );
+}
+
+export async function signInSupportAdminWithGoogle(): Promise<{ user: User; email: string }> {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  const result = await signInWithPopup(auth, provider);
+  const signedUser = result.user;
+  const email = (signedUser.email || '').trim().toLowerCase();
+  const inAdminsCollection = await checkFirestoreAdminMembership(signedUser.uid);
+  const authorized = isSupportAdminEmail(email) || inAdminsCollection;
+
+  if (!authorized) {
+    await signOut(auth).catch(() => {});
+    throw new CpfAuthError(
+      'unauthorized-admin',
+      'Esta conta Google não tem permissão administrativa na Central de Controle do ChatFi.'
+    );
+  }
+
+  await ensureAdminProfileExists(signedUser, email).catch(() => {});
+  return { user: signedUser, email };
+}
+
+export function subscribeAllUsersForAdmin(
+  enabled: boolean,
+  callback: (users: AdminUserAccount[]) => void
+): () => void {
+  if (!enabled) {
+    callback([]);
+    return () => {};
+  }
+  return onSnapshot(
+    collection(db, 'users'),
+    (snap) => {
+      const nowMs = Date.now();
+      const list: AdminUserAccount[] = snap.docs
+        .map((docSnap) => {
+          const d = docSnap.data();
+          const createdAtTs = d.createdAt as Timestamp | undefined;
+          const updatedAtTs = d.updatedAt as Timestamp | undefined;
+          const trialEndsAt = typeof d.trialEndsAt === 'number' ? d.trialEndsAt : 0;
+          const trialDaysLeft =
+            trialEndsAt > nowMs
+              ? Math.max(0, Math.ceil((trialEndsAt - nowMs) / (1000 * 60 * 60 * 24)))
+              : 0;
+          const name = String(d.displayName || 'Usuário ChatFi');
+          return {
+            uid: docSnap.id,
+            name,
+            initials: String(d.initials || getInitials(name)),
+            avatarBg: String(d.avatarColor || '#0E7A34'),
+            avatarUrl: d.avatarUrl ? String(d.avatarUrl) : undefined,
+            virtualLine: d.virtualLine ? String(d.virtualLine) : undefined,
+            authMethod:
+              d.authMethod === 'cpf' || d.authMethod === 'phone' ? d.authMethod : undefined,
+            cpfVerified: Boolean(d.cpfVerified),
+            commercialMode: (d.commercialMode as CommercialMode) ?? 'buyer',
+            manufacturerActivated: Boolean(d.manufacturerActivated),
+            resellerActivated: Boolean(d.resellerActivated),
+            hasStorefront: Boolean(d.hasStorefront),
+            storefrontName: String(d.storefrontName || ''),
+            factoryName: String(d.factoryName || ''),
+            subscriptionStatus: (d.subscriptionStatus as SubscriptionStatus) ?? 'free',
+            trialEndsAt,
+            trialDaysLeft,
+            ratingAverage: typeof d.ratingAverage === 'number' ? d.ratingAverage : 0,
+            ratingCount: typeof d.ratingCount === 'number' ? d.ratingCount : 0,
+            commercialBanned: Boolean(d.commercialBanned),
+            commercialBanReason: d.commercialBanReason ? String(d.commercialBanReason) : undefined,
+            commercialBanAtMs:
+              typeof d.commercialBanAtMs === 'number' ? d.commercialBanAtMs : undefined,
+            asaasWalletId: d.asaasWalletId ? String(d.asaasWalletId) : undefined,
+            createdAt: formatDateTimePtBr(createdAtTs),
+            updatedAt: formatDateTimePtBr(updatedAtTs),
+            createdAtMs: timestampToMs(createdAtTs),
+          };
+        })
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
+      callback(list);
+    },
+    (error) => {
+      console.warn('[admin/users] Listener warning:', error);
+      callback([]);
+    }
+  );
+}
+
+export function subscribeAllOrdersForAdmin(
+  enabled: boolean,
+  callback: (orders: MixedOrder[]) => void
+): () => void {
+  if (!enabled) {
+    callback([]);
+    return () => {};
+  }
+  let allOrders: MixedOrder[] = [];
+  let allSubs: SubOrder[] = [];
+
+  const emit = () => {
+    const subsByParent = new Map<string, SubOrder[]>();
+    for (const sub of allSubs) {
+      const arr = subsByParent.get(sub.parentOrderId) || [];
+      arr.push(sub);
+      subsByParent.set(sub.parentOrderId, arr);
+    }
+    const merged = allOrders
+      .map((o) => ({
+        ...o,
+        subOrders: subsByParent.get(o.id) || [],
+      }))
+      .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+    callback(merged);
+  };
+
+  const uOrders = onSnapshot(
+    collection(db, 'orders'),
+    (snap) => {
+      allOrders = snap.docs.map((docSnap) => {
+        const d = docSnap.data();
+        const createdAtTs = d.createdAt as Timestamp | undefined;
+        return {
+          id: docSnap.id,
+          orderCode: String(d.orderCode || docSnap.id),
+          buyerId: String(d.buyerId || ''),
+          buyerName: String(d.buyerName || ''),
+          resellerId: String(d.resellerId || ''),
+          storefrontName: String(d.storefrontName || ''),
+          factoryIds: Array.isArray(d.factoryIds) ? (d.factoryIds as string[]) : [],
+          createdAt: formatDateTimePtBr(createdAtTs),
+          status: (d.status as OrderStatus) ?? 'pending_inquiry',
+          subOrders: [],
+          discountMode: (d.discountMode as 'fixed' | 'percent') ?? 'fixed',
+          discountValue: Number(d.discountValue ?? 0),
+          discountAmount: Number(d.discountAmount ?? 0),
+          buyerSubtotal: Number(d.buyerSubtotal ?? 0),
+          buyerFinalTotal: Number(d.buyerFinalTotal ?? 0),
+          factoryCostTotal: Number(d.factoryCostTotal ?? 0),
+          paymentMethod:
+            d.paymentMethod === 'credit_card' || d.paymentMethod === 'pix'
+              ? d.paymentMethod
+              : undefined,
+          installments: typeof d.installments === 'number' ? d.installments : undefined,
+          buyerChargedTotal:
+            typeof d.buyerChargedTotal === 'number' ? d.buyerChargedTotal : undefined,
+          gatewayFee: typeof d.gatewayFee === 'number' ? d.gatewayFee : undefined,
+          platformFeeGross:
+            typeof d.platformFeeGross === 'number' ? d.platformFeeGross : undefined,
+          platformFeeNet: typeof d.platformFeeNet === 'number' ? d.platformFeeNet : undefined,
+          minimumFeeApplied:
+            typeof d.minimumFeeApplied === 'boolean' ? d.minimumFeeApplied : undefined,
+          splitFactoryNet: typeof d.splitFactoryNet === 'number' ? d.splitFactoryNet : undefined,
+          splitResellerNet:
+            typeof d.splitResellerNet === 'number' ? d.splitResellerNet : undefined,
+          asaasChargeId: d.asaasChargeId ? String(d.asaasChargeId) : undefined,
+          asaasChargeStatus: d.asaasChargeStatus ? String(d.asaasChargeStatus) : undefined,
+          asaasInvoiceUrl: d.asaasInvoiceUrl ? String(d.asaasInvoiceUrl) : undefined,
+          asaasPixPayload: d.asaasPixPayload ? String(d.asaasPixPayload) : undefined,
+          createdAtMs:
+            typeof d.createdAtMs === 'number' ? d.createdAtMs : timestampToMs(createdAtTs),
+          stockReserved: typeof d.stockReserved === 'boolean' ? d.stockReserved : undefined,
+          stockRestored: typeof d.stockRestored === 'boolean' ? d.stockRestored : undefined,
+          cancelledAtMs: typeof d.cancelledAtMs === 'number' ? d.cancelledAtMs : undefined,
+          cancelReason: d.cancelReason ? String(d.cancelReason) : undefined,
+          cancelledByUid: d.cancelledByUid ? String(d.cancelledByUid) : undefined,
+          resellerShareReleaseStatus:
+            d.resellerShareReleaseStatus === 'awaiting_payment' ||
+            d.resellerShareReleaseStatus === 'held' ||
+            d.resellerShareReleaseStatus === 'released_on_receipt' ||
+            d.resellerShareReleaseStatus === 'released_on_delivery'
+              ? (d.resellerShareReleaseStatus as ResellerShareReleaseStatus)
+              : undefined,
+        };
+      });
+      emit();
+    },
+    (error) => {
+      console.warn('[admin/orders] Listener warning:', error);
+      allOrders = [];
+      emit();
+    }
+  );
+
+  const uSubs = onSnapshot(
+    collection(db, 'sub_orders'),
+    (snap) => {
+      allSubs = snap.docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          id: docSnap.id,
+          parentOrderId: String(d.parentOrderId || ''),
+          subOrderCode: String(d.subOrderCode || docSnap.id),
+          factoryId: String(d.factoryId || ''),
+          factoryName: String(d.factoryName || ''),
+          resellerId: String(d.resellerId || ''),
+          buyerId: String(d.buyerId || ''),
+          anonymousGroupLabel: String(d.anonymousGroupLabel || ''),
+          deliveryPolicyLabel: String(d.deliveryPolicyLabel || ''),
+          items: Array.isArray(d.items) ? (d.items as SubOrderLineItem[]) : [],
+          status: (d.status as OrderStatus) ?? 'pending_inquiry',
+          factoryCost: Number(d.factoryCost ?? 0),
+          buyerSubtotal: Number(d.buyerSubtotal ?? 0),
+          logisticsType: (d.logisticsType as LogisticsType) ?? 'none',
+          logisticsCompany: String(d.logisticsCompany || ''),
+          logisticsAddress: String(d.logisticsAddress || ''),
+          receiptNote: d.receiptNote ? String(d.receiptNote) : undefined,
+          receiptUrl: d.receiptUrl ? String(d.receiptUrl) : undefined,
+          receiptAttached: Boolean(d.receiptAttached),
+          updatedAt: formatTimestampShort(d.updatedAt as Timestamp | undefined) || 'Agora',
+        };
+      });
+      emit();
+    },
+    () => {
+      allSubs = [];
+      emit();
+    }
+  );
+
+  return () => {
+    uOrders();
+    uSubs();
+  };
+}
+
+export function subscribeAllPaymentsForAdmin(
+  enabled: boolean,
+  callback: (payments: DualPaymentRecord[]) => void
+): () => void {
+  if (!enabled) {
+    callback([]);
+    return () => {};
+  }
+  return onSnapshot(
+    collection(db, 'payments'),
+    (snap) => {
+      const list: DualPaymentRecord[] = snap.docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          id: docSnap.id,
+          orderId: String(d.orderId || ''),
+          orderCode: String(d.orderCode || ''),
+          subOrderCode: d.subOrderCode ? String(d.subOrderCode) : undefined,
+          layer: (d.layer as 'factory_reseller' | 'reseller_buyer') ?? 'reseller_buyer',
+          ownerId: String(d.ownerId || ''),
+          counterpartyId: String(d.counterpartyId || ''),
+          buyerId: d.buyerId ? String(d.buyerId) : undefined,
+          counterpartyName: String(d.counterpartyName || ''),
+          amount: Number(d.amount ?? 0),
+          costReference: typeof d.costReference === 'number' ? d.costReference : undefined,
+          gatewayFee: typeof d.gatewayFee === 'number' ? d.gatewayFee : undefined,
+          platformFeeGross:
+            typeof d.platformFeeGross === 'number' ? d.platformFeeGross : undefined,
+          platformFeeNet: typeof d.platformFeeNet === 'number' ? d.platformFeeNet : undefined,
+          netAmount: typeof d.netAmount === 'number' ? d.netAmount : undefined,
+          asaasChargeId: d.asaasChargeId ? String(d.asaasChargeId) : undefined,
+          asaasChargeStatus: d.asaasChargeStatus ? String(d.asaasChargeStatus) : undefined,
+          method: (d.method as PaymentMethod) ?? 'À vista',
+          status: (d.status as PaymentStatus) ?? 'Aguardando',
+          dueDate: String(d.dueDate || ''),
+          lastReminderSent: d.lastReminderSent ? String(d.lastReminderSent) : undefined,
+        };
+      });
+      callback(list);
+    },
+    (error) => {
+      console.warn('[admin/payments] Listener warning:', error);
+      callback([]);
+    }
+  );
+}
+
+export async function updateUserPlanByAdmin(params: {
+  targetUid: string;
+  subscriptionStatus: SubscriptionStatus;
+  trialEndsAt: number;
+}): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'users', params.targetUid), {
+      subscriptionStatus: params.subscriptionStatus,
+      trialEndsAt: Math.max(0, Math.floor(params.trialEndsAt)),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${params.targetUid}`);
+  }
+}
+
+export async function updateSupportTicketByAdmin(params: {
+  ticketId: string;
+  status: SupportTicketStatus;
+  adminUid: string;
+  adminNote?: string;
+}): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'support_tickets', params.ticketId), {
+      status: params.status,
+      adminNote: (params.adminNote || '').trim().slice(0, 500),
+      resolvedByUid: params.adminUid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `support_tickets/${params.ticketId}`);
+  }
+}
+
 
 
 

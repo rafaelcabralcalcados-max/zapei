@@ -567,8 +567,40 @@ export interface SupportTicket {
   orderCode?: string;
   description: string;
   status: SupportTicketStatus;
+  adminNote?: string;
+  resolvedByUid?: string;
   createdAt: string;
   updatedAt: string;
   createdAtMs: number;
 }
+
+export interface AdminUserAccount {
+  uid: string;
+  name: string;
+  initials: string;
+  avatarBg: string;
+  avatarUrl?: string;
+  virtualLine?: string;
+  authMethod?: 'phone' | 'cpf';
+  cpfVerified: boolean;
+  commercialMode: CommercialMode;
+  manufacturerActivated: boolean;
+  resellerActivated: boolean;
+  hasStorefront: boolean;
+  storefrontName: string;
+  factoryName: string;
+  subscriptionStatus: SubscriptionStatus;
+  trialEndsAt: number;
+  trialDaysLeft: number;
+  ratingAverage: number;
+  ratingCount: number;
+  commercialBanned: boolean;
+  commercialBanReason?: string;
+  commercialBanAtMs?: number;
+  asaasWalletId?: string;
+  createdAt: string;
+  updatedAt: string;
+  createdAtMs: number;
+}
+
 

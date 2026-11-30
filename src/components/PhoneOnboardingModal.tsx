@@ -16,6 +16,7 @@ import {
   Mail,
   Phone,
   RefreshCw,
+  Shield,
   ShieldCheck,
   User as UserIcon,
   X,
@@ -31,6 +32,8 @@ import {
   registerAccountWithCpf,
   sendCpfPasswordReset,
   sendWhatsAppStyleSmsCode,
+  signInSupportAdminWithGoogle,
+  signInSupportAdminWithPassword,
   signInWithCpfAndPassword,
   signOutFirebase,
   verifyWhatsAppStyleSmsCode,
@@ -68,7 +71,7 @@ const COUNTRIES: CountryOption[] = [
   { code: 'ES', name: 'Espanha', dial: '34' },
 ];
 
-type GateStep = 'welcome' | 'phone' | 'otp' | 'cpf' | 'profile';
+type GateStep = 'welcome' | 'phone' | 'otp' | 'cpf' | 'admin' | 'profile';
 type CpfSubMode = 'login' | 'register';
 
 interface PhoneOnboardingModalProps {
@@ -264,6 +267,11 @@ export const PhoneOnboardingModal: React.FC<PhoneOnboardingModalProps> = ({
   const cpfAuthInFlightRef = useRef(false);
   const lastCheckedCpfRef = useRef<string>('');
 
+  // Administrative SUPORTE-CHATFI / CFI-6178-2601 Access state
+  const [adminIdentifier, setAdminIdentifier] = useState('SUPORTE-CHATFI');
+  const [adminPassword, setAdminPassword] = useState('');
+  const [showAdminPassword, setShowAdminPassword] = useState(false);
+
   const [busy, setBusy] = useState(false);
   const [errorInfo, setErrorInfo] = useState<{
     message: string;
@@ -280,7 +288,7 @@ export const PhoneOnboardingModal: React.FC<PhoneOnboardingModalProps> = ({
       if (authUser.phoneNumber) {
         setStep('profile');
         setEditPhone(formatPhoneDisplay(authUser.phoneNumber));
-      } else if (step !== 'cpf') {
+      } else if (step !== 'cpf' && step !== 'admin') {
         setStep('profile');
       }
     }
@@ -600,6 +608,53 @@ export const PhoneOnboardingModal: React.FC<PhoneOnboardingModalProps> = ({
               ),
         needsConsoleSetup: needsConsole,
         code: err instanceof CpfAuthError ? err.code : undefined,
+      });
+    } finally {
+      cpfAuthInFlightRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  const handleAdminPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorInfo(null);
+    setBusy(true);
+    cpfAuthInFlightRef.current = true;
+    try {
+      await signInSupportAdminWithPassword(adminIdentifier, adminPassword);
+    } catch (err) {
+      setErrorInfo({
+        message:
+          err instanceof CpfAuthError
+            ? err.message
+            : formatUserFacingFirestoreError(
+                err,
+                'Não foi possível autenticar o acesso administrativo.'
+              ),
+        needsConsoleSetup: false,
+      });
+    } finally {
+      cpfAuthInFlightRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  const handleAdminGoogleSubmit = async () => {
+    setErrorInfo(null);
+    setBusy(true);
+    cpfAuthInFlightRef.current = true;
+    try {
+      await signInSupportAdminWithGoogle();
+    } catch (err) {
+      setErrorInfo({
+        message:
+          err instanceof CpfAuthError
+            ? err.message
+            : formatUserFacingFirestoreError(
+                err,
+                'Não foi possível entrar com a conta Google administrativa.'
+              ),
+        needsConsoleSetup: false,
       });
     } finally {
       cpfAuthInFlightRef.current = false;
@@ -939,6 +994,21 @@ export const PhoneOnboardingModal: React.FC<PhoneOnboardingModalProps> = ({
                   <p className="pt-1 text-center text-xs text-slate-400">
                     ChatFi · Mensagens, Ligações e Vitrines
                   </p>
+                  <div className="pt-1 text-center">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setErrorInfo(null);
+                        setAdminIdentifier('SUPORTE-CHATFI');
+                        setAdminPassword('');
+                        setStep('admin');
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-400 transition hover:text-[#0E7A34]"
+                    >
+                      <Shield className="h-3 w-3" />
+                      Acesso administrativo (SUPORTE-CHATFI)
+                    </button>
+                  </div>
                 </div>
               </>
             )}
@@ -1398,6 +1468,129 @@ export const PhoneOnboardingModal: React.FC<PhoneOnboardingModalProps> = ({
                     ) : (
                       'Entrar no ChatFi'
                     )}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* STEP 2C: ADMINISTRATIVE ACCESS (SUPORTE-CHATFI / CFI-6178-2601) */}
+            {step === 'admin' && (
+              <form
+                onSubmit={handleAdminPasswordSubmit}
+                className="flex flex-1 flex-col justify-between"
+              >
+                <div className="mx-auto w-full max-w-sm">
+                  <div className="flex items-center justify-center relative">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setErrorInfo(null);
+                        setStep('welcome');
+                      }}
+                      className="absolute left-0 flex h-10 w-10 items-center justify-center rounded-full text-slate-600 hover:bg-slate-100"
+                      aria-label="Voltar"
+                    >
+                      <ArrowLeft className="h-5 w-5" />
+                    </button>
+                    <h1 className="text-lg font-bold text-[#0E7A34]">
+                      Central de Controle
+                    </h1>
+                  </div>
+
+                  <p className="mt-3 text-center text-xs leading-relaxed text-slate-600">
+                    Acesso exclusivo para a equipe administrativa do ChatFi (
+                    <strong className="font-mono text-slate-800">SUPORTE-CHATFI</strong> ·{' '}
+                    <strong className="font-mono text-slate-800">CFI-6178-2601</strong>).
+                  </p>
+
+                  <div className="mt-5 space-y-3.5">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700">
+                        Código de acesso ou e-mail administrativo
+                      </label>
+                      <div className="relative mt-1">
+                        <Shield className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                        <input
+                          type="text"
+                          required
+                          value={adminIdentifier}
+                          onChange={(e) => {
+                            setAdminIdentifier(e.target.value);
+                            setErrorInfo(null);
+                          }}
+                          placeholder="SUPORTE-CHATFI, CFI-6178-2601 ou e-mail"
+                          className="h-11 w-full rounded-xl border border-slate-300 bg-white pl-9 pr-3 font-mono text-xs text-slate-900 focus:border-[#0E7A34] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700">
+                        Senha administrativa
+                      </label>
+                      <div className="relative mt-1">
+                        <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                        <input
+                          type={showAdminPassword ? 'text' : 'password'}
+                          required
+                          minLength={6}
+                          autoComplete="current-password"
+                          value={adminPassword}
+                          onChange={(e) => {
+                            setAdminPassword(e.target.value);
+                            setErrorInfo(null);
+                          }}
+                          placeholder="Digite a senha administrativa"
+                          className="h-11 w-full rounded-xl border border-slate-300 bg-white pl-9 pr-10 text-sm text-slate-900 focus:border-[#0E7A34] focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowAdminPassword((v) => !v)}
+                          aria-label={showAdminPassword ? 'Ocultar senha' : 'Ver senha'}
+                          className="absolute right-2.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                        >
+                          {showAdminPassword ? (
+                            <EyeOff className="h-4 w-4" />
+                          ) : (
+                            <Eye className="h-4 w-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    {errorInfo && (
+                      <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-800">
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+                        <p className="font-medium leading-relaxed">{errorInfo.message}</p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="mt-6 pb-14 md:pb-0 mx-auto w-full max-w-sm space-y-2.5">
+                  <button
+                    type="submit"
+                    disabled={busy || !adminIdentifier.trim() || adminPassword.length < 6}
+                    className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-[#0E7A34] text-sm font-bold tracking-wide text-white uppercase shadow-sm transition hover:bg-[#0B5D27] disabled:opacity-50"
+                  >
+                    {busy ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        Validando acesso...
+                      </>
+                    ) : (
+                      'Entrar na Central de Controle'
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleAdminGoogleSubmit()}
+                    className="flex h-11 w-full items-center justify-center gap-2 rounded-full border-2 border-slate-300 bg-white text-xs font-bold text-slate-700 transition hover:border-[#0E7A34] hover:text-[#0E7A34] disabled:opacity-50"
+                  >
+                    <ShieldCheck className="h-4 w-4 text-[#0E7A34]" />
+                    Entrar com Google (Conta Admin)
                   </button>
                 </div>
               </form>

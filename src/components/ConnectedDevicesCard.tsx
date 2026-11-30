@@ -47,7 +47,7 @@ export const ConnectedDevicesCard: React.FC<ConnectedDevicesCardProps> = ({
           <div>
             <h2 className="text-base font-bold text-slate-900">Aparelhos Conectados</h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Gerencie o Aparelho Principal e os demais dispositivos vinculados à sua conta. Novos acessos exigem aprovação por QR Code ou código de 6 dígitos.
+              Gerencie o Aparelho Principal e os demais dispositivos vinculados à sua conta. Novos acessos exigem aprovação por QR Code ou código de 6 dígitos. Trocar de celular ou desconectar um aparelho nunca apaga sua vitrine.
             </p>
           </div>
         </div>

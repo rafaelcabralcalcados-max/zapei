@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArchiveRestore,
@@ -27,6 +27,7 @@ import {
   PinOff,
   Search,
   Settings,
+  Shield,
   Star,
   Store,
   Sun,
@@ -44,6 +45,7 @@ import {
   auth,
   banUserCommercialRoles,
   checkCommercialBanStatus,
+  checkFirestoreAdminMembership,
   confirmDeviceTakeoverSmsCode,
   createDeviceAuthRequest,
   createRealFactoryConnection,
@@ -54,6 +56,7 @@ import {
   deleteCallHistoryRecord,
   confirmIncomingThreadMessagesDelivered,
   deleteChatMessagesForAll,
+  deleteOwnStorefrontByOwner,
   deletePhonebookContact,
   disconnectUserDevice,
   ensureCurrentDeviceRegisteredSilently,
@@ -82,7 +85,10 @@ import {
   signOutFirebase,
   submitCommercialReview,
   submitDeliveryBadFaithReport,
+  subscribeAllOrdersForAdmin,
+  subscribeAllPaymentsForAdmin,
   subscribeAllSupportTicketsForAdmin,
+  subscribeAllUsersForAdmin,
   subscribeAuthRequestById,
   subscribeChatMessages,
   subscribeCommercialBansForAdmin,
@@ -105,6 +111,7 @@ import {
   syncCommercialIdentityHashes,
   syncPublicDirectoryEntry,
   takeOverAsPrimaryDevice,
+  unlinkFactoryConnection,
   updateDeliveryReportStatus,
   updateRealConnection,
   updateRealOrder,
@@ -112,6 +119,8 @@ import {
   updateRealProduct,
   updateRealProductStock,
   updateRealSubOrder,
+  updateSupportTicketByAdmin,
+  updateUserPlanByAdmin,
   updateUserPresenceHeartbeat,
   updateUserPresencePrivacy,
   verifyAndBindCpfForCommercialRole,
@@ -230,7 +239,7 @@ import {
   type OrderCancelReason,
 } from './lib/asaasService';
 import {
-  isSupportAdminEmail,
+  isSupportAdminIdentity,
   OFFICIAL_SUPPORT_NAME,
   OFFICIAL_SUPPORT_UID,
   OFFICIAL_SUPPORT_VIRTUAL_LINE,
@@ -249,6 +258,7 @@ import {
   getResellerReleaseOptionMeta,
 } from './lib/orderAgreement';
 import type {
+  AdminUserAccount,
   BuyerReleaseOption,
   CallSessionRecord,
   CategoryMargin,
@@ -283,6 +293,11 @@ import type {
   UserProfile,
 } from './types/zapei';
 import { ActiveCallModal, type ActiveCallUIState } from './components/ActiveCallModal';
+const AdminControlCenterView = lazy(() =>
+  import('./components/AdminControlCenterView').then((m) => ({
+    default: m.AdminControlCenterView,
+  }))
+);
 import {
   AvatarLightboxModal,
   type AvatarPreviewTarget,
@@ -329,7 +344,7 @@ import {
 } from './components/SubscriptionModals';
 import { TermsAndPermissionsModal } from './components/TermsAndPermissionsModal';
 
-type MainTab = 'chats' | 'calls' | 'contacts' | 'commercial' | 'settings';
+type MainTab = 'chats' | 'calls' | 'contacts' | 'commercial' | 'admin' | 'settings';
 
 function normalizeSearchText(value: string): string {
   return value
@@ -404,6 +419,11 @@ export default function App() {
   const [deliveryReports, setDeliveryReports] = useState<DeliveryReport[]>([]);
   const [adminTickets, setAdminTickets] = useState<SupportTicket[]>([]);
   const [commercialBans, setCommercialBans] = useState<CommercialBanRecord[]>([]);
+  const [isFirestoreAdmin, setIsFirestoreAdmin] = useState(false);
+  const [adminUsers, setAdminUsers] = useState<AdminUserAccount[]>([]);
+  const [adminOrders, setAdminOrders] = useState<MixedOrder[]>([]);
+  const [adminPayments, setAdminPayments] = useState<DualPaymentRecord[]>([]);
+  const autoOpenedAdminUidRef = useRef<string | null>(null);
   const [helpModalOpen, setHelpModalOpen] = useState(false);
   const [helpModalContext, setHelpModalContext] = useState<HelpCenterContext | null>(null);
   const [chatPrefilledDraft, setChatPrefilledDraft] = useState<{
@@ -1100,15 +1120,56 @@ export default function App() {
     };
   }, [authUid, profileUid, deviceAuthState]);
 
-  const isSupportAdmin = isSupportAdminEmail(profile?.email || authUser?.email);
+  // 3a-admin. Verify Firestore /admins/{uid} membership for the authenticated account
+  useEffect(() => {
+    if (!authUid) {
+      setIsFirestoreAdmin(false);
+      autoOpenedAdminUidRef.current = null;
+      return undefined;
+    }
+    let cancelled = false;
+    void checkFirestoreAdminMembership(authUid).then((isMember) => {
+      if (!cancelled) setIsFirestoreAdmin(isMember);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [authUid]);
 
-  // 3b. Delivery bad-faith reports & Support/Admin moderation subscriptions
+  const isSupportAdmin = isSupportAdminIdentity({
+    uid: authUser?.uid || profile?.uid,
+    authEmail: authUser?.email,
+    email: profile?.email,
+    virtualLine: profile?.virtualLine,
+    isFirestoreAdmin,
+  });
+
+  // Automatically open Central de Controle upon login for authorized SUPORTE-CHATFI / admin accounts
+  useEffect(() => {
+    if (!authUid || !profileUid || deviceAuthState !== 'authorized') return;
+    if (isSupportAdmin && autoOpenedAdminUidRef.current !== authUid) {
+      autoOpenedAdminUidRef.current = authUid;
+      setActiveTab('admin');
+    }
+  }, [authUid, profileUid, deviceAuthState, isSupportAdmin]);
+
+  // Keep Central de Controle completely inaccessible to regular users
+  useEffect(() => {
+    if (!isSupportAdmin && activeTab === 'admin') {
+      setActiveTab('chats');
+    }
+  }, [isSupportAdmin, activeTab]);
+
+  // 3b. Delivery bad-faith reports & Support/Admin Central de Controle subscriptions
   useEffect(() => {
     if (!authUid || !profileUid || deviceAuthState !== 'authorized') return undefined;
     const unsubs = [
       subscribeDeliveryReports(authUid, isSupportAdmin, setDeliveryReports),
       subscribeAllSupportTicketsForAdmin(isSupportAdmin, setAdminTickets),
       subscribeCommercialBansForAdmin(isSupportAdmin, setCommercialBans),
+      subscribeAllUsersForAdmin(isSupportAdmin, setAdminUsers),
+      subscribeAllOrdersForAdmin(isSupportAdmin, setAdminOrders),
+      subscribeAllPaymentsForAdmin(isSupportAdmin, setAdminPayments),
     ];
     return () => unsubs.forEach((u) => u());
   }, [authUid, profileUid, deviceAuthState, isSupportAdmin]);
@@ -4614,12 +4675,29 @@ export default function App() {
         ).length
       : 0;
 
+  const openAdminCasesCount = isSupportAdmin
+    ? adminTickets.filter((t) => t.status !== 'Resolvido').length +
+      deliveryReports.filter((r) => r.status === 'Aberto' || r.status === 'Em análise').length
+    : 0;
+
   const navItems: Array<{
     id: MainTab;
     label: string;
+    mobileLabel?: string;
     icon: React.ComponentType<{ className?: string }>;
     badge?: number;
   }> = [
+    ...(isSupportAdmin
+      ? [
+          {
+            id: 'admin' as MainTab,
+            label: 'Central de Controle',
+            mobileLabel: 'Central',
+            icon: Shield,
+            badge: openAdminCasesCount > 0 ? openAdminCasesCount : undefined,
+          },
+        ]
+      : []),
     { id: 'chats', label: 'Conversas', icon: MessageSquare },
     { id: 'calls', label: 'Ligações', icon: Phone },
     { id: 'contacts', label: 'Contatos', icon: Users },
@@ -6719,6 +6797,17 @@ export default function App() {
                 updateRealPayment(paymentId, updates)
               }
               onCancelOrder={handleCancelOrderAndReleaseStock}
+              onUnlinkConnection={async (conn) => {
+                await unlinkFactoryConnection(conn.id);
+                showToast('Parceria desvinculada com sucesso. Nenhuma vitrine foi apagada.');
+              }}
+              onDeleteOwnStorefront={async (confirmText) => {
+                await deleteOwnStorefrontByOwner({ uid: profile.uid, confirmText });
+                setActiveTab('settings');
+                showToast(
+                  'Sua vitrine foi excluída por confirmação do proprietário. Sua conta pessoal e conversas continuam preservadas.'
+                );
+              }}
               onOpenBilling={() => setShowBillingModal(true)}
               onOpenHelp={(ctx) => openHelpCenter(ctx)}
             />
@@ -6781,6 +6870,17 @@ export default function App() {
                     });
                   }
                 }
+              }}
+              onUnlinkConnection={async (conn) => {
+                await unlinkFactoryConnection(conn.id);
+                showToast('Parceria desvinculada com sucesso. Nenhuma vitrine foi apagada.');
+              }}
+              onDeleteOwnStorefront={async (confirmText) => {
+                await deleteOwnStorefrontByOwner({ uid: profile.uid, confirmText });
+                setActiveTab('settings');
+                showToast(
+                  'Sua vitrine foi excluída por confirmação do proprietário. Sua conta pessoal e conversas continuam preservadas.'
+                );
               }}
               onApplyPunctualDiscount={handleApplyPunctualDiscount}
               onSubmitLogistics={async (
@@ -6876,6 +6976,75 @@ export default function App() {
             />
           )}
 
+          {activeTab === 'admin' && isSupportAdmin && (
+            <Suspense
+              fallback={
+                <div className="flex h-full w-full items-center justify-center bg-[#F4F7F6] text-xs font-semibold text-slate-500">
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#0E7A34]" />
+                  Carregando Central de Controle...
+                </div>
+              }
+            >
+              <AdminControlCenterView
+                adminUid={profile.uid}
+                adminName={profile.name}
+                adminEmail={profile.email || authUser?.email || undefined}
+                adminVirtualLine={profile.virtualLine}
+                users={adminUsers}
+                orders={adminOrders}
+                payments={adminPayments}
+                supportTickets={adminTickets}
+                deliveryReports={deliveryReports}
+                commercialBans={commercialBans}
+                onUpdateUserPlan={async (params) => {
+                  await updateUserPlanByAdmin(params);
+                }}
+                onUpdateSupportTicket={async (params) => {
+                  await updateSupportTicketByAdmin({
+                    ticketId: params.ticketId,
+                    status: params.status,
+                    adminUid: profile.uid,
+                    adminNote: params.adminNote,
+                  });
+                }}
+                onUpdateDeliveryReport={async (params) => {
+                  await updateDeliveryReportStatus({
+                    reportId: params.reportId,
+                    status: params.status,
+                    adminUid: profile.uid,
+                    resolutionNote: params.resolutionNote,
+                  });
+                }}
+                onBanUserCommercial={async (params) => {
+                  await banUserCommercialRoles({
+                    ...params,
+                    adminUid: profile.uid,
+                  });
+                }}
+                onLiftCommercialBan={async (params) => {
+                  await liftCommercialBan({
+                    ...params,
+                    adminUid: profile.uid,
+                  });
+                }}
+                onOpenChatWithUser={(target) => {
+                  setSelectedPeer({
+                    uid: target.uid,
+                    name: target.name,
+                    initials: target.initials || getInitials(target.name),
+                    avatarBg: target.avatarBg || '#0E7A34',
+                    phone: target.virtualLine || '',
+                    virtualLine: target.virtualLine,
+                    hasStorefront: false,
+                    role: 'normal',
+                  });
+                  setActiveTab('chats');
+                }}
+                onNotify={showToast}
+              />
+            </Suspense>
+          )}
+
           {activeTab === 'settings' && (
             <SettingsView
               profile={profile}
@@ -6929,6 +7098,12 @@ export default function App() {
                   reason: 'Recurso / Liberação Comercial',
                 })
               }
+              onDeleteOwnStorefront={async (confirmText) => {
+                await deleteOwnStorefrontByOwner({ uid: profile.uid, confirmText });
+                showToast(
+                  'Sua vitrine foi excluída por confirmação do proprietário. Sua conta pessoal e conversas continuam preservadas.'
+                );
+              }}
               openTicketCount={
                 supportTickets.filter((t) => t.status !== 'Resolvido').length
               }
@@ -6979,7 +7154,9 @@ export default function App() {
                       </span>
                     )}
                   </div>
-                  <span className="w-full truncate text-center">{item.label}</span>
+                  <span className="w-full truncate text-center">
+                    {item.mobileLabel || item.label}
+                  </span>
                   {active && (
                     <span
                       className="mt-0.5 h-[3px] w-6 rounded-full bg-[#0E7A34]"

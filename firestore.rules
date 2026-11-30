@@ -45,11 +45,17 @@ service cloud.firestore {
         && 'email' in request.auth.token
         && 'email_verified' in request.auth.token
         && request.auth.token.email_verified == true
-        && request.auth.token.email in ['rafaelcabralrobo@gmail.com', 'suporte.chatfi@gmail.com'];
+        && request.auth.token.email in [
+          'rafaelcabraldeoli@gmail.com',
+          'suporte.chatfi@gmail.com',
+          'rafaelcabralcalcados@gmail.com',
+          'rafaelcabralrobo@gmail.com'
+        ];
     }
 
     function isAdmin() {
       return isBootstrappedAdmin()
+        || (isSignedIn() && request.auth.uid == 'chatfi_suporte_oficial')
         || (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
     }
 
@@ -563,7 +569,8 @@ service cloud.firestore {
       return data.keys().hasAll(['ticketCode', 'userId', 'userName', 'userRole', 'reason', 'description', 'status', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'ticketCode', 'userId', 'userName', 'userVirtualLine', 'userRole',
-          'reason', 'orderId', 'orderCode', 'description', 'status', 'createdAt', 'updatedAt'
+          'reason', 'orderId', 'orderCode', 'description', 'status',
+          'adminNote', 'resolvedByUid', 'createdAt', 'updatedAt'
         ])
         && data.ticketCode is string && data.ticketCode.size() >= 4 && data.ticketCode.size() <= 24
         && isValidId(data.userId)
@@ -583,6 +590,8 @@ service cloud.firestore {
         && (!('orderCode' in data) || (data.orderCode is string && data.orderCode.size() <= 32))
         && data.description is string && data.description.size() >= 5 && data.description.size() <= 2000
         && data.status in ['Aberto', 'Em análise', 'Resolvido']
+        && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 500))
+        && (!('resolvedByUid' in data) || isValidId(data.resolvedByUid))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -744,13 +753,16 @@ service cloud.firestore {
             && existsAfter(/databases/$(database)/documents/reviews/$(incoming().lastRatingReviewId))
             && getAfter(/databases/$(database)/documents/reviews/$(incoming().lastRatingReviewId)).data.reviewerId == request.auth.uid
             && getAfter(/databases/$(database)/documents/reviews/$(incoming().lastRatingReviewId)).data.targetUid == userId) ||
-          // Tier 3: Support/Admin applies or lifts exclusive commercial ban
+          // Tier 3: Support/Admin applies or lifts exclusive commercial ban and manages plan/trial status
           (isAdmin()
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'commercialBanned', 'commercialBanReason', 'commercialBanAtMs',
-              'commercialMode', 'hasStorefront', 'updatedAt'
+              'commercialMode', 'hasStorefront', 'subscriptionStatus', 'trialEndsAt',
+              'updatedAt'
             ]))
         );
+      // Storefront protection: NO user or storefront document is ever deleted automatically;
+      // only the authenticated owner (Tier 1) may explicitly deactivate/close their own storefront.
       allow delete: if false;
 
       // Owner-only Private PII Subcollection
@@ -865,7 +877,8 @@ service cloud.firestore {
           (isAdmin()
             && incoming().diff(existing()).affectedKeys().hasOnly(['commercialBanned', 'role', 'hasStorefront', 'updatedAt']))
         );
-      allow delete: if isVerified() && isOwner(userId) && isValidId(userId);
+      // Storefront protection: never delete directory docs; owner-only storefront closure updates hasStorefront/role.
+      allow delete: if false;
     }
 
     // 2c. LGPD-Safe SHA-256 CPF Registry (1 Virtual Line per CPF; exact-match GET only, zero list scraping)
@@ -977,6 +990,7 @@ service cloud.firestore {
           (isAdmin()
             && incoming().diff(existing()).affectedKeys().hasOnly(['approvalStatus', 'paused', 'updatedAt']))
         );
+      // Unlinking a partnership removes ONLY this connection link — never deletes any storefront.
       allow delete: if isVerified() && isValidId(connectionId)
         && (existing().resellerId == request.auth.uid || existing().factoryId == request.auth.uid || isAdmin());
     }
@@ -1036,9 +1050,9 @@ service cloud.firestore {
     // 5. Customer Mixed Orders
     match /orders/{orderId} {
       allow get: if isSignedIn() && isValidId(orderId)
-        && (existing().buyerId == request.auth.uid || existing().resellerId == request.auth.uid || request.auth.uid in existing().factoryIds);
+        && (existing().buyerId == request.auth.uid || existing().resellerId == request.auth.uid || request.auth.uid in existing().factoryIds || isAdmin());
       allow list: if isSignedIn()
-        && (existing().buyerId == request.auth.uid || existing().resellerId == request.auth.uid || request.auth.uid in existing().factoryIds);
+        && (existing().buyerId == request.auth.uid || existing().resellerId == request.auth.uid || request.auth.uid in existing().factoryIds || isAdmin());
       allow create: if isVerified() && isValidId(orderId)
         && isValidOrder(incoming())
         && incoming().buyerId == request.auth.uid
@@ -1117,9 +1131,10 @@ service cloud.firestore {
         && (existing().factoryId == request.auth.uid
           || existing().resellerId == request.auth.uid
           || existing().buyerId == request.auth.uid
+          || isAdmin()
           || request.auth.uid in get(/databases/$(database)/documents/orders/$(existing().parentOrderId)).data.factoryIds);
       allow list: if isSignedIn()
-        && (existing().factoryId == request.auth.uid || existing().resellerId == request.auth.uid || existing().buyerId == request.auth.uid);
+        && (existing().factoryId == request.auth.uid || existing().resellerId == request.auth.uid || existing().buyerId == request.auth.uid || isAdmin());
       allow create: if isVerified() && isValidId(subOrderId)
         && isValidSubOrder(incoming())
         && (incoming().buyerId == request.auth.uid || incoming().resellerId == request.auth.uid)
@@ -1171,9 +1186,10 @@ service cloud.firestore {
         && (existing().ownerId == request.auth.uid
           || existing().counterpartyId == request.auth.uid
           || ('buyerId' in existing() && existing().buyerId == request.auth.uid)
+          || isAdmin()
           || request.auth.uid in get(/databases/$(database)/documents/orders/$(existing().orderId)).data.factoryIds);
       allow list: if isSignedIn()
-        && (existing().ownerId == request.auth.uid || existing().counterpartyId == request.auth.uid);
+        && (existing().ownerId == request.auth.uid || existing().counterpartyId == request.auth.uid || isAdmin());
       allow create: if isVerified() && isValidId(paymentId)
         && isValidPayment(incoming())
         && (incoming().ownerId == request.auth.uid || incoming().counterpartyId == request.auth.uid || incoming().buyerId == request.auth.uid)
@@ -1368,9 +1384,9 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action: Admin triages support ticket status
+          // Action: Admin triages support ticket status and records resolution observations
           (isAdmin()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'resolvedByUid', 'updatedAt'])) ||
           // Action: Ticket creator marks their own ticket as resolved
           (existing().userId == request.auth.uid
             && incoming().status == 'Resolvido'
@@ -1506,6 +1522,13 @@ service cloud.firestore {
           'bannedByUid', 'bannedAtMs', 'liftedAtMs', 'liftedByUid', 'liftNote', 'updatedAt'
         ]);
       allow delete: if false;
+    }
+
+    // 16. Authorized Administrative Accounts (Read-self / Admin check only; managed server-side / Firebase Console)
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && (adminId == request.auth.uid || isAdmin());
+      allow list: if false;
+      allow create, update, delete: if false;
     }
   }
 }

@@ -1,20 +1,83 @@
 import type { CommercialMode, SupportTicketReason } from '../types/zapei';
 
 export const OFFICIAL_SUPPORT_UID = 'chatfi_suporte_oficial';
+export const OFFICIAL_SUPPORT_ACCESS_CODE = 'SUPORTE-CHATFI';
 export const OFFICIAL_SUPPORT_VIRTUAL_LINE = 'CFI-6178-2601';
 export const OFFICIAL_SUPPORT_NAME = 'Suporte Oficial ChatFi';
 export const OFFICIAL_SUPPORT_EMAIL =
   (import.meta.env.VITE_SUPPORT_EMAIL as string | undefined)?.trim() ||
   'suporte.chatfi@gmail.com';
 
+export const PRIMARY_ADMIN_EMAIL = 'rafaelcabraldeoli@gmail.com';
+
 export const SUPPORT_ADMIN_EMAILS = [
+  PRIMARY_ADMIN_EMAIL,
   'suporte.chatfi@gmail.com',
+  'rafaelcabralcalcados@gmail.com',
   'rafaelcabralrobo@gmail.com',
 ];
 
 export function isSupportAdminEmail(email?: string | null): boolean {
   if (!email) return false;
   return SUPPORT_ADMIN_EMAILS.includes(email.trim().toLowerCase());
+}
+
+export function isSupportAdminAccessIdentifier(raw?: string | null): boolean {
+  const normalized = (raw || '').trim().toUpperCase();
+  if (!normalized) return false;
+  if (
+    normalized === OFFICIAL_SUPPORT_ACCESS_CODE ||
+    normalized === OFFICIAL_SUPPORT_VIRTUAL_LINE ||
+    normalized === OFFICIAL_SUPPORT_UID.toUpperCase()
+  ) {
+    return true;
+  }
+  return isSupportAdminEmail(raw);
+}
+
+export function resolveAdminLoginCandidates(identifier: string): string[] {
+  const trimmed = identifier.trim();
+  const upper = trimmed.toUpperCase();
+  if (
+    upper === OFFICIAL_SUPPORT_ACCESS_CODE ||
+    upper === OFFICIAL_SUPPORT_VIRTUAL_LINE ||
+    upper === OFFICIAL_SUPPORT_UID.toUpperCase()
+  ) {
+    const primary = PRIMARY_ADMIN_EMAIL.toLowerCase();
+    const support = OFFICIAL_SUPPORT_EMAIL.toLowerCase();
+    return primary === support ? [primary] : [primary, support];
+  }
+  const lower = trimmed.toLowerCase();
+  if (SUPPORT_ADMIN_EMAILS.includes(lower)) {
+    return [lower];
+  }
+  return [];
+}
+
+export function resolveAdminLoginEmail(identifier: string): string | null {
+  const candidates = resolveAdminLoginCandidates(identifier);
+  return candidates.length > 0 ? candidates[0] : null;
+}
+
+export function isSupportAdminIdentity(params: {
+  uid?: string | null;
+  email?: string | null;
+  authEmail?: string | null;
+  virtualLine?: string | null;
+  isFirestoreAdmin?: boolean;
+}): boolean {
+  if (params.isFirestoreAdmin) return true;
+  if (params.uid && params.uid.trim() === OFFICIAL_SUPPORT_UID) return true;
+  if (
+    params.virtualLine &&
+    params.virtualLine.trim().toUpperCase() === OFFICIAL_SUPPORT_VIRTUAL_LINE
+  ) {
+    return true;
+  }
+  if (isSupportAdminEmail(params.authEmail) || isSupportAdminEmail(params.email)) {
+    return true;
+  }
+  return false;
 }
 
 export const SUPPORT_TICKET_REASONS: SupportTicketReason[] = [

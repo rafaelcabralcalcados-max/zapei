@@ -21,6 +21,7 @@ import {
   Settings2,
   Star,
   Truck,
+  Unlink,
   Upload,
   Users,
   X,
@@ -91,6 +92,7 @@ import {
 } from '../lib/asaasService';
 import { GradeVisualGrid } from './GradeVisualGrid';
 import { SplitBreakdownCard } from './SplitBreakdownCard';
+import { StorefrontProtectionCard } from './StorefrontProtectionCard';
 import { WalletIdSplitCard } from './WalletIdSplitCard';
 import type { HelpCenterContext } from './HelpCenterModal';
 import { formatCarrierDeadlineSummary } from '../lib/orderAgreement';
@@ -169,6 +171,8 @@ interface ManufacturerPanelProps {
     orderId: string,
     reason: 'factory_cancelled'
   ) => Promise<CancelOrderResult>;
+  onUnlinkConnection?: (connection: FactoryConnection) => Promise<void>;
+  onDeleteOwnStorefront?: (confirmText: string) => Promise<void>;
   onOpenBilling: () => void;
   onOpenHelp?: (ctx: HelpCenterContext) => void;
 }
@@ -196,12 +200,16 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
   onExtendCarrierDeadline,
   onUpdatePayment,
   onCancelOrder,
+  onUnlinkConnection,
+  onDeleteOwnStorefront,
   onOpenBilling,
   onOpenHelp,
 }) => {
   const [activeTab, setActiveTab] = useState<FactoryTab>('catalog');
   const [feedback, setFeedback] = useState('');
   const [respondingConnId, setRespondingConnId] = useState<string | null>(null);
+  const [confirmUnlinkConnId, setConfirmUnlinkConnId] = useState<string | null>(null);
+  const [unlinkingConnId, setUnlinkingConnId] = useState<string | null>(null);
   const [syncingPayId, setSyncingPayId] = useState<string | null>(null);
   const [confirmCancelOrderId, setConfirmCancelOrderId] = useState<string | null>(null);
   const [cancelLoadingId, setCancelLoadingId] = useState<string | null>(null);
@@ -3000,6 +3008,7 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
 
       {/* TAB 5: ADVERTISER PROFILE & OPTIONAL WHOLESALE POLICY */}
       {activeTab === 'policy' && (
+        <>
         <form
           onSubmit={handleSavePolicySubmit}
           className="max-w-xl rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
@@ -3099,6 +3108,13 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
             />
           </div>
         </form>
+        <div className="mt-4 max-w-xl">
+          <StorefrontProtectionCard
+            profile={profile}
+            onDeleteOwnStorefront={onDeleteOwnStorefront}
+          />
+        </div>
+        </>
       )}
       {/* TAB: RESELLER APPROVAL & AUTHORIZATION */}
       {activeTab === 'resellers' && (
@@ -3182,7 +3198,7 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
               Vendedores Aprovados ({approvedResellers.length})
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Estes vendedores têm permissão ativa para publicar os seus produtos. Você pode revogar o acesso quando desejar.
+              Estes vendedores têm permissão ativa para publicar os seus produtos. Você pode desvincular a parceria quando desejar — desvincular encerra apenas o vínculo comercial, sem apagar a vitrine de ninguém.
             </p>
 
             {approvedResellers.length === 0 ? (
@@ -3192,43 +3208,96 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
             ) : (
               <div className="mt-4 space-y-2.5">
                 {approvedResellers.map((conn) => {
-                  const busy = respondingConnId === conn.id;
+                  const busy = respondingConnId === conn.id || unlinkingConnId === conn.id;
+                  const resellerDisplayName =
+                    conn.resellerStorefrontName || conn.resellerName || 'Vendedor ChatFi';
                   return (
                     <div
                       key={conn.id}
-                      className="flex flex-col gap-3 rounded-xl border border-emerald-200 bg-emerald-50/30 p-4 sm:flex-row sm:items-center sm:justify-between"
+                      className="space-y-2.5 rounded-xl border border-emerald-200 bg-emerald-50/30 p-4"
                     >
-                      <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="text-sm font-bold text-slate-900">
-                            {conn.resellerStorefrontName || conn.resellerName || 'Vendedor ChatFi'}
-                          </h3>
-                          <span className="rounded-md bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-[#0E7A34]">
-                            Aprovado
-                          </span>
-                          {conn.paused && (
-                            <span className="rounded-md bg-orange-100 px-2 py-0.5 text-[10px] font-bold text-orange-800">
-                              Pausado pelo vendedor
+                      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-sm font-bold text-slate-900">
+                              {resellerDisplayName}
+                            </h3>
+                            <span className="rounded-md bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-[#0E7A34]">
+                              Aprovado
                             </span>
-                          )}
+                            {conn.paused && (
+                              <span className="rounded-md bg-orange-100 px-2 py-0.5 text-[10px] font-bold text-orange-800">
+                                Pausado pelo vendedor
+                              </span>
+                            )}
+                          </div>
+                          {conn.resellerName &&
+                            conn.resellerStorefrontName &&
+                            conn.resellerName !== conn.resellerStorefrontName && (
+                              <p className="text-xs text-slate-600">
+                                Responsável: {conn.resellerName}
+                              </p>
+                            )}
                         </div>
-                        {conn.resellerName &&
-                          conn.resellerStorefrontName &&
-                          conn.resellerName !== conn.resellerStorefrontName && (
-                            <p className="text-xs text-slate-600">
-                              Responsável: {conn.resellerName}
-                            </p>
-                          )}
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            setConfirmUnlinkConnId((prev) => (prev === conn.id ? null : conn.id))
+                          }
+                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          <Unlink className="h-3.5 w-3.5" />
+                          {busy ? 'Desvinculando...' : 'Desvincular Vendedor'}
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleResellerDecision(conn, 'rejected')}
-                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-red-200 bg-white px-3 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50"
-                      >
-                        <XCircle className="h-3.5 w-3.5" />
-                        {busy ? 'Revogando...' : 'Revogar Vendedor'}
-                      </button>
+
+                      {confirmUnlinkConnId === conn.id && (
+                        <div className="flex flex-col gap-2.5 rounded-xl border border-amber-200 bg-amber-50/90 p-3 text-xs sm:flex-row sm:items-center sm:justify-between">
+                          <div className="text-amber-950">
+                            <p className="font-bold">
+                              Desvincular parceria com {resellerDisplayName}?
+                            </p>
+                            <p className="mt-0.5 text-[11px] leading-relaxed text-amber-900">
+                              Desvincular encerra apenas a parceria comercial entre vocês. Nenhuma vitrine (sua ou do vendedor) será apagada.
+                            </p>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => setConfirmUnlinkConnId(null)}
+                              className="h-8 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                            >
+                              Cancelar
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={async () => {
+                                if (onUnlinkConnection) {
+                                  setUnlinkingConnId(conn.id);
+                                  try {
+                                    await onUnlinkConnection(conn);
+                                    setConfirmUnlinkConnId(null);
+                                    setFeedback(
+                                      `Parceria com "${resellerDisplayName}" desvinculada. Nenhuma vitrine foi apagada.`
+                                    );
+                                  } finally {
+                                    setUnlinkingConnId(null);
+                                  }
+                                } else {
+                                  setConfirmUnlinkConnId(null);
+                                  await handleResellerDecision(conn, 'rejected');
+                                }
+                              }}
+                              className="h-8 rounded-lg bg-[#0D2B3E] px-3 text-xs font-bold text-white hover:bg-[#143d57] disabled:opacity-50"
+                            >
+                              Confirmar desvinculação
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -3236,15 +3305,17 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
             )}
           </section>
 
-          {/* Rejected / Revoked Resellers */}
+          {/* Rejected / Unlinked Resellers */}
           {rejectedResellers.length > 0 && (
             <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
               <h2 className="text-sm font-bold text-slate-900">
-                Recusados / Revogados ({rejectedResellers.length})
+                Recusados / Desvinculados ({rejectedResellers.length})
               </h2>
               <div className="mt-3 space-y-2.5">
                 {rejectedResellers.map((conn) => {
-                  const busy = respondingConnId === conn.id;
+                  const busy = respondingConnId === conn.id || unlinkingConnId === conn.id;
+                  const resellerDisplayName =
+                    conn.resellerStorefrontName || conn.resellerName || 'Vendedor ChatFi';
                   return (
                     <div
                       key={conn.id}
@@ -3253,22 +3324,45 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                       <div>
                         <div className="flex items-center gap-2">
                           <h3 className="text-sm font-semibold text-slate-800">
-                            {conn.resellerStorefrontName || conn.resellerName || 'Vendedor ChatFi'}
+                            {resellerDisplayName}
                           </h3>
-                          <span className="rounded-md bg-red-100 px-2 py-0.5 text-[10px] font-bold text-red-700">
+                          <span className="rounded-md bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-700">
                             Recusado
                           </span>
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleResellerDecision(conn, 'approved')}
-                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-[#0E7A34] px-3 text-xs font-semibold text-white hover:bg-[#0B5D27] disabled:opacity-50"
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        {busy ? 'Aprovando...' : 'Aprovar agora'}
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleResellerDecision(conn, 'approved')}
+                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-[#0E7A34] px-3 text-xs font-semibold text-white hover:bg-[#0B5D27] disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          {busy ? 'Aprovando...' : 'Aprovar agora'}
+                        </button>
+                        {onUnlinkConnection && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={async () => {
+                              setUnlinkingConnId(conn.id);
+                              try {
+                                await onUnlinkConnection(conn);
+                                setFeedback(
+                                  `Vínculo com "${resellerDisplayName}" removido. Nenhuma vitrine foi apagada.`
+                                );
+                              } finally {
+                                setUnlinkingConnId(null);
+                              }
+                            }}
+                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                          >
+                            <Unlink className="h-3.5 w-3.5" />
+                            Desvincular
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 })}

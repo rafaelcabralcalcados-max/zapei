@@ -25,6 +25,7 @@ import { CustomSoundsCard } from './CustomSoundsCard';
 import { PrivacyAndPermissionsCard } from './PrivacyAndPermissionsCard';
 import { PWAInstallButton } from './PWAInstallButton';
 import { StorageManagerCard } from './StorageManagerCard';
+import { StorefrontProtectionCard } from './StorefrontProtectionCard';
 import { WalletIdSplitCard } from './WalletIdSplitCard';
 import { StarRatingBadge } from './StarRatingBadge';
 import type { AvatarPreviewTarget } from './AvatarLightboxModal';
@@ -48,6 +49,7 @@ interface SettingsViewProps {
   onOpenCommercialPanel: () => void;
   onOpenHelp?: () => void;
   onOpenCommercialAppeal?: () => void;
+  onDeleteOwnStorefront?: (confirmText: string) => Promise<void>;
   openTicketCount?: number;
   onNotify?: (message: string) => void;
   onSignOut: () => Promise<void>;
@@ -69,6 +71,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onOpenCommercialPanel,
   onOpenHelp,
   onOpenCommercialAppeal,
+  onDeleteOwnStorefront,
   openTicketCount = 0,
   onNotify,
   onSignOut,
@@ -561,6 +564,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           </div>
         )}
+
+        <StorefrontProtectionCard
+          profile={profile}
+          onDeleteOwnStorefront={onDeleteOwnStorefront}
+          compact
+        />
       </section>
 
       {/* Connected Devices (Primary Session + Remote Disconnect) */}

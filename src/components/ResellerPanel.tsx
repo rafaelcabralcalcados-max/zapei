@@ -28,6 +28,7 @@ import {
   Store,
   Tag,
   Truck,
+  Unlink,
   X,
   XCircle,
 } from 'lucide-react';
@@ -38,6 +39,7 @@ import type {
   DualPaymentRecord,
   FactoryConnection,
   LogisticsType,
+  MainProductCategory,
   MixedOrder,
   PaymentMethod,
   PaymentStatus,
@@ -82,6 +84,7 @@ import {
   resolveProductPackLabel,
   resolveProductQuantityPerPack,
   resolveProductUnitType,
+  updateConnectionCategoryMargin,
 } from '../lib/categories';
 import { calculateOrderSplit } from '../lib/splitCalculator';
 import {
@@ -91,6 +94,7 @@ import {
 } from './AsaasChargeModal';
 import { GradeVisualGrid } from './GradeVisualGrid';
 import { SplitBreakdownCard } from './SplitBreakdownCard';
+import { StorefrontProtectionCard } from './StorefrontProtectionCard';
 import { WalletIdSplitCard } from './WalletIdSplitCard';
 import type { HelpCenterContext } from './HelpCenterModal';
 import {
@@ -201,6 +205,8 @@ interface ResellerPanelProps {
     reason: string;
     description: string;
   }) => Promise<{ reportCode: string; ticketCode: string }>;
+  onUnlinkConnection?: (connection: FactoryConnection) => Promise<void>;
+  onDeleteOwnStorefront?: (confirmText: string) => Promise<void>;
   onOpenHelp?: (ctx: HelpCenterContext) => void;
 }
 
@@ -234,10 +240,14 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
   onConfirmSubOrderDelivered,
   onSubmitReview,
   onSubmitDeliveryReport,
+  onUnlinkConnection,
+  onDeleteOwnStorefront,
   onOpenHelp,
 }) => {
   const [activeTab, setActiveTab] = useState<ResellerTab>('connections');
   const [feedback, setFeedback] = useState('');
+  const [confirmUnlinkConnId, setConfirmUnlinkConnId] = useState<string | null>(null);
+  const [unlinkingConnId, setUnlinkingConnId] = useState<string | null>(null);
   const [confirmSubDeliveryId, setConfirmSubDeliveryId] = useState<string | null>(null);
   const [reviewTarget, setReviewTarget] = useState<ReviewModalTarget | null>(null);
   const [reportTarget, setReportTarget] = useState<ReportModalTarget | null>(null);
@@ -284,10 +294,13 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
     setDefaultCarrierDays(String(profile.defaultCarrierDeadlineDays ?? 7));
   }, [profile.defaultCarrierDeadlineDays]);
 
-  // R02 Connect factory by phone & Margin Split Simulator state
+  // R02 Connect factory by phone & Margin Split Simulator state (isolated per connectionId)
   const [factoryPhone, setFactoryPhone] = useState('');
   const [busy, setBusy] = useState(false);
-  const [simCategoryMap, setSimCategoryMap] = useState<Record<string, ProductCategory>>({});
+  const [marginDraftsByConn, setMarginDraftsByConn] = useState<
+    Record<string, Record<string, CategoryMargin>>
+  >({});
+  const [simCategoryMap, setSimCategoryMap] = useState<Record<string, MainProductCategory>>({});
   const [simBaseCostMap, setSimBaseCostMap] = useState<Record<string, string>>({});
   const [simMethodMap, setSimMethodMap] = useState<Record<string, SplitPaymentMethod>>({});
   const [simInstMap, setSimInstMap] = useState<Record<string, number>>({});
@@ -798,30 +811,121 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
                             </>
                           )}
                         </button>
+
+                        {onUnlinkConnection && (
+                          <button
+                            type="button"
+                            disabled={unlinkingConnId === conn.id}
+                            onClick={() =>
+                              setConfirmUnlinkConnId((prev) =>
+                                prev === conn.id ? null : conn.id
+                              )
+                            }
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+                          >
+                            <Unlink className="h-3.5 w-3.5" />
+                            Desvincular
+                          </button>
+                        )}
                       </div>
                     )}
 
-                    {isRejected && (
+                    {isPendingApproval && onUnlinkConnection && (
                       <button
                         type="button"
-                        onClick={() => {
-                          void onUpdateConnection(conn.id, {
-                            approvalStatus: 'pending',
-                            resellerName: profile.name,
-                            resellerStorefrontName: profile.storefrontName || profile.name,
-                          }).then(() => {
-                            setFeedback(
-                              `Nova solicitação enviada para "${conn.factoryName}". Aguarde a aprovação do fabricante.`
-                            );
-                          });
-                        }}
-                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#0D2B3E] px-3.5 text-xs font-semibold text-white hover:bg-[#143d57]"
+                        disabled={unlinkingConnId === conn.id}
+                        onClick={() =>
+                          setConfirmUnlinkConnId((prev) => (prev === conn.id ? null : conn.id))
+                        }
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
                       >
-                        <RefreshCw className="h-3.5 w-3.5" />
-                        Solicitar novamente
+                        <Unlink className="h-3.5 w-3.5" />
+                        Desvincular
                       </button>
                     )}
+
+                    {isRejected && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void onUpdateConnection(conn.id, {
+                              approvalStatus: 'pending',
+                              resellerName: profile.name,
+                              resellerStorefrontName: profile.storefrontName || profile.name,
+                            }).then(() => {
+                              setFeedback(
+                                `Nova solicitação enviada para "${conn.factoryName}". Aguarde a aprovação do fabricante.`
+                              );
+                            });
+                          }}
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#0D2B3E] px-3.5 text-xs font-semibold text-white hover:bg-[#143d57]"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          Solicitar novamente
+                        </button>
+                        {onUnlinkConnection && (
+                          <button
+                            type="button"
+                            disabled={unlinkingConnId === conn.id}
+                            onClick={() =>
+                              setConfirmUnlinkConnId((prev) =>
+                                prev === conn.id ? null : conn.id
+                              )
+                            }
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+                          >
+                            <Unlink className="h-3.5 w-3.5" />
+                            Desvincular
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
+
+                  {confirmUnlinkConnId === conn.id && onUnlinkConnection && (
+                    <div className="mt-3 flex flex-col gap-2.5 rounded-xl border border-amber-200 bg-amber-50/90 p-3.5 text-xs sm:flex-row sm:items-center sm:justify-between">
+                      <div className="text-amber-950">
+                        <p className="font-bold">
+                          Desvincular parceria com {conn.factoryName}?
+                        </p>
+                        <p className="mt-0.5 text-[11px] leading-relaxed text-amber-900">
+                          Esta ação apenas <strong>desvincula</strong> a parceria comercial e deixa de exibir os produtos deste anunciante na sua vitrine. Nenhuma vitrine (sua ou do anunciante) será apagada.
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={unlinkingConnId === conn.id}
+                          onClick={() => setConfirmUnlinkConnId(null)}
+                          className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          Cancelar
+                        </button>
+                        <button
+                          type="button"
+                          disabled={unlinkingConnId === conn.id}
+                          onClick={async () => {
+                            setUnlinkingConnId(conn.id);
+                            try {
+                              await onUnlinkConnection(conn);
+                              setConfirmUnlinkConnId(null);
+                              setFeedback(
+                                `Parceria com "${conn.factoryName}" desvinculada. Nenhuma vitrine foi apagada.`
+                              );
+                            } finally {
+                              setUnlinkingConnId(null);
+                            }
+                          }}
+                          className="h-9 rounded-lg bg-[#0D2B3E] px-3 text-xs font-bold text-white hover:bg-[#143d57] disabled:opacity-50"
+                        >
+                          {unlinkingConnId === conn.id
+                            ? 'Desvinculando...'
+                            : 'Confirmar desvinculação'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {isPendingApproval && (
                     <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
@@ -835,171 +939,274 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
                     </div>
                   )}
 
-                  {/* Per-category margins (10 categories) */}
-                  {isApproved && (
-                  <>
-                  <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
-                    {PRODUCT_CATEGORIES.map((cat) => {
-                      const margin =
-                        resolveMarginForProduct(conn.margins, cat.id) ?? cat.defaultMargin;
-                      return (
-                        <div
-                          key={cat.id}
-                          className="rounded-xl border border-slate-200 bg-slate-50 p-2.5"
-                        >
-                          <span
-                            title={cat.id}
-                            className="block truncate text-[11px] font-bold text-slate-700"
-                          >
-                            {cat.shortLabel}
-                          </span>
-                          <div className="mt-1.5 flex items-center gap-1">
-                            <select
-                              value={margin.mode}
-                              onChange={(e) => {
-                                const updated = {
-                                  ...conn.margins,
-                                  [cat.id]: {
-                                    ...margin,
-                                    mode: e.target.value as 'fixed' | 'percent',
-                                  },
-                                };
-                                void onUpdateConnection(conn.id, { margins: updated });
-                              }}
-                              className="h-8 rounded-lg border border-slate-200 bg-white px-1.5 text-xs font-semibold"
-                            >
-                              <option value="fixed">+R$</option>
-                              <option value="percent">+%</option>
-                            </select>
-                            <input
-                              type="number"
-                              min="0"
-                              value={margin.value}
-                              onChange={(e) => {
-                                const val = Math.max(
-                                  0,
-                                  Number.parseFloat(e.target.value) || 0
-                                );
-                                const updated = {
-                                  ...conn.margins,
-                                  [cat.id]: { ...margin, value: val },
-                                };
-                                void onUpdateConnection(conn.id, { margins: updated });
-                              }}
-                              className="h-8 w-full rounded-lg border border-slate-200 bg-white px-2 font-mono text-xs tabular-nums"
-                            />
-                          </div>
-                        </div>
+                  {/* Per-category margins — strictly scoped to THIS advertiser's active catalog categories */}
+                  {isApproved &&
+                    (() => {
+                      const factoryApprovedProducts = products.filter(
+                        (p) =>
+                          p.factoryId === conn.factoryId &&
+                          p.moderationStatus === 'approved'
                       );
-                    })}
-                  </div>
+                      const factoryActiveProducts = factoryApprovedProducts.filter(
+                        (p) => !p.isSoldOutToday && p.stockBoxes > 0
+                      );
+                      const activeCategoryCounts = new Map<MainProductCategory, number>();
+                      for (const p of factoryActiveProducts) {
+                        const mainCat = normalizeProductCategory(p.category);
+                        activeCategoryCounts.set(
+                          mainCat,
+                          (activeCategoryCounts.get(mainCat) ?? 0) + 1
+                        );
+                      }
+                      const factoryActiveCategories = PRODUCT_CATEGORIES.filter(
+                        (cat) => (activeCategoryCounts.get(cat.id) ?? 0) > 0
+                      );
 
-                  {/* Live Pricing & Split Simulator for this factory's margins */}
-                  {(() => {
-                    const simCat = simCategoryMap[conn.id] ?? 'Calçados & Acessórios';
-                    const simCatDef = getCategoryDefinition(simCat);
-                    const sampleFactoryProduct = products.find(
-                      (p) =>
-                        p.factoryId === conn.factoryId &&
-                        normalizeProductCategory(p.category) === normalizeProductCategory(simCat)
-                    );
-                    const defaultBase = sampleFactoryProduct?.factoryPrice ?? 380;
-                    const simQty = sampleFactoryProduct
-                      ? resolveProductQuantityPerPack(sampleFactoryProduct)
-                      : simCatDef.defaultQuantityPerPack;
-                    const simUnitType = sampleFactoryProduct
-                      ? resolveProductUnitType(sampleFactoryProduct)
-                      : simCatDef.defaultUnitType;
-                    const simUnitSuffix = formatUnitSuffix(simUnitType);
-                    const simBaseRaw =
-                      simBaseCostMap[conn.id] !== undefined
-                        ? Number.parseFloat(simBaseCostMap[conn.id].replace(',', '.')) || 0
-                        : defaultBase;
-                    const simMargin =
-                      resolveMarginForProduct(conn.margins, simCat) ?? simCatDef.defaultMargin;
-                    const simPublicPrice = computeResellerPrice(simBaseRaw, simMargin);
-                    const simUnitPublicPrice = computeUnitPriceFromTotal(simPublicPrice, simQty);
-                    const simMethod = simMethodMap[conn.id] ?? 'pix';
-                    const simInst = simInstMap[conn.id] ?? 1;
-                    const simBreakdown = calculateOrderSplit({
-                      orderTotal: simPublicPrice,
-                      factoryCostTotal: simBaseRaw,
-                      paymentMethod: simMethod,
-                      installments: simInst,
-                      isDirectManufacturerSale: false,
-                    });
-                    return (
-                      <div className="mt-4 space-y-2.5 border-t border-slate-100 pt-3">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-xs font-bold text-slate-800">
-                            Simulador de Precificação na Vitrine ({simCatDef.shortLabel})
-                          </span>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <select
-                              value={simCat}
-                              onChange={(e) =>
-                                setSimCategoryMap((p) => ({
-                                  ...p,
-                                  [conn.id]: e.target.value as ProductCategory,
-                                }))
-                              }
-                              className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold"
-                            >
-                              {PRODUCT_CATEGORIES.map((c) => (
-                                <option key={c.id} value={c.id}>
-                                  {c.id}
-                                </option>
-                              ))}
-                            </select>
-                            <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px]">
-                              <span className="text-slate-500">Custo Fábrica R$</span>
-                              <input
-                                type="number"
-                                min="1"
-                                step="any"
-                                value={
-                                  simBaseCostMap[conn.id] !== undefined
-                                    ? simBaseCostMap[conn.id]
-                                    : String(defaultBase)
-                                }
-                                onChange={(e) =>
-                                  setSimBaseCostMap((p) => ({
-                                    ...p,
-                                    [conn.id]: e.target.value,
-                                  }))
-                                }
-                                className="w-20 bg-transparent font-mono font-bold text-slate-900 focus:outline-none tabular-nums"
-                              />
+                      const connDrafts = marginDraftsByConn[conn.id] ?? {};
+                      const effectiveConnMargins: Record<string, CategoryMargin> = {
+                        ...conn.margins,
+                        ...connDrafts,
+                      };
+
+                      const handleChangeCategoryMargin = (
+                        catId: MainProductCategory,
+                        nextMargin: CategoryMargin
+                      ) => {
+                        const updatedForThisFactory = updateConnectionCategoryMargin(
+                          effectiveConnMargins,
+                          catId,
+                          nextMargin
+                        );
+                        setMarginDraftsByConn((prev) => ({
+                          ...prev,
+                          [conn.id]: {
+                            ...(prev[conn.id] ?? {}),
+                            [catId]: updatedForThisFactory[catId],
+                          },
+                        }));
+                        void onUpdateConnection(conn.id, {
+                          margins: updatedForThisFactory,
+                        });
+                      };
+
+                      if (factoryActiveCategories.length === 0) {
+                        const hasPausedOrOutOfStock = factoryApprovedProducts.length > 0;
+                        return (
+                          <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-3 text-xs text-amber-950">
+                            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                            <div>
+                              <p className="font-bold">
+                                Nenhuma categoria ativa encontrada para {conn.factoryName}
+                              </p>
+                              <p className="mt-0.5 leading-relaxed text-amber-900">
+                                {hasPausedOrOutOfStock
+                                  ? 'Os anúncios deste anunciante/fabricante estão esgotados ou sem estoque no momento. Peça para reativar os produtos/categorias em sua vitrine antes de definir as comissões desta parceria.'
+                                  : 'Este anunciante/fabricante ainda não possui categorias ativas em sua vitrine/catálogo. Oriente a cadastrar ou ativar categorias antes de definir as comissões desta parceria.'}
+                              </p>
                             </div>
-                            <span className="font-mono text-xs font-bold text-[#0E7A34] tabular-nums">
-                              {simQty > 1
-                                ? `Vitrine: ${formatBRL(simUnitPublicPrice)} / ${simUnitSuffix} (${formatBRL(simPublicPrice)} base)`
-                                : `Vitrine: ${formatBRL(simPublicPrice)} / unid.`}
+                          </div>
+                        );
+                      }
+
+                      const selectedSim = simCategoryMap[conn.id];
+                      const simCat: MainProductCategory =
+                        selectedSim &&
+                        factoryActiveCategories.some((c) => c.id === selectedSim)
+                          ? selectedSim
+                          : factoryActiveCategories[0].id;
+                      const simCatDef = getCategoryDefinition(simCat);
+                      const sampleFactoryProduct = factoryActiveProducts.find(
+                        (p) => normalizeProductCategory(p.category) === simCat
+                      );
+                      const defaultBase = sampleFactoryProduct?.factoryPrice ?? 380;
+                      const simQty = sampleFactoryProduct
+                        ? resolveProductQuantityPerPack(sampleFactoryProduct)
+                        : simCatDef.defaultQuantityPerPack;
+                      const simUnitType = sampleFactoryProduct
+                        ? resolveProductUnitType(sampleFactoryProduct)
+                        : simCatDef.defaultUnitType;
+                      const simUnitSuffix = formatUnitSuffix(simUnitType);
+                      const simCostKey = `${conn.id}::${simCat}`;
+                      const simBaseRaw =
+                        simBaseCostMap[simCostKey] !== undefined
+                          ? Number.parseFloat(simBaseCostMap[simCostKey].replace(',', '.')) || 0
+                          : defaultBase;
+                      const simMargin =
+                        resolveMarginForProduct(effectiveConnMargins, simCat) ??
+                        simCatDef.defaultMargin;
+                      const simPublicPrice = computeResellerPrice(simBaseRaw, simMargin);
+                      const simUnitPublicPrice = computeUnitPriceFromTotal(
+                        simPublicPrice,
+                        simQty
+                      );
+                      const simMethod = simMethodMap[conn.id] ?? 'pix';
+                      const simInst = simInstMap[conn.id] ?? 1;
+                      const simBreakdown = calculateOrderSplit({
+                        orderTotal: simPublicPrice,
+                        factoryCostTotal: simBaseRaw,
+                        paymentMethod: simMethod,
+                        installments: simInst,
+                        isDirectManufacturerSale: false,
+                      });
+
+                      const gridColsClass =
+                        factoryActiveCategories.length === 1
+                          ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-2'
+                          : factoryActiveCategories.length === 2
+                            ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-2'
+                            : factoryActiveCategories.length === 3
+                              ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+                              : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4';
+
+                      return (
+                        <>
+                          <div className="mt-4 flex flex-wrap items-center justify-between gap-1.5">
+                            <span className="text-xs font-bold text-slate-800">
+                              Comissões exclusivas de {conn.factoryName} (
+                              {factoryActiveCategories.length}{' '}
+                              {factoryActiveCategories.length === 1
+                                ? 'categoria ativa'
+                                : 'categorias ativas'}
+                              )
+                            </span>
+                            <span className="text-[11px] text-slate-500">
+                              Valores independentes por anunciante na mesma categoria
                             </span>
                           </div>
-                        </div>
 
-                        {simPublicPrice > 0 && (
-                          <SplitBreakdownCard
-                            compact
-                            breakdown={simBreakdown}
-                            title={`Split previsto na venda (${simCatDef.shortLabel})`}
-                            factoryLabel={`Vai para ${conn.factoryName}`}
-                            resellerLabel="Fica retido/liberado para você"
-                            showMethodToggle
-                            onChangeMethod={(m) =>
-                              setSimMethodMap((p) => ({ ...p, [conn.id]: m }))
-                            }
-                            onChangeInstallments={(n) =>
-                              setSimInstMap((p) => ({ ...p, [conn.id]: n }))
-                            }
-                          />
-                        )}
-                      </div>
-                    );
-                  })()}
-                  </>
-                  )}
+                          <div className={`mt-2.5 grid gap-2.5 ${gridColsClass}`}>
+                            {factoryActiveCategories.map((cat) => {
+                              const activeItemCount = activeCategoryCounts.get(cat.id) ?? 0;
+                              const margin =
+                                resolveMarginForProduct(effectiveConnMargins, cat.id) ??
+                                cat.defaultMargin;
+                              return (
+                                <div
+                                  key={`${conn.id}_${cat.id}`}
+                                  className="rounded-xl border border-slate-200 bg-slate-50 p-2.5"
+                                >
+                                  <div className="flex items-center justify-between gap-1.5">
+                                    <span
+                                      title={cat.id}
+                                      className="block truncate text-[11px] font-bold text-slate-700"
+                                    >
+                                      {cat.shortLabel}
+                                    </span>
+                                    <span className="shrink-0 rounded-md bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-semibold text-[#0E7A34] tabular-nums">
+                                      {activeItemCount}{' '}
+                                      {activeItemCount === 1 ? 'ativo' : 'ativos'}
+                                    </span>
+                                  </div>
+                                  <div className="mt-1.5 flex items-center gap-1">
+                                    <select
+                                      aria-label={`Tipo de comissão para ${cat.shortLabel} em ${conn.factoryName}`}
+                                      value={margin.mode}
+                                      onChange={(e) => {
+                                        handleChangeCategoryMargin(cat.id, {
+                                          ...margin,
+                                          mode: e.target.value as 'fixed' | 'percent',
+                                        });
+                                      }}
+                                      className="h-8 rounded-lg border border-slate-200 bg-white px-1.5 text-xs font-semibold"
+                                    >
+                                      <option value="fixed">+R$</option>
+                                      <option value="percent">+%</option>
+                                    </select>
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      step="any"
+                                      aria-label={`Valor da comissão para ${cat.shortLabel} em ${conn.factoryName}`}
+                                      value={margin.value}
+                                      onChange={(e) => {
+                                        const val = Math.max(
+                                          0,
+                                          Number.parseFloat(e.target.value) || 0
+                                        );
+                                        handleChangeCategoryMargin(cat.id, {
+                                          ...margin,
+                                          value: val,
+                                        });
+                                      }}
+                                      className="h-8 w-full rounded-lg border border-slate-200 bg-white px-2 font-mono text-xs tabular-nums"
+                                    />
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+
+                          {/* Live Pricing & Split Simulator — strictly scoped to THIS advertiser's active categories */}
+                          <div className="mt-4 space-y-2.5 border-t border-slate-100 pt-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-xs font-bold text-slate-800">
+                                Simulador de Precificação na Vitrine ({simCatDef.shortLabel})
+                              </span>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <select
+                                  value={simCat}
+                                  onChange={(e) =>
+                                    setSimCategoryMap((p) => ({
+                                      ...p,
+                                      [conn.id]: e.target.value as MainProductCategory,
+                                    }))
+                                  }
+                                  className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold"
+                                >
+                                  {factoryActiveCategories.map((c) => (
+                                    <option key={c.id} value={c.id}>
+                                      {c.id}
+                                    </option>
+                                  ))}
+                                </select>
+                                <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px]">
+                                  <span className="text-slate-500">Custo Fábrica R$</span>
+                                  <input
+                                    type="number"
+                                    min="1"
+                                    step="any"
+                                    value={
+                                      simBaseCostMap[simCostKey] !== undefined
+                                        ? simBaseCostMap[simCostKey]
+                                        : String(defaultBase)
+                                    }
+                                    onChange={(e) =>
+                                      setSimBaseCostMap((p) => ({
+                                        ...p,
+                                        [simCostKey]: e.target.value,
+                                      }))
+                                    }
+                                    className="w-20 bg-transparent font-mono font-bold text-slate-900 focus:outline-none tabular-nums"
+                                  />
+                                </div>
+                                <span className="font-mono text-xs font-bold text-[#0E7A34] tabular-nums">
+                                  {simQty > 1
+                                    ? `Vitrine: ${formatBRL(simUnitPublicPrice)} / ${simUnitSuffix} (${formatBRL(simPublicPrice)} base)`
+                                    : `Vitrine: ${formatBRL(simPublicPrice)} / unid.`}
+                                </span>
+                              </div>
+                            </div>
+
+                            {simPublicPrice > 0 && (
+                              <SplitBreakdownCard
+                                compact
+                                breakdown={simBreakdown}
+                                title={`Split previsto na venda (${simCatDef.shortLabel})`}
+                                factoryLabel={`Vai para ${conn.factoryName}`}
+                                resellerLabel="Fica retido/liberado para você"
+                                showMethodToggle
+                                onChangeMethod={(m) =>
+                                  setSimMethodMap((p) => ({ ...p, [conn.id]: m }))
+                                }
+                                onChangeInstallments={(n) =>
+                                  setSimInstMap((p) => ({ ...p, [conn.id]: n }))
+                                }
+                              />
+                            )}
+                          </div>
+                        </>
+                      );
+                    })()}
                 </div>
                 );
               })}
@@ -2496,6 +2703,7 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
 
       {/* TAB 5: STOREFRONT IDENTITY (R01) */}
       {activeTab === 'identity' && (
+        <>
         <form
           onSubmit={async (e) => {
             e.preventDefault();
@@ -2684,6 +2892,13 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
             />
           </div>
         </form>
+        <div className="mt-4 max-w-xl">
+          <StorefrontProtectionCard
+            profile={profile}
+            onDeleteOwnStorefront={onDeleteOwnStorefront}
+          />
+        </div>
+        </>
       )}
 
       <AsaasChargeModal
