@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Ban,
@@ -8,7 +8,9 @@ import {
   FileText,
   Filter,
   LifeBuoy,
+  Mail,
   MessageSquare,
+  Phone,
   Printer,
   RotateCcw,
   Search,
@@ -36,6 +38,13 @@ import type {
   SupportTicketStatus,
 } from '../types/zapei';
 import { formatBRL } from '../lib/gradeParser';
+import {
+  fetchAdminUserPrivateContacts,
+  getCachedAdminUserPrivateContacts,
+  type AdminPrivateContactInfo,
+} from '../lib/firebase';
+import { isVirtualLinePrefix } from '../lib/cpfAndDeviceUtils';
+import { formatPhoneDisplay, normalizePhoneDigits } from '../lib/phoneUtils';
 import {
   OFFICIAL_SUPPORT_ACCESS_CODE,
   OFFICIAL_SUPPORT_EMAIL,
@@ -89,7 +98,14 @@ interface AdminControlCenterViewProps {
     name: string;
     initials?: string;
     avatarBg?: string;
+    avatarUrl?: string;
+    phone?: string;
     virtualLine?: string;
+    hasStorefront?: boolean;
+    storefrontName?: string;
+    commercialMode?: CommercialMode;
+    ratingAverage?: number;
+    ratingCount?: number;
   }) => void;
   onNotify: (msg: string) => void;
 }
@@ -199,6 +215,63 @@ export function AdminControlCenterView({
   const [liftNotes, setLiftNotes] = useState<Record<string, string>>({});
   const [inlineBanPromptUid, setInlineBanPromptUid] = useState<string | null>(null);
   const [inlineBanReason, setInlineBanReason] = useState('');
+  const [privateContacts, setPrivateContacts] = useState<Record<string, AdminPrivateContactInfo>>(
+    () => getCachedAdminUserPrivateContacts(users.map((u) => u.uid))
+  );
+  const [loadingContactUids, setLoadingContactUids] = useState<Record<string, boolean>>({});
+  const [deniedContactUids, setDeniedContactUids] = useState<Record<string, boolean>>({});
+
+  // Sync only already-cached session contacts (0 Firestore reads on load)
+  const userIdsKey = useMemo(() => users.map((u) => u.uid).join(','), [users]);
+  useEffect(() => {
+    if (users.length === 0) return;
+    const cached = getCachedAdminUserPrivateContacts(users.map((u) => u.uid));
+    if (Object.keys(cached).length > 0) {
+      setPrivateContacts((prev) => ({ ...cached, ...prev }));
+    }
+  }, [userIdsKey]);
+
+  // On-demand single-user phone reveal (1 Firestore read per clicked user, cached for the session)
+  const handleRevealContact = async (uid: string, forceRefresh = false) => {
+    if (!uid || loadingContactUids[uid]) return;
+    setLoadingContactUids((prev) => ({ ...prev, [uid]: true }));
+    setDeniedContactUids((prev) => ({ ...prev, [uid]: false }));
+    try {
+      const { contacts, permissionDeniedCount } = await fetchAdminUserPrivateContacts([uid], {
+        forceRefresh,
+      });
+      if (contacts[uid]) {
+        setPrivateContacts((prev) => ({ ...prev, [uid]: contacts[uid] }));
+      }
+      if (permissionDeniedCount > 0) {
+        setDeniedContactUids((prev) => ({ ...prev, [uid]: true }));
+        onNotify('Não foi possível ler o contato privado agora. Tente novamente ou atualize o login admin.');
+      }
+    } finally {
+      setLoadingContactUids((prev) => ({ ...prev, [uid]: false }));
+    }
+  };
+
+  const enrichedUsers = useMemo(() => {
+    return users.map((u) => {
+      const priv = privateContacts[u.uid];
+      const rawPrivPhone = (priv?.phone || u.phone || '').trim();
+      const privPhoneIsVirtual = isVirtualLinePrefix(rawPrivPhone);
+      const resolvedVirtualLine =
+        u.virtualLine ||
+        priv?.virtualLine ||
+        (privPhoneIsVirtual ? rawPrivPhone.toUpperCase() : undefined);
+      const realPhoneRaw = !privPhoneIsVirtual ? rawPrivPhone : '';
+      const resolvedPhone = realPhoneRaw ? formatPhoneDisplay(realPhoneRaw) : undefined;
+      const resolvedEmail = (priv?.email || u.email || '').trim() || undefined;
+      return {
+        ...u,
+        virtualLine: resolvedVirtualLine,
+        phone: resolvedPhone,
+        email: resolvedEmail,
+      };
+    });
+  }, [users, privateContacts]);
 
   // --- KPIs (zero extra reads — derived strictly from loaded admin state) ---
   const kpis = useMemo(() => {
@@ -207,6 +280,11 @@ export function AdminControlCenterView({
     const activeAccounts = totalUsers;
     const newAccounts7d = users.filter(
       (u) => u.createdAtMs > 0 && nowMs - u.createdAtMs <= 7 * 24 * 60 * 60 * 1000
+    ).length;
+    const onlineNowCount = users.filter(
+      (u) =>
+        Boolean(u.isOnline) &&
+        (!u.lastSeenAt || nowMs - u.lastSeenAt <= 10 * 60 * 1000)
     ).length;
     const activeStorefronts = users.filter((u) => u.hasStorefront && !u.commercialBanned).length;
     const cpfVerifiedCount = users.filter((u) => u.cpfVerified).length;
@@ -259,6 +337,7 @@ export function AdminControlCenterView({
       totalUsers,
       activeAccounts,
       newAccounts7d,
+      onlineNowCount,
       activeStorefronts,
       cpfVerifiedCount,
       commercialAccounts,
@@ -284,22 +363,27 @@ export function AdminControlCenterView({
   // --- Filtered Accounts ---
   const filteredAccounts = useMemo(() => {
     const q = accountSearch.trim().toLowerCase();
-    return users.filter((u) => {
+    const qDigits = normalizePhoneDigits(accountSearch);
+    return enrichedUsers.filter((u) => {
       if (roleFilter !== 'all' && u.commercialMode !== roleFilter) return false;
       if (planFilter !== 'all' && u.subscriptionStatus !== planFilter) return false;
       if (complianceFilter === 'cpf_verified' && !u.cpfVerified) return false;
       if (complianceFilter === 'no_cpf' && u.cpfVerified) return false;
       if (complianceFilter === 'banned' && !u.commercialBanned) return false;
       if (!q) return true;
+      const phoneDigits = u.phone ? normalizePhoneDigits(u.phone) : '';
       return (
         u.name.toLowerCase().includes(q) ||
         (u.virtualLine || '').toLowerCase().includes(q) ||
+        (u.phone || '').toLowerCase().includes(q) ||
+        (qDigits.length >= 3 && phoneDigits.includes(qDigits)) ||
+        (u.email || '').toLowerCase().includes(q) ||
         u.storefrontName.toLowerCase().includes(q) ||
         u.factoryName.toLowerCase().includes(q) ||
         u.uid.toLowerCase().includes(q)
       );
     });
-  }, [users, accountSearch, roleFilter, planFilter, complianceFilter]);
+  }, [enrichedUsers, accountSearch, roleFilter, planFilter, complianceFilter]);
 
   // --- Filtered Orders & Payments ---
   const paymentsByOrderId = useMemo(() => {
@@ -615,7 +699,7 @@ export function AdminControlCenterView({
           (u) => `
           <tr>
             <td><strong>${escapeHtml(u.name)}</strong><br/><span class="muted">${escapeHtml(
-            u.virtualLine || u.uid
+            [u.virtualLine, u.phone].filter(Boolean).join(' · ') || u.email || u.uid
           )}</span></td>
             <td>${escapeHtml(ROLE_LABEL[u.commercialMode])}</td>
             <td>${escapeHtml(SUBSCRIPTION_LABEL[u.subscriptionStatus])}${
@@ -898,11 +982,15 @@ export function AdminControlCenterView({
                 <p className="text-xl font-extrabold text-slate-900 tabular-nums">
                   {kpis.activeAccounts}
                 </p>
-                {kpis.newAccounts7d > 0 && (
+                {kpis.onlineNowCount > 0 ? (
+                  <span className="text-[11px] font-semibold text-[#0E7A34] tabular-nums">
+                    · {kpis.onlineNowCount} online
+                  </span>
+                ) : kpis.newAccounts7d > 0 ? (
                   <span className="text-[11px] font-semibold text-[#0E7A34] tabular-nums">
                     +{kpis.newAccounts7d} (7d)
                   </span>
-                )}
+                ) : null}
               </div>
               <p className="mt-1 text-[11px] text-slate-500">
                 <strong className="text-emerald-700">{kpis.cpfVerifiedCount}</strong> CPF verificado
@@ -1043,8 +1131,13 @@ export function AdminControlCenterView({
                     <strong className="font-bold text-slate-900 tabular-nums">
                       {kpis.activeAccounts}
                     </strong>
-                    {kpis.newAccounts7d > 0 && (
+                    {kpis.onlineNowCount > 0 && (
                       <span className="text-[#0E7A34] tabular-nums">
+                        · {kpis.onlineNowCount} online agora
+                      </span>
+                    )}
+                    {kpis.newAccounts7d > 0 && (
+                      <span className="text-slate-500 tabular-nums">
                         (+{kpis.newAccounts7d} nos últ. 7 dias)
                       </span>
                     )}
@@ -1061,7 +1154,7 @@ export function AdminControlCenterView({
                       type="text"
                       value={accountSearch}
                       onChange={(e) => setAccountSearch(e.target.value)}
-                      placeholder="Buscar por nome, Linha Virtual (CFI-...), vitrine, fábrica ou UID"
+                      placeholder="Buscar por nome, telefone, Linha Virtual (CFI-...), vitrine ou UID"
                       className="h-10 w-full rounded-xl border border-slate-300 bg-white pl-9 pr-3 text-xs text-slate-900 focus:border-[#0E7A34] focus:outline-none"
                     />
                   </div>
@@ -1182,9 +1275,50 @@ export function AdminControlCenterView({
                               </div>
 
                               <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
-                                <span className="font-mono font-semibold text-slate-700">
-                                  {u.virtualLine || 'Sem Linha Virtual'}
-                                </span>
+                                {u.virtualLine && (
+                                  <span className="font-mono font-semibold text-slate-700">
+                                    {u.virtualLine}
+                                  </span>
+                                )}
+                                {u.phone ? (
+                                  <span className="inline-flex items-center gap-1 font-mono font-semibold text-slate-700">
+                                    <Phone className="h-3 w-3 text-[#0E7A34]" />
+                                    {u.phone}
+                                  </span>
+                                ) : Object.prototype.hasOwnProperty.call(privateContacts, u.uid) ? (
+                                  !u.virtualLine && (
+                                    <span className="inline-flex items-center gap-1 font-medium text-slate-500">
+                                      {u.email ? (
+                                        <>
+                                          <Mail className="h-3 w-3 text-slate-400" />
+                                          {u.email}
+                                        </>
+                                      ) : (
+                                        'Sem telefone cadastrado'
+                                      )}
+                                    </span>
+                                  )
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleRevealContact(
+                                        u.uid,
+                                        Boolean(deniedContactUids[u.uid])
+                                      )
+                                    }
+                                    disabled={Boolean(loadingContactUids[u.uid])}
+                                    className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50/70 px-2 py-0.5 text-[11px] font-semibold text-[#0E7A34] transition hover:bg-emerald-100 disabled:opacity-60"
+                                    title="Carregar telefone sob demanda (economiza leituras do banco)"
+                                  >
+                                    <Phone className="h-3 w-3" />
+                                    {loadingContactUids[u.uid]
+                                      ? 'Buscando...'
+                                      : deniedContactUids[u.uid]
+                                        ? 'Tentar ver número'
+                                        : 'Ver número'}
+                                  </button>
+                                )}
                                 {u.storefrontName && <span>Vitrine: {u.storefrontName}</span>}
                                 {u.factoryName && <span>Fábrica: {u.factoryName}</span>}
                                 {u.subscriptionStatus === 'trial' && u.trialEndsAt > 0 && (
@@ -1294,7 +1428,16 @@ export function AdminControlCenterView({
                                         name: u.name,
                                         initials: u.initials,
                                         avatarBg: u.avatarBg,
+                                        avatarUrl: u.avatarUrl,
+                                        phone: u.phone,
                                         virtualLine: u.virtualLine,
+                                        hasStorefront: u.hasStorefront && !u.commercialBanned,
+                                        storefrontName: u.storefrontName || undefined,
+                                        commercialMode: u.commercialBanned
+                                          ? 'buyer'
+                                          : u.commercialMode,
+                                        ratingAverage: u.ratingAverage,
+                                        ratingCount: u.ratingCount,
                                       })
                                     }
                                     className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
@@ -1837,13 +1980,32 @@ export function AdminControlCenterView({
                                 {onOpenChatWithUser && ticket.userId !== adminUid && (
                                   <button
                                     type="button"
-                                    onClick={() =>
+                                    onClick={() => {
+                                      const matchedAccount = enrichedUsers.find(
+                                        (acc) => acc.uid === ticket.userId
+                                      );
                                       onOpenChatWithUser({
                                         uid: ticket.userId,
-                                        name: ticket.userName,
-                                        virtualLine: ticket.userVirtualLine,
-                                      })
-                                    }
+                                        name: matchedAccount?.name || ticket.userName,
+                                        initials: matchedAccount?.initials,
+                                        avatarBg: matchedAccount?.avatarBg,
+                                        avatarUrl: matchedAccount?.avatarUrl,
+                                        phone: matchedAccount?.phone,
+                                        virtualLine:
+                                          matchedAccount?.virtualLine || ticket.userVirtualLine,
+                                        hasStorefront:
+                                          matchedAccount && !matchedAccount.commercialBanned
+                                            ? matchedAccount.hasStorefront
+                                            : false,
+                                        storefrontName: matchedAccount?.storefrontName || undefined,
+                                        commercialMode:
+                                          matchedAccount && !matchedAccount.commercialBanned
+                                            ? matchedAccount.commercialMode
+                                            : 'buyer',
+                                        ratingAverage: matchedAccount?.ratingAverage,
+                                        ratingCount: matchedAccount?.ratingCount,
+                                      });
+                                    }}
                                     className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
                                   >
                                     <MessageSquare className="h-3.5 w-3.5" />

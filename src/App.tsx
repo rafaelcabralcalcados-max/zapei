@@ -125,6 +125,7 @@ import {
   updateUserPresencePrivacy,
   verifyAndBindCpfForCommercialRole,
   verifyCpfAccountForDeviceTakeover,
+  fetchAdminUserPrivateContacts,
   type PublicDirectoryUser,
 } from './lib/firebase';
 import {
@@ -133,7 +134,11 @@ import {
   isUserEffectivelyOnline,
   sanitizeStatusMessage,
 } from './lib/presenceUtils';
-import { getOrCreateLocalDeviceInfo, isVirtualLineFormat } from './lib/cpfAndDeviceUtils';
+import {
+  getOrCreateLocalDeviceInfo,
+  isVirtualLineFormat,
+  isVirtualLinePrefix,
+} from './lib/cpfAndDeviceUtils';
 import {
   deleteLocalPhonebookContact,
   markLocalPhonebookContactInvited,
@@ -2119,11 +2124,15 @@ export default function App() {
   const openChatWithPeerDirect = useCallback(
     async (peer: ActiveChatPeer) => {
       const dirEntry = directoryUsers.find((u) => u.uid === peer.uid);
+      const adminEntry = isSupportAdmin
+        ? adminUsers.find((u) => u.uid === peer.uid)
+        : undefined;
       const contactEntry = contacts.find((c) => c.matchedUid === peer.uid);
-      const livePhoto = peer.avatarUrl || dirEntry?.avatarUrl;
+      const livePhoto = peer.avatarUrl || dirEntry?.avatarUrl || adminEntry?.avatarUrl;
+      const resolvedVirtualLine =
+        peer.virtualLine || dirEntry?.virtualLine || adminEntry?.virtualLine;
       const resolvedPhone =
-        peer.phone || contactEntry?.phone || dirEntry?.virtualLine;
-      const resolvedVirtualLine = peer.virtualLine || dirEntry?.virtualLine;
+        peer.phone || contactEntry?.phone || resolvedVirtualLine;
       if (profile?.uid) {
         const cId = getDeterministicChatId(profile.uid, peer.uid);
         if (chatPrefs.unreadChatIds.includes(cId)) {
@@ -2139,19 +2148,22 @@ export default function App() {
         phone: resolvedPhone,
         virtualLine: resolvedVirtualLine,
         hasStorefront: peer.hasStorefront && !dirEntry?.commercialBanned,
-        ratingAverage: peer.ratingAverage ?? dirEntry?.ratingAverage,
-        ratingCount: peer.ratingCount ?? dirEntry?.ratingCount,
+        ratingAverage: peer.ratingAverage ?? dirEntry?.ratingAverage ?? adminEntry?.ratingAverage,
+        ratingCount: peer.ratingCount ?? dirEntry?.ratingCount ?? adminEntry?.ratingCount,
       });
       setActiveTab('chats');
       if (peer.uid === OFFICIAL_SUPPORT_UID) return;
       void checkPeerReachability(peer.uid, authUserRef.current, true);
-      // Refresh live storefront info for this peer
+      // Refresh live storefront & profile info for this peer
       const live = await fetchPublicUserStorefront(peer.uid);
       if (live) {
         setSelectedPeer((curr) =>
           curr && curr.uid === peer.uid
             ? {
                 ...curr,
+                avatarUrl: curr.avatarUrl || live.avatarUrl,
+                virtualLine: curr.virtualLine || live.virtualLine,
+                phone: curr.phone || live.virtualLine,
                 hasStorefront:
                   live.hasStorefront &&
                   live.subscriptionStatus !== 'expired' &&
@@ -2171,8 +2183,40 @@ export default function App() {
             : curr
         );
       }
+      // For authenticated admins, hydrate real phone from session-cached users/{uid}/private/info
+      if (isSupportAdmin && (!resolvedPhone || isVirtualLinePrefix(resolvedPhone))) {
+        const { contacts: privMap } = await fetchAdminUserPrivateContacts([peer.uid]);
+        const priv = privMap[peer.uid];
+        if (priv) {
+          const rawPrivPhone = (priv.phone || '').trim();
+          const privIsVline = isVirtualLinePrefix(rawPrivPhone);
+          const realPhone =
+            rawPrivPhone && !privIsVline ? formatPhoneDisplay(rawPrivPhone) : undefined;
+          const privVline =
+            priv.virtualLine || (privIsVline ? rawPrivPhone.toUpperCase() : undefined);
+          if (realPhone || privVline) {
+            setSelectedPeer((curr) =>
+              curr && curr.uid === peer.uid
+                ? {
+                    ...curr,
+                    phone: realPhone || curr.phone || privVline,
+                    virtualLine: curr.virtualLine || privVline,
+                  }
+                : curr
+            );
+          }
+        }
+      }
     },
-    [directoryUsers, contacts, profile?.uid, chatPrefs.unreadChatIds, updateChatPrefs]
+    [
+      directoryUsers,
+      adminUsers,
+      isSupportAdmin,
+      contacts,
+      profile?.uid,
+      chatPrefs.unreadChatIds,
+      updateChatPrefs,
+    ]
   );
 
   const openChatWithPeer = useCallback(
@@ -2224,19 +2268,33 @@ export default function App() {
       if (!profile) return;
       const contactMatch = contacts.find((c) => c.matchedUid === peerUid);
       const dir = directoryByUid.get(peerUid);
-      const displayName = contactMatch?.name || dir?.displayName || fallbackName || 'Contato';
+      const adminEntry = isSupportAdmin
+        ? adminUsers.find((u) => u.uid === peerUid)
+        : undefined;
+      const displayName =
+        contactMatch?.name || dir?.displayName || adminEntry?.name || fallbackName || 'Contato';
       const presence = getContactPresenceDisplay(dir, {
         fallback: contactMatch?.storefrontName || dir?.storefrontName || '',
       });
+      const initialPhone =
+        contactMatch?.phone ||
+        (selectedPeer?.uid === peerUid ? selectedPeer.phone : undefined);
+      const initialVline =
+        dir?.virtualLine ||
+        adminEntry?.virtualLine ||
+        (selectedPeer?.uid === peerUid ? selectedPeer.virtualLine : undefined);
       setContactModalTarget({
         uid: peerUid,
         chatId: getDeterministicChatId(profile.uid, peerUid),
         name: displayName,
         initials: getInitials(displayName),
-        avatarBg: contactMatch?.avatarBg || dir?.avatarColor || '#0E7A34',
-        avatarUrl: dir?.avatarUrl,
-        phone: contactMatch?.phone,
-        virtualLine: dir?.virtualLine,
+        avatarBg: contactMatch?.avatarBg || dir?.avatarColor || adminEntry?.avatarBg || '#0E7A34',
+        avatarUrl:
+          dir?.avatarUrl ||
+          adminEntry?.avatarUrl ||
+          (selectedPeer?.uid === peerUid ? selectedPeer.avatarUrl : undefined),
+        phone: initialPhone,
+        virtualLine: initialVline,
         statusMessage: dir?.statusMessage,
         presenceLabel: presence.label,
         isOnline: presence.isOnline,
@@ -2249,12 +2307,35 @@ export default function App() {
         ),
         storefrontName: contactMatch?.storefrontName || dir?.storefrontName,
         deliveryPolicyLabel: contactMatch?.deliveryPolicyLabel || dir?.deliveryPolicyLabel,
-        ratingAverage: dir?.ratingAverage,
-        ratingCount: dir?.ratingCount,
+        ratingAverage: dir?.ratingAverage ?? adminEntry?.ratingAverage,
+        ratingCount: dir?.ratingCount ?? adminEntry?.ratingCount,
         isSavedContact: Boolean(contactMatch),
       });
+      if (isSupportAdmin && (!initialPhone || isVirtualLinePrefix(initialPhone))) {
+        void fetchAdminUserPrivateContacts([peerUid]).then(({ contacts: privMap }) => {
+          const priv = privMap[peerUid];
+          if (!priv) return;
+          const rawPrivPhone = (priv.phone || '').trim();
+          const privIsVline = isVirtualLinePrefix(rawPrivPhone);
+          const realPhone =
+            rawPrivPhone && !privIsVline ? formatPhoneDisplay(rawPrivPhone) : undefined;
+          const privVline =
+            priv.virtualLine || (privIsVline ? rawPrivPhone.toUpperCase() : undefined);
+          if (realPhone || privVline) {
+            setContactModalTarget((curr) =>
+              curr && curr.uid === peerUid
+                ? {
+                    ...curr,
+                    phone: realPhone || curr.phone || privVline,
+                    virtualLine: curr.virtualLine || privVline,
+                  }
+                : curr
+            );
+          }
+        });
+      }
     },
-    [profile, contacts, directoryByUid]
+    [profile, contacts, directoryByUid, isSupportAdmin, adminUsers, selectedPeer]
   );
 
   const toggleChatSelection = useCallback((chatId: string) => {
@@ -5579,9 +5660,15 @@ export default function App() {
                         const dir = directoryByUid.get(thread.otherUid);
                         const displayName =
                           matchedContact?.name || dir?.displayName || thread.otherName;
-                        const photoUrl = dir?.avatarUrl;
+                        const adminRowMatch = isSupportAdmin
+                          ? adminUsers.find((a) => a.uid === thread.otherUid)
+                          : undefined;
+                        const photoUrl = dir?.avatarUrl || adminRowMatch?.avatarUrl;
                         const avatarBg =
-                          matchedContact?.avatarBg || dir?.avatarColor || '#0E7A34';
+                          matchedContact?.avatarBg ||
+                          dir?.avatarColor ||
+                          adminRowMatch?.avatarBg ||
+                          '#0E7A34';
                         const isOpenSelected = selectedPeer?.uid === thread.otherUid;
                         const isRowChecked = selectedChatIds.has(thread.id);
                         const isChatSelectionActive = selectedChatIds.size > 0;
@@ -5665,16 +5752,59 @@ export default function App() {
                                   toggleChatSelection(thread.id);
                                   return;
                                 }
+                                const initialPhone =
+                                  matchedContact?.phone ||
+                                  dir?.virtualLine ||
+                                  adminRowMatch?.virtualLine;
+                                const initialVline =
+                                  dir?.virtualLine || adminRowMatch?.virtualLine;
                                 setAvatarPreview({
                                   name: displayName,
                                   initials: getInitials(displayName),
                                   avatarBg,
                                   avatarUrl: photoUrl,
-                                  phone: matchedContact?.phone || dir?.virtualLine,
-                                  virtualLine: dir?.virtualLine,
+                                  phone: initialPhone,
+                                  virtualLine: initialVline,
                                   subtitle:
-                                    matchedContact?.storefrontName || dir?.storefrontName,
+                                    matchedContact?.storefrontName ||
+                                    dir?.storefrontName ||
+                                    adminRowMatch?.storefrontName,
+                                  ratingAverage:
+                                    dir?.ratingAverage ?? adminRowMatch?.ratingAverage,
+                                  ratingCount: dir?.ratingCount ?? adminRowMatch?.ratingCount,
                                 });
+                                if (
+                                  isSupportAdmin &&
+                                  (!initialPhone || isVirtualLinePrefix(initialPhone))
+                                ) {
+                                  const targetUid = thread.otherUid;
+                                  void fetchAdminUserPrivateContacts([targetUid]).then(
+                                    ({ contacts: privMap }) => {
+                                      const priv = privMap[targetUid];
+                                      if (!priv) return;
+                                      const rawPrivPhone = (priv.phone || '').trim();
+                                      const privIsVline = isVirtualLinePrefix(rawPrivPhone);
+                                      const realPhone =
+                                        rawPrivPhone && !privIsVline
+                                          ? formatPhoneDisplay(rawPrivPhone)
+                                          : undefined;
+                                      const privVline =
+                                        priv.virtualLine ||
+                                        (privIsVline ? rawPrivPhone.toUpperCase() : undefined);
+                                      if (realPhone || privVline) {
+                                        setAvatarPreview((curr) =>
+                                          curr && curr.name === displayName
+                                            ? {
+                                                ...curr,
+                                                phone: realPhone || curr.phone || privVline,
+                                                virtualLine: curr.virtualLine || privVline,
+                                              }
+                                            : curr
+                                        );
+                                      }
+                                    }
+                                  );
+                                }
                               }}
                               title={
                                 isChatSelectionActive
@@ -7028,17 +7158,26 @@ export default function App() {
                   });
                 }}
                 onOpenChatWithUser={(target) => {
-                  setSelectedPeer({
+                  const mappedRole: 'normal' | 'reseller' | 'manufacturer' =
+                    target.commercialMode === 'manufacturer'
+                      ? 'manufacturer'
+                      : target.commercialMode === 'reseller'
+                        ? 'reseller'
+                        : 'normal';
+                  void openChatWithPeer({
                     uid: target.uid,
                     name: target.name,
                     initials: target.initials || getInitials(target.name),
                     avatarBg: target.avatarBg || '#0E7A34',
-                    phone: target.virtualLine || '',
+                    avatarUrl: target.avatarUrl,
+                    phone: target.phone || target.virtualLine || '',
                     virtualLine: target.virtualLine,
-                    hasStorefront: false,
-                    role: 'normal',
+                    hasStorefront: Boolean(target.hasStorefront),
+                    storefrontName: target.storefrontName,
+                    role: mappedRole,
+                    ratingAverage: target.ratingAverage,
+                    ratingCount: target.ratingCount,
                   });
-                  setActiveTab('chats');
                 }}
                 onNotify={showToast}
               />

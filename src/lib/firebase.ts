@@ -3420,6 +3420,8 @@ export async function updateRealPayment(
 export async function fetchPublicUserStorefront(uid: string): Promise<{
   uid: string;
   displayName: string;
+  avatarUrl?: string;
+  virtualLine?: string;
   commercialMode: CommercialMode;
   hasStorefront: boolean;
   storefrontName: string;
@@ -3442,6 +3444,8 @@ export async function fetchPublicUserStorefront(uid: string): Promise<{
     return {
       uid,
       displayName: String(d.displayName || ''),
+      avatarUrl: d.avatarUrl ? String(d.avatarUrl) : undefined,
+      virtualLine: d.virtualLine ? String(d.virtualLine) : undefined,
       commercialMode: commercialBanned
         ? 'buyer'
         : ((d.commercialMode as CommercialMode) ?? 'buyer'),
@@ -5711,60 +5715,204 @@ export function subscribeAllUsersForAdmin(
     callback([]);
     return () => {};
   }
-  return onSnapshot(
+
+  const mapSnapshot = (snap: {
+    docs: Array<{ id: string; data: () => Record<string, unknown> }>;
+  }): AdminUserAccount[] => {
+    const nowMs = Date.now();
+    return snap.docs
+      .map((docSnap): AdminUserAccount => {
+        const d = docSnap.data();
+        const createdAtTs = d.createdAt as Timestamp | undefined;
+        const updatedAtTs = d.updatedAt as Timestamp | undefined;
+        const trialEndsAt = typeof d.trialEndsAt === 'number' ? d.trialEndsAt : 0;
+        const trialDaysLeft =
+          trialEndsAt > nowMs
+            ? Math.max(0, Math.ceil((trialEndsAt - nowMs) / (1000 * 60 * 60 * 24)))
+            : 0;
+        const name = String(d.displayName || 'Usuário ChatFi');
+        return {
+          uid: docSnap.id,
+          name,
+          initials: String(d.initials || getInitials(name)),
+          avatarBg: String(d.avatarColor || '#0E7A34'),
+          avatarUrl: d.avatarUrl ? String(d.avatarUrl) : undefined,
+          virtualLine: d.virtualLine ? String(d.virtualLine) : undefined,
+          authMethod:
+            d.authMethod === 'cpf' || d.authMethod === 'phone' ? d.authMethod : undefined,
+          cpfVerified: Boolean(d.cpfVerified),
+          commercialMode: (d.commercialMode as CommercialMode) ?? 'buyer',
+          manufacturerActivated: Boolean(d.manufacturerActivated),
+          resellerActivated: Boolean(d.resellerActivated),
+          hasStorefront: Boolean(d.hasStorefront),
+          storefrontName: String(d.storefrontName || ''),
+          factoryName: String(d.factoryName || ''),
+          subscriptionStatus: (d.subscriptionStatus as SubscriptionStatus) ?? 'free',
+          trialEndsAt,
+          trialDaysLeft,
+          ratingAverage: typeof d.ratingAverage === 'number' ? d.ratingAverage : 0,
+          ratingCount: typeof d.ratingCount === 'number' ? d.ratingCount : 0,
+          commercialBanned: Boolean(d.commercialBanned),
+          commercialBanReason: d.commercialBanReason ? String(d.commercialBanReason) : undefined,
+          commercialBanAtMs:
+            typeof d.commercialBanAtMs === 'number' ? d.commercialBanAtMs : undefined,
+          asaasWalletId: d.asaasWalletId ? String(d.asaasWalletId) : undefined,
+          isOnline: Boolean(d.isOnline),
+          lastSeenAt: typeof d.lastSeenAt === 'number' ? d.lastSeenAt : 0,
+          createdAt: formatDateTimePtBr(createdAtTs),
+          updatedAt: formatDateTimePtBr(updatedAtTs),
+          createdAtMs: timestampToMs(createdAtTs),
+        };
+      })
+      .sort((a, b) => b.createdAtMs - a.createdAtMs);
+  };
+
+  let activeUnsub: (() => void) | null = null;
+  let disposed = false;
+
+  const subscribeFilteredFallback = () => {
+    if (disposed) return;
+    const filteredQuery = query(
+      collection(db, 'users'),
+      where('commercialMode', 'in', ['buyer', 'manufacturer', 'reseller'])
+    );
+    activeUnsub = onSnapshot(
+      filteredQuery,
+      (snap) => {
+        if (!disposed) callback(mapSnapshot(snap));
+      },
+      (fallbackErr) => {
+        console.warn('[admin/users] Fallback listener warning:', fallbackErr);
+        if (!disposed) callback([]);
+      }
+    );
+  };
+
+  activeUnsub = onSnapshot(
     collection(db, 'users'),
     (snap) => {
-      const nowMs = Date.now();
-      const list: AdminUserAccount[] = snap.docs
-        .map((docSnap) => {
-          const d = docSnap.data();
-          const createdAtTs = d.createdAt as Timestamp | undefined;
-          const updatedAtTs = d.updatedAt as Timestamp | undefined;
-          const trialEndsAt = typeof d.trialEndsAt === 'number' ? d.trialEndsAt : 0;
-          const trialDaysLeft =
-            trialEndsAt > nowMs
-              ? Math.max(0, Math.ceil((trialEndsAt - nowMs) / (1000 * 60 * 60 * 24)))
-              : 0;
-          const name = String(d.displayName || 'Usuário ChatFi');
-          return {
-            uid: docSnap.id,
-            name,
-            initials: String(d.initials || getInitials(name)),
-            avatarBg: String(d.avatarColor || '#0E7A34'),
-            avatarUrl: d.avatarUrl ? String(d.avatarUrl) : undefined,
-            virtualLine: d.virtualLine ? String(d.virtualLine) : undefined,
-            authMethod:
-              d.authMethod === 'cpf' || d.authMethod === 'phone' ? d.authMethod : undefined,
-            cpfVerified: Boolean(d.cpfVerified),
-            commercialMode: (d.commercialMode as CommercialMode) ?? 'buyer',
-            manufacturerActivated: Boolean(d.manufacturerActivated),
-            resellerActivated: Boolean(d.resellerActivated),
-            hasStorefront: Boolean(d.hasStorefront),
-            storefrontName: String(d.storefrontName || ''),
-            factoryName: String(d.factoryName || ''),
-            subscriptionStatus: (d.subscriptionStatus as SubscriptionStatus) ?? 'free',
-            trialEndsAt,
-            trialDaysLeft,
-            ratingAverage: typeof d.ratingAverage === 'number' ? d.ratingAverage : 0,
-            ratingCount: typeof d.ratingCount === 'number' ? d.ratingCount : 0,
-            commercialBanned: Boolean(d.commercialBanned),
-            commercialBanReason: d.commercialBanReason ? String(d.commercialBanReason) : undefined,
-            commercialBanAtMs:
-              typeof d.commercialBanAtMs === 'number' ? d.commercialBanAtMs : undefined,
-            asaasWalletId: d.asaasWalletId ? String(d.asaasWalletId) : undefined,
-            createdAt: formatDateTimePtBr(createdAtTs),
-            updatedAt: formatDateTimePtBr(updatedAtTs),
-            createdAtMs: timestampToMs(createdAtTs),
-          };
-        })
-        .sort((a, b) => b.createdAtMs - a.createdAtMs);
-      callback(list);
+      if (!disposed) callback(mapSnapshot(snap));
     },
     (error) => {
-      console.warn('[admin/users] Listener warning:', error);
-      callback([]);
+      console.warn('[admin/users] Switching to commercialMode-filtered listener:', error);
+      if (activeUnsub) {
+        activeUnsub();
+        activeUnsub = null;
+      }
+      subscribeFilteredFallback();
     }
   );
+
+  return () => {
+    disposed = true;
+    if (activeUnsub) {
+      activeUnsub();
+      activeUnsub = null;
+    }
+  };
+}
+
+export interface AdminPrivateContactInfo {
+  phone?: string;
+  email?: string;
+  virtualLine?: string;
+}
+
+export interface AdminPrivateContactsFetchResult {
+  contacts: Record<string, AdminPrivateContactInfo>;
+  permissionDeniedCount: number;
+}
+
+const adminPrivateContactCache = new Map<string, AdminPrivateContactInfo>();
+
+/**
+ * Synchronous read from the in-memory session cache (0 Firestore reads).
+ */
+export function getCachedAdminUserPrivateContacts(
+  uids: string[]
+): Record<string, AdminPrivateContactInfo> {
+  const cachedMap: Record<string, AdminPrivateContactInfo> = {};
+  for (const rawId of uids) {
+    const uid = rawId.trim();
+    if (!uid) continue;
+    const hit = adminPrivateContactCache.get(uid);
+    if (hit) {
+      cachedMap[uid] = hit;
+    }
+  }
+  return cachedMap;
+}
+
+/**
+ * Admin-only lightweight on-demand reader for `users/{uid}/private/info`.
+ * Caches each UID in memory for the current session so phone numbers are only
+ * fetched when the admin clicks "Ver número" (or opens a chat with that user).
+ */
+export async function fetchAdminUserPrivateContacts(
+  uids: string[],
+  options?: { forceRefresh?: boolean }
+): Promise<AdminPrivateContactsFetchResult> {
+  const uniqueUids = Array.from(new Set(uids.map((id) => id.trim()).filter(Boolean)));
+  if (options?.forceRefresh) {
+    for (const uid of uniqueUids) {
+      adminPrivateContactCache.delete(uid);
+    }
+  }
+  const missing = uniqueUids.filter((uid) => !adminPrivateContactCache.has(uid));
+
+  const readBatch = async (targetUids: string[]): Promise<string[]> => {
+    const deniedUids: string[] = [];
+    const BATCH_SIZE = 15;
+    for (let i = 0; i < targetUids.length; i += BATCH_SIZE) {
+      const batch = targetUids.slice(i, i + BATCH_SIZE);
+      await Promise.allSettled(
+        batch.map(async (uid) => {
+          try {
+            const snap = await getDoc(doc(db, 'users', uid, 'private', 'info'));
+            if (snap.exists()) {
+              const d = snap.data();
+              const rawPhone = typeof d.phone === 'string' ? d.phone.trim() : '';
+              const rawEmail = typeof d.email === 'string' ? d.email.trim() : '';
+              const rawVline = typeof d.virtualLine === 'string' ? d.virtualLine.trim() : '';
+              adminPrivateContactCache.set(uid, {
+                phone: rawPhone || undefined,
+                email: rawEmail || undefined,
+                virtualLine: rawVline || undefined,
+              });
+            } else {
+              adminPrivateContactCache.set(uid, {});
+            }
+          } catch (err) {
+            const code = getErrorCodeString(err);
+            if (code === 'permission-denied') {
+              deniedUids.push(uid);
+            }
+          }
+        })
+      );
+    }
+    return deniedUids;
+  };
+
+  let denied = await readBatch(missing);
+  if (denied.length > 0 && auth.currentUser) {
+    // Refresh token once in case rules or auth session just updated
+    try {
+      await auth.currentUser.getIdToken(true);
+      denied = await readBatch(denied);
+    } catch {
+      // Keep denied count
+    }
+  }
+
+  const contacts: Record<string, AdminPrivateContactInfo> = {};
+  for (const uid of uniqueUids) {
+    const cached = adminPrivateContactCache.get(uid);
+    if (cached) {
+      contacts[uid] = cached;
+    }
+  }
+  return { contacts, permissionDeniedCount: denied.length };
 }
 
 export function subscribeAllOrdersForAdmin(

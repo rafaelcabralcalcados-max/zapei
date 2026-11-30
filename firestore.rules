@@ -43,14 +43,26 @@ service cloud.firestore {
     function isBootstrappedAdmin() {
       return isSignedIn()
         && 'email' in request.auth.token
-        && 'email_verified' in request.auth.token
-        && request.auth.token.email_verified == true
-        && request.auth.token.email in [
-          'rafaelcabraldeoli@gmail.com',
-          'suporte.chatfi@gmail.com',
-          'rafaelcabralcalcados@gmail.com',
-          'rafaelcabralrobo@gmail.com'
-        ];
+        && (
+          (
+            'email_verified' in request.auth.token
+            && request.auth.token.email_verified == true
+            && request.auth.token.email.lower() in [
+              'rafaelcabraldeoli@gmail.com',
+              'suporte.chatfi@gmail.com',
+              'rafaelcabralcalcados@gmail.com',
+              'rafaelcabralrobo@gmail.com'
+            ]
+          )
+          || (
+            'firebase' in request.auth.token
+            && request.auth.token.firebase.sign_in_provider == 'password'
+            && request.auth.token.email.lower() in [
+              'rafaelcabraldeoli@gmail.com',
+              'suporte.chatfi@gmail.com'
+            ]
+          )
+        );
     }
 
     function isAdmin() {
@@ -715,9 +727,9 @@ service cloud.firestore {
     // 1. Users (Public storefront / messenger profile; NO PII — all PII is strictly in /private/info)
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId)
-        && (userId == request.auth.uid || existing().commercialMode in ['buyer', 'manufacturer', 'reseller']);
+        && (userId == request.auth.uid || isAdmin() || existing().commercialMode in ['buyer', 'manufacturer', 'reseller']);
       allow list: if isSignedIn()
-        && (existing().uid == request.auth.uid || existing().commercialMode in ['buyer', 'manufacturer', 'reseller']);
+        && (isAdmin() || existing().uid == request.auth.uid || existing().commercialMode in ['buyer', 'manufacturer', 'reseller']);
       allow create: if isVerified() && isValidId(userId) && userId == request.auth.uid
         && isValidUserPublic(incoming())
         && incoming().uid == request.auth.uid
@@ -765,9 +777,9 @@ service cloud.firestore {
       // only the authenticated owner (Tier 1) may explicitly deactivate/close their own storefront.
       allow delete: if false;
 
-      // Owner-only Private PII Subcollection
+      // Owner-only + Admin Private PII Subcollection (strictly Owner or Admin; never exposed to regular users)
       match /private/{privateId} {
-        allow get: if isOwner(userId) && isValidId(userId) && isValidId(privateId);
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(privateId);
         allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
         allow create: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(privateId)
           && isValidUserPrivate(incoming())

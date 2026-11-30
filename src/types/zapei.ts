@@ -581,6 +581,8 @@ export interface AdminUserAccount {
   avatarBg: string;
   avatarUrl?: string;
   virtualLine?: string;
+  phone?: string;
+  email?: string;
   authMethod?: 'phone' | 'cpf';
   cpfVerified: boolean;
   commercialMode: CommercialMode;
@@ -598,6 +600,8 @@ export interface AdminUserAccount {
   commercialBanReason?: string;
   commercialBanAtMs?: number;
   asaasWalletId?: string;
+  isOnline?: boolean;
+  lastSeenAt?: number;
   createdAt: string;
   updatedAt: string;
   createdAtMs: number;
