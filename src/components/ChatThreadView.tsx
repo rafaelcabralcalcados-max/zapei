@@ -989,7 +989,6 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   const nativeVideoCameraRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const photoGalleryInputRef = useRef<HTMLInputElement | null>(null);
-  const videoInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const composerInputRef = useRef<HTMLInputElement | null>(null);
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
@@ -2704,7 +2703,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     const input = cameraInputRef.current;
     if (!input) {
       setMediaError(
-        'Não foi possível abrir a câmera nativa neste navegador. Use "Imagem" no botão + para selecionar da galeria.'
+        'Não foi possível abrir a câmera nativa neste navegador. Use "Fotos e Vídeos" no botão + para selecionar da galeria.'
       );
       return;
     }
@@ -2726,7 +2725,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     const input = nativeVideoCameraRef.current;
     if (!input) {
       setMediaError(
-        'Não foi possível abrir a câmera de vídeo nativa neste navegador. Use "Vídeo" no botão + para selecionar da galeria.'
+        'Não foi possível abrir a câmera de vídeo nativa neste navegador. Use "Fotos e Vídeos" no botão + para selecionar da galeria.'
       );
       return;
     }
@@ -4715,47 +4714,37 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
               <X className="h-4 w-4" />
             </button>
           </div>
-          <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
-            <button
-              type="button"
-              onClick={() => {
-                setShowAttachMenu(false);
-                fileInputRef.current?.click();
-              }}
-              className="flex flex-col items-center gap-1.5 rounded-2xl border border-slate-100 bg-slate-50/80 px-2 py-2.5 transition hover:border-indigo-200 hover:bg-indigo-50/70 active:scale-95"
-            >
-              <span className="flex h-11 w-11 items-center justify-center rounded-full bg-indigo-600 text-white shadow-sm">
-                <FileText className="h-5 w-5" />
-              </span>
-              <span className="text-[11px] font-bold text-slate-800">Arquivo</span>
-            </button>
-
+          <div className="grid grid-cols-4 gap-2">
             <button
               type="button"
               onClick={() => {
                 setShowAttachMenu(false);
                 photoGalleryInputRef.current?.click();
               }}
-              className="flex flex-col items-center gap-1.5 rounded-2xl border border-slate-100 bg-slate-50/80 px-2 py-2.5 transition hover:border-emerald-200 hover:bg-emerald-50/70 active:scale-95"
+              className="flex flex-col items-center gap-1.5 rounded-2xl border border-slate-100 bg-slate-50/80 px-1.5 py-2.5 transition hover:border-emerald-200 hover:bg-emerald-50/70 active:scale-95"
             >
               <span className="flex h-11 w-11 items-center justify-center rounded-full bg-[#0E7A34] text-white shadow-sm">
                 <ImageIcon className="h-5 w-5" />
               </span>
-              <span className="text-[11px] font-bold text-slate-800">Imagem</span>
+              <span className="text-center text-[11px] font-bold leading-tight text-slate-800">
+                Fotos e Vídeos
+              </span>
             </button>
 
             <button
               type="button"
               onClick={() => {
                 setShowAttachMenu(false);
-                videoInputRef.current?.click();
+                fileInputRef.current?.click();
               }}
-              className="flex flex-col items-center gap-1.5 rounded-2xl border border-slate-100 bg-slate-50/80 px-2 py-2.5 transition hover:border-purple-200 hover:bg-purple-50/70 active:scale-95"
+              className="flex flex-col items-center gap-1.5 rounded-2xl border border-slate-100 bg-slate-50/80 px-1.5 py-2.5 transition hover:border-indigo-200 hover:bg-indigo-50/70 active:scale-95"
             >
-              <span className="flex h-11 w-11 items-center justify-center rounded-full bg-purple-600 text-white shadow-sm">
-                <Film className="h-5 w-5" />
+              <span className="flex h-11 w-11 items-center justify-center rounded-full bg-indigo-600 text-white shadow-sm">
+                <FileText className="h-5 w-5" />
               </span>
-              <span className="text-[11px] font-bold text-slate-800">Vídeo</span>
+              <span className="text-center text-[11px] font-bold leading-tight text-slate-800">
+                Documento
+              </span>
             </button>
 
             <button
@@ -4764,12 +4753,14 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                 setShowAttachMenu(false);
                 setShowLocationPicker(true);
               }}
-              className="flex flex-col items-center gap-1.5 rounded-2xl border border-slate-100 bg-slate-50/80 px-2 py-2.5 transition hover:border-sky-200 hover:bg-sky-50/70 active:scale-95"
+              className="flex flex-col items-center gap-1.5 rounded-2xl border border-slate-100 bg-slate-50/80 px-1.5 py-2.5 transition hover:border-sky-200 hover:bg-sky-50/70 active:scale-95"
             >
               <span className="flex h-11 w-11 items-center justify-center rounded-full bg-[#0284C7] text-white shadow-sm">
                 <MapPin className="h-5 w-5" />
               </span>
-              <span className="text-[11px] font-bold text-slate-800">Localização</span>
+              <span className="text-center text-[11px] font-bold leading-tight text-slate-800">
+                Localização
+              </span>
             </button>
 
             <button
@@ -4778,12 +4769,14 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                 setShowAttachMenu(false);
                 setShowContactPicker(true);
               }}
-              className="flex flex-col items-center gap-1.5 rounded-2xl border border-slate-100 bg-slate-50/80 px-2 py-2.5 transition hover:border-amber-200 hover:bg-amber-50/70 active:scale-95"
+              className="flex flex-col items-center gap-1.5 rounded-2xl border border-slate-100 bg-slate-50/80 px-1.5 py-2.5 transition hover:border-amber-200 hover:bg-amber-50/70 active:scale-95"
             >
               <span className="flex h-11 w-11 items-center justify-center rounded-full bg-amber-500 text-white shadow-sm">
                 <UserPlus className="h-5 w-5" />
               </span>
-              <span className="text-[11px] font-bold text-slate-800">Contato</span>
+              <span className="text-center text-[11px] font-bold leading-tight text-slate-800">
+                Contato
+              </span>
             </button>
           </div>
         </div>
@@ -4822,56 +4815,36 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
           </div>
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
             <span>Câmera nativa em qualidade original (até 25 MB)</span>
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowCameraMenu(false);
-                  photoGalleryInputRef.current?.click();
-                }}
-                className="font-semibold text-[#0E7A34] hover:underline"
-              >
-                Foto da galeria
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowCameraMenu(false);
-                  videoInputRef.current?.click();
-                }}
-                className="font-semibold text-[#0E7A34] hover:underline"
-              >
-                Vídeo da galeria
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setShowCameraMenu(false);
+                photoGalleryInputRef.current?.click();
+              }}
+              className="font-semibold text-[#0E7A34] hover:underline"
+            >
+              Escolher da galeria
+            </button>
           </div>
         </div>
       )}
 
       {/* Composer — Clean Minimal Bar (+, Input, Camera, Mic/Send) */}
       <footer className="shrink-0 border-t border-emerald-950/10 bg-white/95 px-2 pt-2 pb-safe backdrop-blur-md shadow-[0_-4px_16px_rgba(4,61,27,0.05)] sm:px-4">
-        {/* General file / document picker (up to 25 MB) */}
+        {/* Strictly documents / files picker (opens Files app directly on iOS/Android instead of photo gallery) */}
         <input
           ref={fileInputRef}
           type="file"
-          accept=".pdf,application/pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.rar,.xml,audio/*,.opus,.ogg,.mp3,.m4a,.aac,.wav"
+          accept="application/pdf,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.rar,.xml"
           onChange={handleImagePicked}
           className="hidden"
         />
-        {/* Direct phone image gallery picker */}
+        {/* Unified photo & video gallery picker (auto-detects image vs video in original quality) */}
         <input
           ref={photoGalleryInputRef}
           type="file"
-          accept="image/*"
+          accept="image/*,video/*"
           onChange={handleImagePicked}
-          className="hidden"
-        />
-        {/* Direct phone video gallery picker (up to 25 MB) */}
-        <input
-          ref={videoInputRef}
-          type="file"
-          accept="video/*"
-          onChange={handleVideoPicked}
           className="hidden"
         />
         {/* Native device video camera capture (uses capture="environment" on mobile, native picker on desktop) */}
