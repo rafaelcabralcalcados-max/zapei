@@ -481,7 +481,23 @@ export async function registerOrUpdateUserProfile(params: {
     existingPubData?.subscriptionStatus === 'free'
       ? (existingPubData.subscriptionStatus as SubscriptionStatus)
       : 'free';
-  const subStatus = params.subscriptionStatus ?? existingSubStatus;
+  const existingTrialEndsAt = Number(existingPubData?.trialEndsAt ?? 0) || 0;
+  const existingSubscriptionEndsAt = Number(existingPubData?.subscriptionEndsAt ?? 0) || 0;
+  const existingLastPlanPaymentAt = Number(existingPubData?.lastPlanPaymentAt ?? 0) || 0;
+
+  // Security guard: client-side profile updates can NEVER activate a paid plan ('active')
+  // or re-grant a second free trial. Paid activation/renewal happens exclusively via
+  // server-verified Asaas confirmation (/api/subscriptions/asaas/verify) or Admin Control Center.
+  const canGrantInitialFreeTrial =
+    existingSubStatus === 'free' &&
+    existingTrialEndsAt === 0 &&
+    existingSubscriptionEndsAt === 0;
+  let subStatus: SubscriptionStatus = existingSubStatus;
+  if (params.subscriptionStatus === 'trial' && canGrantInitialFreeTrial) {
+    subStatus = 'trial';
+  } else if (params.subscriptionStatus === 'expired' && existingSubStatus !== 'free') {
+    subStatus = 'expired';
+  }
 
   const resolvedManufacturerActivated =
     params.manufacturerActivated !== undefined
@@ -538,18 +554,13 @@ export async function registerOrUpdateUserProfile(params: {
         ? String(existingPubData.factoryName)
         : safeDisplayName
   ).slice(0, 80);
+  const maxAllowedTrialEndMs = Date.now() + 31 * 24 * 60 * 60 * 1000;
   const resolvedTrialEndsAt =
-    params.trialEndsAt !== undefined
-      ? Math.max(0, Math.floor(params.trialEndsAt))
-      : Number(existingPubData?.trialEndsAt ?? 0) || 0;
-  const resolvedSubscriptionEndsAt =
-    params.subscriptionEndsAt !== undefined
-      ? Math.max(0, Math.floor(params.subscriptionEndsAt))
-      : Number(existingPubData?.subscriptionEndsAt ?? 0) || 0;
-  const resolvedLastPlanPaymentAt =
-    params.lastPlanPaymentAt !== undefined
-      ? Math.max(0, Math.floor(params.lastPlanPaymentAt))
-      : Number(existingPubData?.lastPlanPaymentAt ?? 0) || 0;
+    subStatus === 'trial' && canGrantInitialFreeTrial && params.trialEndsAt !== undefined
+      ? Math.min(maxAllowedTrialEndMs, Math.max(0, Math.floor(params.trialEndsAt)))
+      : existingTrialEndsAt;
+  const resolvedSubscriptionEndsAt = existingSubscriptionEndsAt;
+  const resolvedLastPlanPaymentAt = existingLastPlanPaymentAt;
   const resolvedAvatarColor = (
     params.avatarColor ??
     (existingPubData?.avatarColor ? String(existingPubData.avatarColor) : '#0E7A34')

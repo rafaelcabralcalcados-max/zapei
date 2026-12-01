@@ -15,10 +15,14 @@ import {
   buildAsaasSplitEntries,
   calculateOrderSplit,
 } from './src/lib/splitCalculator.ts';
+import {
+  computeNext30DayPlanEndMs,
+} from './src/lib/subscriptionPlanUtils.ts';
 import type {
   AsaasSplitEntry,
   OrderSplitBreakdown,
   SplitPaymentMethod,
+  SubscriptionStatus,
 } from './src/types/zapei.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -2005,12 +2009,39 @@ async function startServer(): Promise<void> {
     syncedToFirestore: boolean;
   }
 
+  interface AsaasSubscriptionLedgerRecord {
+    chargeId: string;
+    uid: string;
+    paymentMethod: 'pix' | 'credit_card';
+    amount: number;
+    mode: 'live' | 'preview';
+    asaasStatus: string;
+    paidVerified: boolean;
+    appliedToPlan: boolean;
+    appliedEndsAtMs?: number;
+    appliedAtMs?: number;
+    invoiceUrl?: string;
+    pixCopyPaste?: string;
+    pixQrCode?: string;
+    dueDate: string;
+    expectedNextEndsAtMs: number;
+    lastWebhookEvent?: string;
+    createdAtMs: number;
+    updatedAtMs: number;
+    confirmedAtMs?: number;
+  }
+
   interface PersistedAsaasLedger {
     chargesByOrderId: Record<string, AsaasLedgerRecord>;
     orderIdByChargeId: Record<string, string>;
     processedWebhookKeys: string[];
     cancelledOrdersByOrderId: Record<string, CancelledOrderRecord>;
+    subscriptionChargesById: Record<string, AsaasSubscriptionLedgerRecord>;
+    latestSubChargeIdByUid: Record<string, string>;
   }
+
+  const SUBSCRIPTION_PLAN_PRICE_BRL = 59.9;
+  const verifyingSubscriptionCharges = new Set<string>();
 
   const loadAsaasLedger = (): PersistedAsaasLedger => {
     try {
@@ -2034,6 +2065,14 @@ async function startServer(): Promise<void> {
             parsed.cancelledOrdersByOrderId && typeof parsed.cancelledOrdersByOrderId === 'object'
               ? parsed.cancelledOrdersByOrderId
               : {},
+          subscriptionChargesById:
+            parsed.subscriptionChargesById && typeof parsed.subscriptionChargesById === 'object'
+              ? parsed.subscriptionChargesById
+              : {},
+          latestSubChargeIdByUid:
+            parsed.latestSubChargeIdByUid && typeof parsed.latestSubChargeIdByUid === 'object'
+              ? parsed.latestSubChargeIdByUid
+              : {},
         };
       }
     } catch {
@@ -2044,6 +2083,8 @@ async function startServer(): Promise<void> {
       orderIdByChargeId: {},
       processedWebhookKeys: [],
       cancelledOrdersByOrderId: {},
+      subscriptionChargesById: {},
+      latestSubChargeIdByUid: {},
     };
   };
 
@@ -2782,11 +2823,43 @@ async function startServer(): Promise<void> {
     }
 
     asaasLedger.processedWebhookKeys.push(dedupKey);
+    const subRecord = asaasLedger.subscriptionChargesById[chargeId];
     const orderId = asaasLedger.orderIdByChargeId[chargeId] || externalReference;
     const mappedPaymentStatus = mapAsaasEventToStatus(event);
-    const existingRecord = orderId ? asaasLedger.chargesByOrderId[orderId] : undefined;
+    const existingRecord =
+      !subRecord && orderId ? asaasLedger.chargesByOrderId[orderId] : undefined;
 
-    if (existingRecord) {
+    if (subRecord) {
+      subRecord.asaasStatus = String(payment.status || event).slice(0, 40);
+      subRecord.lastWebhookEvent = event;
+      subRecord.updatedAtMs = Date.now();
+      if (mappedPaymentStatus === 'Quitado' && subRecord.mode === 'live') {
+        subRecord.paidVerified = true;
+        subRecord.confirmedAtMs = subRecord.confirmedAtMs || Date.now();
+      } else if (
+        event === 'PAYMENT_REFUNDED' ||
+        event === 'PAYMENT_DELETED' ||
+        event === 'PAYMENT_CHARGEBACK_REQUESTED'
+      ) {
+        subRecord.paidVerified = false;
+      }
+      saveAsaasLedger();
+
+      if (mappedPaymentStatus === 'Quitado' && subRecord.mode === 'live') {
+        void dispatchPushToUser(
+          subRecord.uid,
+          {
+            type: 'new_message',
+            senderId: 'chatfi-asaas',
+            senderName: 'Pagamento confirmado',
+            body: 'Assinatura comercial de 30 dias confirmada. Abra o ChatFi para liberar seu plano.',
+            messageType: 'text',
+            messageId: `asaas-sub-${chargeId}-${Date.now()}`,
+          },
+          { ttl: 3600, urgency: 'high' }
+        ).catch(() => {});
+      }
+    } else if (existingRecord) {
       existingRecord.asaasStatus = String(payment.status || event).slice(0, 40);
       existingRecord.mappedPaymentStatus = mappedPaymentStatus;
       existingRecord.lastWebhookEvent = event;
@@ -2820,7 +2893,7 @@ async function startServer(): Promise<void> {
     }
 
     console.log(
-      `[asaas-webhook] event=${event} chargeId=${chargeId} orderId=${orderId || 'unknown'} status=${mappedPaymentStatus}`
+      `[asaas-webhook] event=${event} chargeId=${chargeId} type=${subRecord ? 'subscription' : 'order'} orderId=${orderId || 'unknown'} status=${mappedPaymentStatus}`
     );
 
     res.json({
@@ -2931,6 +3004,530 @@ async function startServer(): Promise<void> {
         lastWebhookEvent: record.lastWebhookEvent,
         confirmedAtMs: record.confirmedAtMs,
       });
+    }
+  );
+
+  // 7a-sub. Commercial Subscription Payment & Real Confirmation (R$ 59,90 / 30 dias via Asaas)
+  const SUBSCRIPTION_CHARGE_STALE_MS = 24 * 60 * 60 * 1000;
+
+  const formatSubscriptionChargeResponse = (record: AsaasSubscriptionLedgerRecord) => ({
+    chargeId: record.chargeId,
+    paymentMethod: record.paymentMethod,
+    amount: record.amount,
+    mode: record.mode,
+    asaasConfigured: record.mode === 'live',
+    status: record.asaasStatus,
+    paidVerified: record.paidVerified,
+    appliedToPlan: record.appliedToPlan,
+    appliedEndsAtMs: record.appliedEndsAtMs,
+    appliedAtMs: record.appliedAtMs,
+    invoiceUrl: record.invoiceUrl,
+    pixCopyPaste: record.pixCopyPaste,
+    pixQrCode: record.pixQrCode,
+    dueDate: record.dueDate,
+    expectedNextEndsAtMs: record.expectedNextEndsAtMs,
+    createdAtMs: record.createdAtMs,
+    confirmedAtMs: record.confirmedAtMs,
+  });
+
+  app.get(
+    '/api/subscriptions/asaas/pending',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const actorUid = req.verifiedUid!;
+      const latestChargeId = asaasLedger.latestSubChargeIdByUid[actorUid];
+      if (!latestChargeId) {
+        res.json({ ok: true, found: false });
+        return;
+      }
+      const record = asaasLedger.subscriptionChargesById[latestChargeId];
+      if (
+        !record ||
+        record.uid !== actorUid ||
+        record.appliedToPlan ||
+        record.mode !== 'live' ||
+        Date.now() - record.createdAtMs > SUBSCRIPTION_CHARGE_STALE_MS ||
+        ['DELETED', 'REFUNDED', 'OVERDUE'].includes(record.asaasStatus.toUpperCase())
+      ) {
+        res.json({ ok: true, found: false });
+        return;
+      }
+      res.json({
+        ok: true,
+        found: true,
+        charge: formatSubscriptionChargeResponse(record),
+      });
+    }
+  );
+
+  app.post(
+    '/api/subscriptions/asaas/create-charge',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const actorUid = req.verifiedUid!;
+      const idToken = req.idToken || '';
+
+      const paymentMethod: 'pix' | 'credit_card' =
+        req.body?.paymentMethod === 'credit_card' ? 'credit_card' : 'pix';
+      const forceNew = Boolean(req.body?.forceNew);
+
+      const userDoc = await firestoreRestGetDoc('users', actorUid, idToken);
+      if (!userDoc) {
+        res.status(404).json({ error: 'Perfil do usuário não encontrado.' });
+        return;
+      }
+      if (userDoc.commercialBanned === true) {
+        res.status(403).json({
+          error:
+            'Os papéis comerciais estão suspensos para esta conta. Solicite revisão pela Central de Ajuda antes de assinar.',
+        });
+        return;
+      }
+
+      const rawStatus =
+        userDoc.subscriptionStatus === 'active' ||
+        userDoc.subscriptionStatus === 'trial' ||
+        userDoc.subscriptionStatus === 'expired' ||
+        userDoc.subscriptionStatus === 'free'
+          ? (userDoc.subscriptionStatus as SubscriptionStatus)
+          : 'free';
+      const currentSubEndsAt = Number(userDoc.subscriptionEndsAt ?? 0) || 0;
+      const nowMs = Date.now();
+      const expectedNextEndsAtMs = computeNext30DayPlanEndMs({
+        rawStatus,
+        subscriptionEndsAt: currentSubEndsAt,
+        nowMs,
+      });
+
+      const due = new Date(nowMs + 24 * 60 * 60 * 1000);
+      const dueDate = due.toISOString().slice(0, 10);
+      const asaasApiKey = (process.env.ASAAS_API_KEY || '').trim();
+
+      // Reuse an existing unpaid live charge for the same payment method if still fresh
+      if (!forceNew && asaasApiKey) {
+        const existingId = asaasLedger.latestSubChargeIdByUid[actorUid];
+        const existingRec = existingId
+          ? asaasLedger.subscriptionChargesById[existingId]
+          : undefined;
+        if (
+          existingRec &&
+          existingRec.uid === actorUid &&
+          existingRec.mode === 'live' &&
+          !existingRec.appliedToPlan &&
+          existingRec.paymentMethod === paymentMethod &&
+          nowMs - existingRec.createdAtMs < SUBSCRIPTION_CHARGE_STALE_MS &&
+          !['DELETED', 'REFUNDED', 'OVERDUE'].includes(existingRec.asaasStatus.toUpperCase())
+        ) {
+          res.json({
+            ok: true,
+            reused: true,
+            ...formatSubscriptionChargeResponse(existingRec),
+          });
+          return;
+        }
+      }
+
+      if (!asaasApiKey) {
+        const previewChargeId = `sub_preview_${crypto.randomBytes(6).toString('hex')}`;
+        const previewRecord: AsaasSubscriptionLedgerRecord = {
+          chargeId: previewChargeId,
+          uid: actorUid,
+          paymentMethod,
+          amount: SUBSCRIPTION_PLAN_PRICE_BRL,
+          mode: 'preview',
+          asaasStatus: 'PENDING_GATEWAY_KEY',
+          paidVerified: false,
+          appliedToPlan: false,
+          dueDate,
+          expectedNextEndsAtMs,
+          createdAtMs: nowMs,
+          updatedAtMs: nowMs,
+        };
+        asaasLedger.subscriptionChargesById[previewChargeId] = previewRecord;
+        asaasLedger.latestSubChargeIdByUid[actorUid] = previewChargeId;
+        saveAsaasLedger();
+
+        res.json({
+          ok: true,
+          ...formatSubscriptionChargeResponse(previewRecord),
+          message:
+            'Pagamento online ainda não está ativo neste servidor (chave ASAAS_API_KEY ausente). Nenhum dia foi adicionado ao plano.',
+        });
+        return;
+      }
+
+      const customerInfo =
+        req.body?.customerInfo && typeof req.body.customerInfo === 'object'
+          ? (req.body.customerInfo as Record<string, unknown>)
+          : {};
+      const customerName = String(
+        customerInfo.name || userDoc.displayName || 'Assinante ChatFi'
+      )
+        .trim()
+        .slice(0, 80);
+      const customerCpfCnpj = String(customerInfo.cpfCnpj || '')
+        .replace(/\D/g, '')
+        .slice(0, 14);
+      const customerEmail = String(customerInfo.email || '').trim().slice(0, 120);
+      const customerPhone = String(customerInfo.phone || '')
+        .replace(/\D/g, '')
+        .slice(0, 15);
+
+      if (customerCpfCnpj.length !== 11 && customerCpfCnpj.length !== 14) {
+        res.status(400).json({
+          error:
+            'Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido para gerar a cobrança de R$ 59,90.',
+        });
+        return;
+      }
+
+      const asaasBaseUrl = getAsaasBaseUrl();
+      try {
+        let asaasCustomerId = '';
+        const lookupRes = await fetch(
+          `${asaasBaseUrl}/customers?cpfCnpj=${encodeURIComponent(customerCpfCnpj)}`,
+          {
+            headers: {
+              access_token: asaasApiKey,
+              'User-Agent': 'ChatFi/1.0',
+            },
+          }
+        );
+        if (lookupRes.ok) {
+          const lookupJson = (await lookupRes.json()) as { data?: Array<{ id?: string }> };
+          asaasCustomerId = lookupJson.data?.[0]?.id || '';
+        }
+
+        if (!asaasCustomerId) {
+          const createCustomerRes = await fetch(`${asaasBaseUrl}/customers`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              access_token: asaasApiKey,
+              'User-Agent': 'ChatFi/1.0',
+            },
+            body: JSON.stringify({
+              name: customerName || 'Assinante ChatFi',
+              cpfCnpj: customerCpfCnpj,
+              ...(customerEmail ? { email: customerEmail } : {}),
+              ...(customerPhone ? { mobilePhone: customerPhone } : {}),
+            }),
+          });
+          const createCustomerJson = (await createCustomerRes.json()) as {
+            id?: string;
+            errors?: Array<{ description?: string }>;
+          };
+          if (!createCustomerRes.ok || !createCustomerJson.id) {
+            res.status(502).json({
+              error:
+                createCustomerJson.errors?.[0]?.description ||
+                'Não foi possível cadastrar o pagador no Asaas.',
+            });
+            return;
+          }
+          asaasCustomerId = createCustomerJson.id;
+        }
+
+        const chargeNonce = crypto.randomBytes(6).toString('hex');
+        const paymentRes = await fetch(`${asaasBaseUrl}/payments`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            access_token: asaasApiKey,
+            'User-Agent': 'ChatFi/1.0',
+          },
+          body: JSON.stringify({
+            customer: asaasCustomerId,
+            billingType: paymentMethod === 'credit_card' ? 'CREDIT_CARD' : 'PIX',
+            value: SUBSCRIPTION_PLAN_PRICE_BRL,
+            dueDate,
+            description: 'Assinatura Comercial ChatFi — 30 dias',
+            externalReference: `chatfi_sub:${actorUid}:${chargeNonce}`,
+          }),
+        });
+
+        const paymentJson = (await paymentRes.json()) as {
+          id?: string;
+          status?: string;
+          invoiceUrl?: string;
+          bankSlipUrl?: string;
+          errors?: Array<{ description?: string }>;
+        };
+
+        if (!paymentRes.ok || !paymentJson.id) {
+          res.status(502).json({
+            error:
+              paymentJson.errors?.[0]?.description ||
+              'O Asaas recusou a criação da cobrança da assinatura.',
+          });
+          return;
+        }
+
+        let pixQrCode: string | undefined;
+        let pixCopyPaste: string | undefined;
+        if (paymentMethod === 'pix') {
+          try {
+            const qrRes = await fetch(
+              `${asaasBaseUrl}/payments/${encodeURIComponent(paymentJson.id)}/pixQrCode`,
+              {
+                headers: {
+                  access_token: asaasApiKey,
+                  'User-Agent': 'ChatFi/1.0',
+                },
+              }
+            );
+            if (qrRes.ok) {
+              const qrJson = (await qrRes.json()) as {
+                encodedImage?: string;
+                payload?: string;
+              };
+              pixQrCode = qrJson.encodedImage;
+              pixCopyPaste = qrJson.payload;
+            }
+          } catch (qrErr) {
+            console.warn('[asaas-sub] Pix QR fetch warning:', qrErr);
+          }
+        }
+
+        const liveRecord: AsaasSubscriptionLedgerRecord = {
+          chargeId: paymentJson.id,
+          uid: actorUid,
+          paymentMethod,
+          amount: SUBSCRIPTION_PLAN_PRICE_BRL,
+          mode: 'live',
+          asaasStatus: paymentJson.status || 'PENDING',
+          paidVerified: false,
+          appliedToPlan: false,
+          invoiceUrl: paymentJson.invoiceUrl || paymentJson.bankSlipUrl,
+          pixCopyPaste,
+          pixQrCode,
+          dueDate,
+          expectedNextEndsAtMs,
+          createdAtMs: nowMs,
+          updatedAtMs: nowMs,
+        };
+        asaasLedger.subscriptionChargesById[liveRecord.chargeId] = liveRecord;
+        asaasLedger.latestSubChargeIdByUid[actorUid] = liveRecord.chargeId;
+        saveAsaasLedger();
+
+        res.json({
+          ok: true,
+          ...formatSubscriptionChargeResponse(liveRecord),
+        });
+      } catch (err) {
+        console.error('[asaas-sub] Live charge creation failed:', err);
+        res.status(502).json({
+          error: 'Falha de comunicação com o gateway Asaas ao gerar cobrança da assinatura.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/subscriptions/asaas/verify',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const actorUid = req.verifiedUid!;
+      const idToken = req.idToken || '';
+      const chargeId =
+        typeof req.body?.chargeId === 'string' ? req.body.chargeId.trim().slice(0, 128) : '';
+
+      if (!chargeId || !/^[a-zA-Z0-9_\-]+$/.test(chargeId)) {
+        res.status(400).json({ error: 'Código de cobrança inválido.' });
+        return;
+      }
+
+      const subRecord = asaasLedger.subscriptionChargesById[chargeId];
+      if (!subRecord) {
+        res.status(404).json({ error: 'Cobrança de assinatura não encontrada.' });
+        return;
+      }
+      if (subRecord.uid !== actorUid) {
+        res.status(403).json({ error: 'Sem permissão para validar esta cobrança.' });
+        return;
+      }
+
+      // Idempotency: never add +30 days twice for the same confirmed payment
+      if (subRecord.appliedToPlan && subRecord.appliedEndsAtMs) {
+        res.json({
+          ok: true,
+          confirmed: true,
+          alreadyApplied: true,
+          chargeId,
+          asaasStatus: subRecord.asaasStatus,
+          subscriptionStatus: 'active',
+          subscriptionEndsAt: subRecord.appliedEndsAtMs,
+          lastPlanPaymentAt: subRecord.appliedAtMs || subRecord.confirmedAtMs || Date.now(),
+        });
+        return;
+      }
+
+      const asaasApiKey = (process.env.ASAAS_API_KEY || '').trim();
+      if (
+        subRecord.mode !== 'live' ||
+        chargeId.startsWith('sub_preview_') ||
+        !asaasApiKey
+      ) {
+        res.json({
+          ok: true,
+          confirmed: false,
+          mode: 'preview',
+          chargeId,
+          asaasStatus: subRecord.asaasStatus,
+          message:
+            'Nenhum pagamento real confirmado pelo Asaas. A renovação de +30 dias só é liberada após confirmação real do pagamento.',
+        });
+        return;
+      }
+
+      if (verifyingSubscriptionCharges.has(chargeId)) {
+        res.status(409).json({
+          error: 'Verificação já em andamento para esta cobrança. Aguarde alguns segundos.',
+        });
+        return;
+      }
+
+      verifyingSubscriptionCharges.add(chargeId);
+      try {
+        let liveStatus = subRecord.asaasStatus;
+        let liveConfirmed = false;
+
+        try {
+          const liveRes = await fetch(
+            `${getAsaasBaseUrl()}/payments/${encodeURIComponent(chargeId)}`,
+            {
+              headers: {
+                access_token: asaasApiKey,
+                'User-Agent': 'ChatFi/1.0',
+              },
+            }
+          );
+          if (liveRes.ok) {
+            const liveJson = (await liveRes.json()) as {
+              status?: string;
+              value?: number;
+              invoiceUrl?: string;
+              bankSlipUrl?: string;
+              deleted?: boolean;
+            };
+            if (liveJson.deleted) {
+              liveStatus = 'DELETED';
+              subRecord.paidVerified = false;
+            } else if (liveJson.status) {
+              liveStatus = liveJson.status;
+            }
+            if (liveJson.invoiceUrl || liveJson.bankSlipUrl) {
+              subRecord.invoiceUrl = liveJson.invoiceUrl || liveJson.bankSlipUrl;
+            }
+            const amountMatches =
+              typeof liveJson.value !== 'number' ||
+              liveJson.value >= SUBSCRIPTION_PLAN_PRICE_BRL - 0.05;
+            if (!liveJson.deleted && amountMatches && isAsaasPaidStatus(liveStatus)) {
+              liveConfirmed = true;
+              subRecord.paidVerified = true;
+              subRecord.confirmedAtMs = subRecord.confirmedAtMs || Date.now();
+            } else if (
+              ['REFUNDED', 'DELETED', 'OVERDUE', 'CHARGEBACK_REQUESTED'].includes(
+                liveStatus.toUpperCase()
+              )
+            ) {
+              subRecord.paidVerified = false;
+            }
+            subRecord.asaasStatus = liveStatus;
+            subRecord.updatedAtMs = Date.now();
+            saveAsaasLedger();
+          }
+        } catch (err) {
+          console.warn('[asaas-sub] Live verification fetch failed:', err);
+        }
+
+        const isConfirmedPaid = liveConfirmed || (subRecord.paidVerified && isAsaasPaidStatus(subRecord.asaasStatus));
+        if (!isConfirmedPaid) {
+          res.json({
+            ok: true,
+            confirmed: false,
+            mode: 'live',
+            chargeId,
+            asaasStatus: subRecord.asaasStatus,
+            message:
+              'Pagamento ainda aguardando confirmação no Asaas. Assim que compensar, toque novamente para liberar os +30 dias.',
+          });
+          return;
+        }
+
+        const userMeta = await firestoreRestGetDocWithMeta('users', actorUid, idToken);
+        if (!userMeta) {
+          res.status(404).json({ error: 'Perfil do usuário não encontrado para liberar o plano.' });
+          return;
+        }
+
+        const rawStatus =
+          userMeta.data.subscriptionStatus === 'active' ||
+          userMeta.data.subscriptionStatus === 'trial' ||
+          userMeta.data.subscriptionStatus === 'expired' ||
+          userMeta.data.subscriptionStatus === 'free'
+            ? (userMeta.data.subscriptionStatus as SubscriptionStatus)
+            : 'free';
+        const currentSubEndsAt = Number(userMeta.data.subscriptionEndsAt ?? 0) || 0;
+        const nowMs = Date.now();
+        const nextEndsAt = computeNext30DayPlanEndMs({
+          rawStatus,
+          subscriptionEndsAt: currentSubEndsAt,
+          nowMs,
+        });
+
+        const docBase = `projects/${firebaseProjectId}/databases/${firebaseDatabaseId}/documents`;
+        const commitRes = await firestoreRestCommit(
+          [
+            {
+              update: {
+                name: `${docBase}/users/${actorUid}`,
+                fields: {
+                  subscriptionStatus: encodeFirestoreRestValue('active'),
+                  subscriptionEndsAt: encodeFirestoreRestValue(nextEndsAt),
+                  lastPlanPaymentAt: encodeFirestoreRestValue(nowMs),
+                },
+              },
+              updateMask: {
+                fieldPaths: ['subscriptionStatus', 'subscriptionEndsAt', 'lastPlanPaymentAt'],
+              },
+              updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+              ...(userMeta.updateTime
+                ? { currentDocument: { updateTime: userMeta.updateTime } }
+                : {}),
+            },
+          ],
+          idToken
+        );
+
+        if (!commitRes.ok) {
+          console.error('[asaas-sub] Firestore commit failed:', commitRes.status, commitRes.bodyText);
+          res.status(502).json({
+            error:
+              'Pagamento confirmado no Asaas, mas houve falha temporária ao atualizar seu plano. Toque novamente em verificar.',
+          });
+          return;
+        }
+
+        subRecord.appliedToPlan = true;
+        subRecord.appliedEndsAtMs = nextEndsAt;
+        subRecord.appliedAtMs = nowMs;
+        subRecord.updatedAtMs = nowMs;
+        saveAsaasLedger();
+
+        res.json({
+          ok: true,
+          confirmed: true,
+          alreadyApplied: false,
+          chargeId,
+          asaasStatus: subRecord.asaasStatus,
+          subscriptionStatus: 'active',
+          subscriptionEndsAt: nextEndsAt,
+          lastPlanPaymentAt: nowMs,
+        });
+      } finally {
+        verifyingSubscriptionCharges.delete(chargeId);
+      }
     }
   );
 

@@ -735,6 +735,10 @@ service cloud.firestore {
       allow create: if isVerified() && isValidId(userId) && userId == request.auth.uid
         && isValidUserPublic(incoming())
         && incoming().uid == request.auth.uid
+        && incoming().subscriptionStatus == 'free'
+        && (!('trialEndsAt' in incoming()) || incoming().trialEndsAt == 0)
+        && (!('subscriptionEndsAt' in incoming()) || incoming().subscriptionEndsAt == 0)
+        && (!('lastPlanPaymentAt' in incoming()) || incoming().lastPlanPaymentAt == 0)
         && (!('commercialBanned' in incoming()) || incoming().commercialBanned == false || (incoming().commercialMode == 'buyer' && incoming().hasStorefront == false))
         && (incoming().commercialMode == 'buyer' || ('cpfVerified' in incoming() && incoming().cpfVerified == true))
         && incoming().createdAt == request.time
@@ -745,11 +749,36 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Tier 1: Owner updates profile, commercial mode, or applies synced commercial ban
+          // Tier 1: Owner updates profile, commercial mode, or bounded subscription transitions
           (userId == request.auth.uid
             && (!('commercialBanned' in existing()) || existing().commercialBanned == false || (incoming().commercialBanned == true && incoming().commercialMode == 'buyer' && incoming().hasStorefront == false))
             && (!('commercialBanned' in incoming()) || incoming().commercialBanned == false || (incoming().commercialMode == 'buyer' && incoming().hasStorefront == false))
             && (incoming().commercialMode == 'buyer' || !('commercialMode' in incoming().diff(existing()).affectedKeys()) || ('cpfVerified' in incoming() && incoming().cpfVerified == true))
+            && (
+              !incoming().diff(existing()).affectedKeys().hasAny(['subscriptionStatus', 'trialEndsAt', 'subscriptionEndsAt', 'lastPlanPaymentAt']) ||
+              // 1a. Single-use initial 30-day free trial activation (never re-granted after use)
+              (existing().subscriptionStatus == 'free'
+                && (!('trialEndsAt' in existing()) || existing().trialEndsAt == 0)
+                && (!('subscriptionEndsAt' in existing()) || existing().subscriptionEndsAt == 0)
+                && incoming().subscriptionStatus == 'trial'
+                && ('trialEndsAt' in incoming())
+                && incoming().trialEndsAt > request.time.toMillis()
+                && incoming().trialEndsAt <= request.time.toMillis() + 2678400000
+                && !incoming().diff(existing()).affectedKeys().hasAny(['subscriptionEndsAt', 'lastPlanPaymentAt'])) ||
+              // 1b. Automatic expiration sync (never deletes storefront or alters timestamps)
+              (incoming().subscriptionStatus == 'expired'
+                && existing().subscriptionStatus in ['trial', 'active', 'expired']
+                && !incoming().diff(existing()).affectedKeys().hasAny(['trialEndsAt', 'subscriptionEndsAt', 'lastPlanPaymentAt'])) ||
+              // 1c. Server-verified +30d Asaas renewal commit (bounded to +31d max with live payment timestamp)
+              (incoming().subscriptionStatus == 'active'
+                && !('trialEndsAt' in incoming().diff(existing()).affectedKeys())
+                && ('subscriptionEndsAt' in incoming())
+                && ('lastPlanPaymentAt' in incoming())
+                && incoming().lastPlanPaymentAt >= request.time.toMillis() - 300000
+                && incoming().lastPlanPaymentAt <= request.time.toMillis() + 300000
+                && incoming().subscriptionEndsAt > request.time.toMillis()
+                && incoming().subscriptionEndsAt <= ((('subscriptionEndsAt' in existing() && existing().subscriptionEndsAt > request.time.toMillis()) ? existing().subscriptionEndsAt : request.time.toMillis()) + 2678400000))
+            )
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'initials', 'statusMessage', 'avatarColor', 'avatarUrl',
               'commercialMode', 'manufacturerActivated', 'resellerActivated',

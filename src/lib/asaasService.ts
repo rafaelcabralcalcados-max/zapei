@@ -339,3 +339,122 @@ export function formatAsaasStatusLabel(rawStatus?: string): FormattedAsaasStatus
   };
 }
 
+export interface SubscriptionChargeData {
+  chargeId: string;
+  paymentMethod: 'pix' | 'credit_card';
+  amount: number;
+  mode: 'live' | 'preview';
+  asaasConfigured: boolean;
+  status: string;
+  paidVerified: boolean;
+  appliedToPlan: boolean;
+  appliedEndsAtMs?: number;
+  appliedAtMs?: number;
+  invoiceUrl?: string;
+  pixCopyPaste?: string;
+  pixQrCode?: string;
+  dueDate: string;
+  expectedNextEndsAtMs: number;
+  createdAtMs: number;
+  confirmedAtMs?: number;
+  reused?: boolean;
+  message?: string;
+}
+
+export interface SubscriptionVerifyResult {
+  ok: boolean;
+  confirmed: boolean;
+  alreadyApplied?: boolean;
+  mode?: 'live' | 'preview';
+  chargeId: string;
+  asaasStatus?: string;
+  subscriptionStatus?: 'active';
+  subscriptionEndsAt?: number;
+  lastPlanPaymentAt?: number;
+  message?: string;
+}
+
+export async function fetchPendingSubscriptionCharge(): Promise<SubscriptionChargeData | null> {
+  const user = auth.currentUser;
+  if (!user) return null;
+  try {
+    const idToken = await user.getIdToken();
+    const res = await fetch('/api/subscriptions/asaas/pending', {
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      found?: boolean;
+      charge?: SubscriptionChargeData;
+    };
+    return data.found && data.charge ? data.charge : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function createSubscriptionAsaasCharge(params: {
+  paymentMethod: 'pix' | 'credit_card';
+  forceNew?: boolean;
+  customerInfo?: {
+    name?: string;
+    cpfCnpj?: string;
+    email?: string;
+    phone?: string;
+  };
+}): Promise<SubscriptionChargeData> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Faça login antes de iniciar o pagamento da assinatura.');
+  }
+  const idToken = await user.getIdToken();
+  const res = await fetch('/api/subscriptions/asaas/create-charge', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify(params),
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<SubscriptionChargeData> & {
+    error?: string;
+  };
+  if (!res.ok || !data.chargeId) {
+    throw new Error(
+      data.error || `Falha ao gerar cobrança da assinatura (${res.status}).`
+    );
+  }
+  return data as SubscriptionChargeData;
+}
+
+export async function verifySubscriptionAsaasPayment(
+  chargeId: string
+): Promise<SubscriptionVerifyResult> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Sessão inválida. Faça login novamente.');
+  }
+  const idToken = await user.getIdToken();
+  const res = await fetch('/api/subscriptions/asaas/verify', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({ chargeId }),
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<SubscriptionVerifyResult> & {
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(
+      data.error || `Falha ao verificar confirmação do pagamento (${res.status}).`
+    );
+  }
+  return data as SubscriptionVerifyResult;
+}
+
+

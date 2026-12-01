@@ -141,7 +141,6 @@ import {
   isVirtualLinePrefix,
 } from './lib/cpfAndDeviceUtils';
 import {
-  computeNext30DayPlanEndMs,
   computeNext30DayTrialEndMs,
   evaluateSubscriptionCycle,
   formatPlanDatePtBr,
@@ -3497,14 +3496,21 @@ export default function App() {
       }
 
       const cleanedName = businessName.trim() || profile.name;
-      const trialEndsAt =
-        profile.trialEndsAt > Date.now()
-          ? profile.trialEndsAt
-          : computeNext30DayTrialEndMs(0);
+      const hasUsedTrialOrPlan =
+        profile.trialEndsAt > 0 ||
+        (profile.subscriptionEndsAt ?? 0) > 0 ||
+        profile.rawSubscriptionStatus === 'expired' ||
+        profile.subscriptionStatus === 'expired';
+      const isPlanExpired = profile.subscriptionStatus === 'expired';
+      const canStartInitialTrial =
+        !hasUsedTrialOrPlan && profile.subscriptionStatus === 'free';
+      const nextTrialEndsAt = canStartInitialTrial
+        ? computeNext30DayTrialEndMs(0)
+        : profile.trialEndsAt;
 
       try {
         await persistProfileUpdate({
-          commercialMode: trialPromptRole,
+          commercialMode: isPlanExpired ? profile.commercialMode : trialPromptRole,
           cpfVerified: true,
           ...(verifiedCpfHash ? { cpfHash: verifiedCpfHash } : {}),
           manufacturerActivated:
@@ -3519,10 +3525,12 @@ export default function App() {
               : profile.resellerActivated
                 ? profile.storefrontName
                 : cleanedName,
-          subscriptionStatus:
-            profile.subscriptionStatus === 'active' ? 'active' : 'trial',
-          trialEndsAt,
-          subscriptionEndsAt: profile.subscriptionEndsAt,
+          ...(canStartInitialTrial
+            ? {
+                subscriptionStatus: 'trial' as const,
+                trialEndsAt: nextTrialEndsAt,
+              }
+            : {}),
         });
       } catch (err) {
         throw new Error(
@@ -3534,6 +3542,13 @@ export default function App() {
       }
 
       setTrialPromptRole(null);
+      if (isPlanExpired) {
+        setShowBillingModal(true);
+        showToast(
+          'Dados comerciais salvos! Conclua o pagamento de R$ 59,90 para reativar seu plano por 30 dias.'
+        );
+        return;
+      }
       setActiveTab('commercial');
       showToast(
         trialPromptRole === 'manufacturer'
@@ -7793,6 +7808,7 @@ export default function App() {
         <CommercialTrialModal
           targetRole={trialPromptRole}
           alreadyOnPlan={profile.subscriptionStatus !== 'free'}
+          planExpired={profile.subscriptionStatus === 'expired'}
           cpfAlreadyVerified={Boolean(profile.cpfVerified)}
           defaultBusinessName={
             trialPromptRole === 'manufacturer'
@@ -7811,25 +7827,36 @@ export default function App() {
         />
       )}
 
-      {/* Commercial Subscription Billing Modal */}
+      {/* Commercial Subscription Billing Modal (Requires Real Verified Payment before +30d) */}
       {showBillingModal && (
         <BillingManageModal
           profile={profile}
-          onRenewSubscription={async () => {
-            const nowMs = Date.now();
-            const nextEndsAt = computeNext30DayPlanEndMs({
-              rawStatus: profile.rawSubscriptionStatus ?? profile.subscriptionStatus,
-              subscriptionEndsAt: profile.subscriptionEndsAt,
-              nowMs,
-            });
-            await persistProfileUpdate({
-              subscriptionStatus: 'active',
-              subscriptionEndsAt: nextEndsAt,
-              lastPlanPaymentAt: nowMs,
-            });
-            showToast(
-              `Pagamento confirmado! Plano comercial válido por +30 dias até ${formatPlanDatePtBr(nextEndsAt)}.`
+          onPaymentConfirmed={({ subscriptionEndsAt, lastPlanPaymentAt }) => {
+            setProfile((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    subscriptionStatus: 'active',
+                    rawSubscriptionStatus: 'active',
+                    subscriptionEndsAt,
+                    lastPlanPaymentAt,
+                    hasStorefront:
+                      !prev.commercialBanned &&
+                      (prev.commercialMode === 'manufacturer' ||
+                        prev.commercialMode === 'reseller'),
+                  }
+                : prev
             );
+            showToast(
+              `Pagamento confirmado! Plano comercial válido por +30 dias até ${formatPlanDatePtBr(subscriptionEndsAt)}.`
+            );
+          }}
+          onOpenHelp={() => {
+            setShowBillingModal(false);
+            openHelpCenter({
+              defaultTab: 'ticket',
+              reason: 'Problema com Pagamento / Pix',
+            });
           }}
           onClose={() => setShowBillingModal(false)}
         />
