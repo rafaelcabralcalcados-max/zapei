@@ -154,6 +154,59 @@ interface ZapeiPushPayload {
   messageId?: string;
 }
 
+const CHATFI_FALLBACK_ICON_PATH = '/pwa-192x192.png';
+
+function cleanNotificationTitle(raw?: string, fallback = 'Nova mensagem'): string {
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = raw
+    .replace(/\b(?:from|de|via|no)\s+chatfi\b/gi, '')
+    .replace(/^\s*chatfi\s*[:·—-]\s*/i, '')
+    .replace(/\s*[:·—-]\s*chatfi\s*$/i, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  if (!cleaned || cleaned.toLowerCase() === 'chatfi') return fallback;
+  return cleaned;
+}
+
+function cleanNotificationBody(
+  raw?: string,
+  senderName?: string,
+  fallback = 'Nova mensagem'
+): string {
+  if (typeof raw !== 'string') return fallback;
+  let cleaned = raw
+    .replace(/^\s*(?:from|de|via)\s+chatfi\s*[:·—-]?\s*/i, '')
+    .replace(/\s*(?:[-—·|]\s*)?(?:from|de|via)\s+chatfi\s*$/i, '')
+    .trim();
+  const safeSender = (senderName || '').trim();
+  if (safeSender && cleaned.toLowerCase().startsWith(`${safeSender.toLowerCase()}:`)) {
+    cleaned = cleaned.slice(safeSender.length + 1).trim();
+  }
+  cleaned = cleaned.replace(/\s{2,}/g, ' ').trim();
+  return cleaned || fallback;
+}
+
+function resolveNotificationIcon(avatarUrl?: string): string {
+  const fallback = new URL(CHATFI_FALLBACK_ICON_PATH, self.location.origin).href;
+  if (typeof avatarUrl !== 'string') return fallback;
+  const trimmed = avatarUrl.trim();
+  if (!trimmed) return fallback;
+  if (trimmed.startsWith('data:image/') && !trimmed.toLowerCase().startsWith('data:image/svg')) {
+    return trimmed;
+  }
+  if (
+    (trimmed.startsWith('https://') || trimmed.startsWith('http://') || trimmed.startsWith('/')) &&
+    !trimmed.toLowerCase().endsWith('.svg')
+  ) {
+    try {
+      return new URL(trimmed, self.location.origin).href;
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
+}
+
 self.addEventListener('push', (event: PushEvent) => {
   if (!event.data) return;
 
@@ -188,8 +241,10 @@ self.addEventListener('push', (event: PushEvent) => {
   if (payload.type === 'incoming_call' && payload.callId) {
     const isVideo = payload.callType === 'video';
     const ringIndex = Number(payload.ringIndex || 1);
-    const caller = payload.callerName || 'Ligação recebida';
+    const caller = cleanNotificationTitle(payload.callerName, 'Ligação recebida');
     const title = caller;
+    const callIcon = resolveNotificationIcon(payload.callerAvatarUrl);
+    const callBody = isVideo ? '📹 Chamada de vídeo' : '📞 Chamada de voz';
 
     const callData = {
       type: 'incoming_call',
@@ -200,8 +255,8 @@ self.addEventListener('push', (event: PushEvent) => {
     };
 
     const minimalOptions: NotificationOptions = {
-      body: isVideo ? '📹 Chamada de vídeo recebida' : '📞 Ligação de voz recebida',
-      ...(payload.callerAvatarUrl ? { icon: payload.callerAvatarUrl } : {}),
+      body: callBody,
+      icon: callIcon,
       tag: `zapei-call-${payload.callId}-${ringIndex}`,
       data: callData,
     };
@@ -213,14 +268,14 @@ self.addEventListener('push', (event: PushEvent) => {
     } = supportsNotificationActions
       ? {
           ...minimalOptions,
-          body: '🔔 TOCANDO AGORA — Toque para ATENDER ou RECUSAR',
+          body: callBody,
           renotify: true,
           silent: false,
           requireInteraction: true,
           vibrate: [900, 250, 900, 250, 900],
           actions: [
-            { action: 'answer', title: '✅ Atender' },
-            { action: 'decline', title: '❌ Recusar' },
+            { action: 'answer', title: 'Atender' },
+            { action: 'decline', title: 'Recusar' },
           ],
         }
       : minimalOptions;
@@ -266,22 +321,27 @@ self.addEventListener('push', (event: PushEvent) => {
     return;
   }
 
-  // Real background chat message notification (text, audio, photo)
-  // Show ONLY sender photo, sender name, and message (never the ChatFi app logo)
-  const msgTitle = payload.senderName || 'Nova mensagem';
-  const rawBody = payload.body || 'Você recebeu uma nova mensagem.';
+  // WhatsApp-style clean message notification:
+  // Title = sender name only; Body = message directly; Icon = sender photo (ChatFi icon only as fallback)
+  const msgTitle = cleanNotificationTitle(payload.senderName, 'Nova mensagem');
+  const rawBody = cleanNotificationBody(payload.body, msgTitle, 'Nova mensagem');
+  const isDocPreview =
+    rawBody.startsWith('PDF:') || rawBody.startsWith('Arquivo:');
   const formattedBody =
     payload.messageType === 'audio' && !rawBody.startsWith('🎤')
       ? `🎤 ${rawBody}`
-      : payload.messageType === 'image' && !rawBody.startsWith('📷')
-        ? `📷 ${rawBody}`
-        : payload.messageType === 'video' && !rawBody.startsWith('🎥')
-          ? `🎥 ${rawBody}`
-          : rawBody;
+      : isDocPreview && !rawBody.startsWith('📄')
+        ? `📄 ${rawBody}`
+        : payload.messageType === 'image' && !rawBody.startsWith('📷') && !rawBody.startsWith('📄')
+          ? `📷 ${rawBody}`
+          : payload.messageType === 'video' && !rawBody.startsWith('🎥')
+            ? `🎥 ${rawBody}`
+            : rawBody;
+  const msgIcon = resolveNotificationIcon(payload.senderAvatarUrl);
   const uniqueMsgKey = payload.messageId || String(Date.now());
   const msgMinimalOptions: NotificationOptions = {
     body: formattedBody,
-    ...(payload.senderAvatarUrl ? { icon: payload.senderAvatarUrl } : {}),
+    icon: msgIcon,
     tag: payload.senderId
       ? `zapei-msg-${payload.senderId}-${uniqueMsgKey}`
       : `zapei-msg-${uniqueMsgKey}`,
@@ -315,7 +375,7 @@ self.addEventListener('push', (event: PushEvent) => {
             payload.senderId &&
             activeChatState.visible &&
             activeChatState.peerId === payload.senderId &&
-            Date.now() - activeChatState.updatedAt < 45_000
+            Date.now() - activeChatState.updatedAt < 95_000
         );
         if (isViewingSenderChat) {
           // User already has this exact conversation open and visible on screen — no OS notification needed
@@ -332,6 +392,7 @@ self.addEventListener('push', (event: PushEvent) => {
             payload: {
               senderId: payload.senderId || '',
               senderName: msgTitle,
+              senderAvatarUrl: payload.senderAvatarUrl || '',
               body: formattedBody,
               messageType: payload.messageType || 'text',
             },

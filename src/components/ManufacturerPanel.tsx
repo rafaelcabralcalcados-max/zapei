@@ -264,10 +264,35 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
       setRespondingConnId(null);
     }
   };
+  const hasActiveOrderCountdown = useMemo(
+    () =>
+      orders.some(
+        (o) =>
+          o.factoryIds.includes(profile.uid) &&
+          o.status !== 'cancelled' &&
+          o.status !== 'completed' &&
+          o.asaasChargeStatus !== 'RECEIVED' &&
+          o.asaasChargeStatus !== 'CONFIRMED'
+      ),
+    [orders, profile.uid]
+  );
   useEffect(() => {
-    const t = window.setInterval(() => setNowMs(Date.now()), 30_000);
-    return () => window.clearInterval(t);
-  }, []);
+    if (!hasActiveOrderCountdown) return undefined;
+    const refresh = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        setNowMs(Date.now());
+      }
+    };
+    const t = window.setInterval(refresh, 60_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') setNowMs(Date.now());
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(t);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [hasActiveOrderCountdown]);
 
   // F01 Policy state (optional wholesale minimum)
   const [factoryName, setFactoryName] = useState(profile.factoryName || profile.name);

@@ -302,6 +302,34 @@ export async function syncExistingPushSubscriptionWithRetry(
   return lastStatus;
 }
 
+function sanitizeHttpsAvatarHint(url?: string): string | undefined {
+  if (typeof url !== 'string') return undefined;
+  const trimmed = url.trim();
+  if (trimmed.startsWith('https://') && trimmed.length <= 1000 && !trimmed.toLowerCase().endsWith('.svg')) {
+    return trimmed;
+  }
+  return undefined;
+}
+
+/**
+ * Clears the server's cached push photo for the current user immediately after a profile photo edit.
+ */
+export async function invalidateServerPushAvatarCache(authUser: User): Promise<void> {
+  try {
+    const token = await authUser.getIdToken();
+    await fetch('/api/push/avatar-refresh', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: '{}',
+    });
+  } catch {
+    // Non-blocking
+  }
+}
+
 /**
  * Triggers a real high-priority W3C Web Push to wake up the callee's closed/locked device,
  * with 1 automatic retry for transient server cold-starts.
@@ -312,10 +340,21 @@ export async function triggerRemoteCallPush(
     calleeId: string;
     callId: string;
     callerName: string;
+    callerAvatarUrl?: string;
     callType: 'audio' | 'video';
     event: 'ringing' | 'cancelled';
   }
 ): Promise<{ ok: boolean; sent: number }> {
+  const safeAvatarHint = sanitizeHttpsAvatarHint(params.callerAvatarUrl);
+  const bodyPayload = {
+    calleeId: params.calleeId,
+    callId: params.callId,
+    callerName: params.callerName,
+    ...(safeAvatarHint ? { callerAvatarUrl: safeAvatarHint } : {}),
+    callType: params.callType,
+    event: params.event,
+  };
+
   const attempt = async (): Promise<{ ok: boolean; sent: number }> => {
     const token = await authUser.getIdToken();
     const res = await fetch('/api/push/notify-call', {
@@ -324,7 +363,7 @@ export async function triggerRemoteCallPush(
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify(params),
+      body: JSON.stringify(bodyPayload),
     });
     if (!res.ok) return { ok: false, sent: 0 };
     const data = (await res.json()) as { ok?: boolean; sent?: number };
@@ -355,10 +394,20 @@ export async function triggerRemoteMessagePush(
   params: {
     recipientId: string;
     senderName: string;
+    senderAvatarUrl?: string;
     previewText: string;
     messageType?: 'text' | 'audio' | 'image' | 'video';
   }
 ): Promise<void> {
+  const safeAvatarHint = sanitizeHttpsAvatarHint(params.senderAvatarUrl);
+  const bodyPayload = {
+    recipientId: params.recipientId,
+    senderName: params.senderName,
+    ...(safeAvatarHint ? { senderAvatarUrl: safeAvatarHint } : {}),
+    previewText: params.previewText,
+    messageType: params.messageType,
+  };
+
   const attempt = async (): Promise<boolean> => {
     const token = await authUser.getIdToken();
     const res = await fetch('/api/push/notify-message', {
@@ -367,7 +416,7 @@ export async function triggerRemoteMessagePush(
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify(params),
+      body: JSON.stringify(bodyPayload),
     });
     return res.ok;
   };

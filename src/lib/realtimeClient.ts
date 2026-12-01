@@ -221,11 +221,14 @@ function sendRaw(payload: Record<string, unknown>): boolean {
 function scheduleReconnect(): void {
   if (manualDisconnect || !currentAuthUser) return;
   if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+  // Battery saver: never spin WebSocket reconnect retries while tab/app is hidden in background
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
   if (reconnectTimer !== null) return;
-  const delay = Math.min(15000, 1000 * Math.pow(1.6, reconnectAttempt));
+  const delay = Math.min(30000, 1500 * Math.pow(1.7, reconnectAttempt));
   reconnectAttempt += 1;
   reconnectTimer = window.setTimeout(() => {
     reconnectTimer = null;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
     void openSocket();
   }, delay);
 }
@@ -557,6 +560,26 @@ export function startRealtimeClient(user: User | null): void {
   if (!sameUser || !ws || ws.readyState === WebSocket.CLOSED) {
     void openSocket();
   }
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (
+      document.visibilityState === 'visible' &&
+      !manualDisconnect &&
+      currentAuthUser &&
+      (typeof navigator === 'undefined' || navigator.onLine)
+    ) {
+      if (!ws || ws.readyState === WebSocket.CLOSED) {
+        reconnectAttempt = 0;
+        if (reconnectTimer !== null) {
+          window.clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        void openSocket();
+      }
+    }
+  });
 }
 
 export function updateLivePresenceState(opts: {

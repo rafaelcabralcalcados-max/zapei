@@ -393,6 +393,12 @@ html.dark .chatfi-record-capsule {
   animation: chatfi-mic-ripple 1.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }
 
+html.chatfi-page-hidden *,
+html.chatfi-page-hidden *::before,
+html.chatfi-page-hidden *::after {
+  animation-play-state: paused !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

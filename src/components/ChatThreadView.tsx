@@ -905,8 +905,20 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   }, [prefilledDraft]);
 
   useEffect(() => {
-    const id = window.setInterval(() => setPresenceNowMs(Date.now()), 30_000);
-    return () => window.clearInterval(id);
+    const refresh = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        setPresenceNowMs(Date.now());
+      }
+    };
+    const id = window.setInterval(refresh, 60_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') setPresenceNowMs(Date.now());
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, []);
 
   const peerPresenceDisplay = useMemo(
@@ -923,6 +935,8 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   // WhatsApp-style local IndexedDB media map (instant zero-network playback + auto transit download)
   const [resolvedMedia, setResolvedMedia] = useState<Record<string, MediaResolveResult>>({});
   const [localCacheTick, setLocalCacheTick] = useState(0);
+  // On-demand video mount map: videos never allocate decoders or buffer frames until tapped by the user
+  const [activatedVideoIds, setActivatedVideoIds] = useState<Record<string, boolean>>({});
 
   // WhatsApp-style media & message interaction states
   const [lightboxMsg, setLightboxMsg] = useState<ChatMessage | null>(null);
@@ -1122,8 +1136,9 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       };
     }
 
-    const keepaliveMs = localActivityState === 'typing' ? 2200 : 12000;
+    const keepaliveMs = localActivityState === 'typing' ? 2500 : 15000;
     const intervalId = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       onLocalActivityChangeRef.current?.(localActivityState);
     }, keepaliveMs);
 
@@ -1261,6 +1276,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     setSelectedMsgIds(new Set());
     setDeleteConfirmTarget(null);
     setOptimisticAudios([]);
+    setActivatedVideoIds({});
   }, [peer.uid]);
 
   const exitSelectionMode = useCallback(() => {
@@ -1556,11 +1572,11 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     setVoiceDurationsById({});
   }, [activeChatId, stopSharedVoicePlayback]);
 
-  // Smooth 60fps progress loop while voice message is playing
+  // Battery-efficient ~8fps progress loop while voice message is playing (pauses automatically when hidden)
   useEffect(() => {
     if (!isVoicePlaying) return undefined;
-    let rafId = 0;
     const tick = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       const el = sharedVoiceAudioRef.current;
       const id = activeVoiceIdRef.current;
       if (el && id && !voiceDraggingRef.current) {
@@ -1572,10 +1588,17 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
         setActiveVoiceTimeSec(el.currentTime);
         voicePositionsRef.current.set(id, el.currentTime);
       }
-      rafId = window.requestAnimationFrame(tick);
     };
-    rafId = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(rafId);
+    tick();
+    const timerId = window.setInterval(tick, 120);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') tick();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timerId);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [isVoicePlaying]);
 
   const reloadAndPlayVoiceOnce = useCallback(
@@ -3775,7 +3798,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
               <React.Fragment key={msg.id}>
                 {showDayDivider && (
                   <div className="my-2 flex justify-center">
-                    <span className="rounded-lg border border-slate-200/80 bg-white/90 px-3 py-1 text-[11px] font-semibold tracking-wide text-slate-600 shadow-[0_1px_3px_rgba(15,23,42,0.08)] backdrop-blur-xs dark:border-slate-700/80 dark:bg-[#182229]/90 dark:text-slate-300">
+                    <span className="rounded-lg border border-slate-200/80 bg-white px-3 py-1 text-[11px] font-semibold tracking-wide text-slate-600 shadow-[0_1px_3px_rgba(15,23,42,0.08)] dark:border-slate-700/80 dark:bg-[#182229] dark:text-slate-300">
                       {dayDividerLabel}
                     </span>
                   </div>
@@ -4161,6 +4184,8 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                           <img
                             src={resolvedUrl}
                             alt={hasRealCaption ? cleanBodyText : 'Foto enviada'}
+                            loading="lazy"
+                            decoding="async"
                             className="max-h-72 w-full rounded-xl object-cover"
                           />
                           {msg.deliveryStatus === 'sending' && (
@@ -4235,18 +4260,37 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                   ) : msg.type === 'video' ? (
                     <div className="space-y-1.5">
                       {resolvedUrl ? (
-                        <div className="relative overflow-hidden rounded-xl bg-black">
-                          <video
-                            data-chatfi-media="1"
-                            src={resolvedUrl}
-                            controls
-                            playsInline
-                            preload="metadata"
-                            onPlay={(e) => stopAllChatMediaExcept(e.currentTarget)}
-                            className="max-h-72 w-full rounded-xl bg-black object-contain"
-                          />
+                        <div className="relative overflow-hidden rounded-xl bg-slate-950">
+                          {activatedVideoIds[msg.id] ? (
+                            <video
+                              data-chatfi-media="1"
+                              src={resolvedUrl}
+                              controls
+                              playsInline
+                              autoPlay
+                              preload="metadata"
+                              onPlay={(e) => stopAllChatMediaExcept(e.currentTarget)}
+                              className="max-h-72 w-full rounded-xl bg-black object-contain"
+                            />
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setActivatedVideoIds((prev) => ({ ...prev, [msg.id]: true }))
+                              }
+                              className="group relative flex h-44 w-full min-w-[210px] flex-col items-center justify-center gap-2 rounded-xl bg-gradient-to-br from-slate-900 via-slate-950 to-emerald-950/90 px-4 text-white transition hover:brightness-110"
+                              aria-label="Reproduzir vídeo"
+                            >
+                              <span className="flex h-12 w-12 items-center justify-center rounded-full bg-white/15 ring-1 ring-white/30 transition group-hover:scale-105 group-hover:bg-[#0E7A34]">
+                                <Play className="ml-0.5 h-5 w-5 fill-white text-white" />
+                              </span>
+                              <span className="text-xs font-semibold text-white/90">
+                                Tocar para reproduzir vídeo
+                              </span>
+                            </button>
+                          )}
                           {(msg.videoDuration || msg.mediaSizeBytes) && (
-                            <div className="pointer-events-none absolute left-2 top-2 inline-flex items-center gap-1.5 rounded-md bg-black/65 px-2 py-0.5 font-mono text-[10px] font-semibold text-white">
+                            <div className="pointer-events-none absolute left-2 top-2 inline-flex items-center gap-1.5 rounded-md bg-black/70 px-2 py-0.5 font-mono text-[10px] font-semibold text-white">
                               <Film className="h-3 w-3" />
                               {msg.videoDuration && <span>{msg.videoDuration}</span>}
                               {msg.mediaSizeBytes && (
@@ -4257,7 +4301,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                             </div>
                           )}
                           {msg.deliveryStatus === 'sending' && (
-                            <div className="pointer-events-none absolute bottom-2 left-2 inline-flex items-center gap-1.5 rounded-full bg-black/70 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur-xs">
+                            <div className="pointer-events-none absolute bottom-2 left-2 inline-flex items-center gap-1.5 rounded-full bg-black/75 px-2.5 py-1 text-[11px] font-semibold text-white">
                               <Loader2 className="h-3 w-3 animate-spin" />
                               <span>Enviando vídeo...</span>
                             </div>
@@ -4939,7 +4983,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       )}
 
       {/* Composer — Clean Minimal Bar (+, Input, Camera, Mic/Send) */}
-      <footer className="shrink-0 border-t border-emerald-950/10 bg-white/95 px-2 pt-2 pb-safe backdrop-blur-md shadow-[0_-4px_16px_rgba(4,61,27,0.05)] sm:px-4">
+      <footer className="shrink-0 border-t border-emerald-950/10 bg-white px-2 pt-2 pb-safe shadow-[0_-4px_14px_rgba(4,61,27,0.05)] sm:px-4">
         {/* Strictly documents / files picker (opens Files app directly on iOS/Android instead of photo gallery) */}
         <input
           ref={fileInputRef}
@@ -6062,7 +6106,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       <audio
         ref={sharedVoiceAudioRef}
         data-chatfi-voice="1"
-        preload="auto"
+        preload="none"
         playsInline
         onLoadedMetadata={(e) => {
           const el = e.currentTarget;

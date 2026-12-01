@@ -165,6 +165,7 @@ import {
 } from './lib/webrtcService';
 import {
   enableRealBackgroundCallPush,
+  invalidateServerPushAvatarCache,
   syncActiveChatPresence,
   syncExistingPushSubscriptionWithRetry,
   triggerRemoteCallPush,
@@ -1066,9 +1067,16 @@ export default function App() {
     } catch {
       // ignore invalid deletion cache
     }
-    const syncServerDeletions = () => {
+    let lastDeletionSyncMs = 0;
+    const syncServerDeletions = (force = false) => {
       const curUser = authUserRef.current;
       if (!curUser) return;
+      if (!force && typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
+      const now = Date.now();
+      if (!force && now - lastDeletionSyncMs < 15_000) return;
+      lastDeletionSyncMs = now;
       void fetchDeletedMessagesState(curUser).then(({ deletedForMeIds: srvMe, deletedForAll }) => {
         if (srvMe.length > 0) {
           setDeletedForMeIds((prev) => {
@@ -1093,8 +1101,9 @@ export default function App() {
         }
       });
     };
-    syncServerDeletions();
-    const deletionPollId = window.setInterval(syncServerDeletions, 8000);
+    syncServerDeletions(true);
+    // Battery-friendly 60s foreground sync (paused completely when hidden, refreshed lightly on return)
+    const deletionPollId = window.setInterval(() => syncServerDeletions(false), 60_000);
 
     // Load per-user chat organization preferences (local cache + server sync)
     const localPrefs = loadLocalChatPrefs(uid);
@@ -1121,6 +1130,8 @@ export default function App() {
     const onVisibilityRelock = () => {
       if (document.visibilityState === 'hidden') {
         setLockedFolderUnlocked(false);
+      } else {
+        syncServerDeletions(false);
       }
     };
     document.addEventListener('visibilitychange', onVisibilityRelock);
@@ -1180,11 +1191,21 @@ export default function App() {
       subscribeAllSupportTicketsForAdmin(isSupportAdmin, setAdminTickets),
       subscribeCommercialBansForAdmin(isSupportAdmin, setCommercialBans),
       subscribeAllUsersForAdmin(isSupportAdmin, setAdminUsers),
-      subscribeAllOrdersForAdmin(isSupportAdmin, setAdminOrders),
-      subscribeAllPaymentsForAdmin(isSupportAdmin, setAdminPayments),
     ];
     return () => unsubs.forEach((u) => u());
   }, [authUid, profileUid, deviceAuthState, isSupportAdmin]);
+
+  // 3b-ii. Subscribe heavy platform-wide orders & payments ONLY while viewing Central de Controle
+  useEffect(() => {
+    if (!authUid || !profileUid || deviceAuthState !== 'authorized' || !isSupportAdmin || activeTab !== 'admin') {
+      return undefined;
+    }
+    const unsubs = [
+      subscribeAllOrdersForAdmin(true, setAdminOrders),
+      subscribeAllPaymentsForAdmin(true, setAdminPayments),
+    ];
+    return () => unsubs.forEach((u) => u());
+  }, [authUid, profileUid, deviceAuthState, isSupportAdmin, activeTab]);
 
   // 3c. Cross-identifier commercial ban enforcement (UID, CPF hash, phone hash, virtualLine)
   // Blocks ONLY Manufacturer & Reseller access/panels while preserving personal chat/calls/shopping.
@@ -1224,10 +1245,14 @@ export default function App() {
   const shownDueTodayToastKeyRef = useRef<string>('');
 
   useEffect(() => {
-    const refreshClock = () => setPlanClockTick(Date.now());
-    const timer = window.setInterval(refreshClock, 10 * 60 * 1000);
+    const refreshClock = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        setPlanClockTick(Date.now());
+      }
+    };
+    const timer = window.setInterval(refreshClock, 15 * 60 * 1000);
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') refreshClock();
+      if (document.visibilityState === 'visible') setPlanClockTick(Date.now());
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
@@ -1480,21 +1505,40 @@ export default function App() {
       void syncActiveChatPresence(authUser, visible ? activeOpenPeerId : null, visible);
     };
 
-    syncNow(false);
-
     let heartbeatId: number | null = null;
-    if (activeOpenPeerId) {
+    const stopHeartbeat = () => {
+      if (heartbeatId !== null) {
+        window.clearInterval(heartbeatId);
+        heartbeatId = null;
+      }
+    };
+    const startHeartbeat = () => {
+      if (!activeOpenPeerId || heartbeatId !== null) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      // 45s foreground heartbeat matches 90s server TTL while saving ~69% radio wakeups
       heartbeatId = window.setInterval(() => {
         if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
           void syncActiveChatPresence(authUser, activeOpenPeerId, true);
+        } else {
+          stopHeartbeat();
         }
-      }, 14_000);
-    }
+      }, 45_000);
+    };
+
+    syncNow(false);
+    startHeartbeat();
 
     const handleVisibilityChange = () => {
-      syncNow(false);
+      if (document.visibilityState === 'visible') {
+        syncNow(false);
+        startHeartbeat();
+      } else {
+        stopHeartbeat();
+        syncNow(false);
+      }
     };
     const handlePageHide = () => {
+      stopHeartbeat();
       syncNow(true);
     };
 
@@ -1503,7 +1547,7 @@ export default function App() {
     window.addEventListener('beforeunload', handlePageHide);
 
     return () => {
-      if (heartbeatId !== null) window.clearInterval(heartbeatId);
+      stopHeartbeat();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('pagehide', handlePageHide);
       window.removeEventListener('beforeunload', handlePageHide);
@@ -1563,34 +1607,57 @@ export default function App() {
     const peerUid =
       selectedPeer?.uid && selectedPeer.uid !== OFFICIAL_SUPPORT_UID ? selectedPeer.uid : null;
 
-    const refreshNow = () => {
+    let lastRefreshMs = 0;
+    const refreshNow = (force = false) => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (!force && now - lastRefreshMs < 15_000) return;
+      lastRefreshMs = now;
       refreshPresenceSubscriptions();
       if (peerUid) {
         void checkPeerReachability(peerUid, authUser, true);
       }
     };
 
-    refreshNow();
+    refreshNow(true);
 
-    const intervalId = peerUid
-      ? window.setInterval(() => {
-          if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-            void checkPeerReachability(peerUid, authUser, true);
-          }
-        }, 12_000)
-      : null;
+    let intervalId: number | null = null;
+    const stopPoll = () => {
+      if (intervalId !== null) {
+        window.clearInterval(intervalId);
+        intervalId = null;
+      }
+    };
+    const startPoll = () => {
+      if (!peerUid || intervalId !== null) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      // 60s foreground reachability check (paused completely while tab is hidden)
+      intervalId = window.setInterval(() => {
+        if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+          void checkPeerReachability(peerUid, authUser, true);
+        } else {
+          stopPoll();
+        }
+      }, 60_000);
+    };
+
+    startPoll();
 
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
-        refreshNow();
+        refreshNow(false);
+        startPoll();
+      } else {
+        stopPoll();
       }
     };
+    const onFocus = () => refreshNow(false);
 
-    window.addEventListener('focus', refreshNow);
+    window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
-      if (intervalId !== null) window.clearInterval(intervalId);
-      window.removeEventListener('focus', refreshNow);
+      stopPoll();
+      window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [authUser, deviceAuthState, isOnline, selectedPeer?.uid]);
@@ -1692,16 +1759,28 @@ export default function App() {
         if (!viewingSameChat) {
           const contactMatch = contacts.find((ct) => ct.matchedUid === newestIncoming.otherUid);
           const dirMatch = directoryUsers.find((u) => u.uid === newestIncoming.otherUid);
-          const senderName = isLockedThread
+          const rawSenderName = isLockedThread
             ? 'Conversa trancada'
             : contactMatch?.name || dirMatch?.displayName || newestIncoming.otherName || 'Nova mensagem';
+          const senderName =
+            rawSenderName
+              .replace(/\b(?:from|de|via|no)\s+chatfi\b/gi, '')
+              .replace(/^\s*chatfi\s*[:·—-]\s*/i, '')
+              .replace(/\s*[:·—-]\s*chatfi\s*$/i, '')
+              .trim() || 'Nova mensagem';
+          const rawPreview = isLockedThread ? 'Nova mensagem recebida' : newestIncoming.lastMessage;
+          const cleanPreview =
+            rawPreview
+              .replace(/^\s*(?:from|de|via)\s+chatfi\s*[:·—-]?\s*/i, '')
+              .replace(/\s*(?:[-—·|]\s*)?(?:from|de|via)\s+chatfi\s*$/i, '')
+              .trim() || 'Nova mensagem';
           showIncomingMsgBanner({
             senderId: newestIncoming.otherUid,
             senderName,
             initials: isLockedThread ? '🔒' : getInitials(senderName),
             avatarBg: contactMatch?.avatarBg || dirMatch?.avatarColor || '#0E7A34',
             avatarUrl: isLockedThread ? undefined : dirMatch?.avatarUrl,
-            preview: isLockedThread ? 'Nova mensagem recebida' : newestIncoming.lastMessage,
+            preview: cleanPreview,
           });
         }
       }
@@ -1835,14 +1914,24 @@ export default function App() {
         Notification.permission === 'granted' &&
         'serviceWorker' in navigator
       ) {
+        const cleanCallerTitle =
+          (incoming.callerName || '')
+            .replace(/\b(?:from|de|via|no)\s+chatfi\b/gi, '')
+            .replace(/^\s*chatfi\s*[:·—-]\s*/i, '')
+            .replace(/\s*[:·—-]\s*chatfi\s*$/i, '')
+            .trim() || 'Ligação recebida';
+        const callerNotificationIcon =
+          callerDir?.avatarUrl && !callerDir.avatarUrl.toLowerCase().startsWith('data:image/svg')
+            ? callerDir.avatarUrl
+            : '/pwa-192x192.png';
         void navigator.serviceWorker.ready
           .then((reg) =>
-            reg.showNotification(incoming.callerName, {
+            reg.showNotification(cleanCallerTitle, {
               body:
                 incoming.callType === 'video'
-                  ? '📹 Chamada de vídeo recebida · Toque para atender'
-                  : '📞 Ligação de voz recebida · Toque para atender',
-              ...(callerDir?.avatarUrl ? { icon: callerDir.avatarUrl } : {}),
+                  ? '📹 Chamada de vídeo'
+                  : '📞 Chamada de voz',
+              icon: callerNotificationIcon,
               tag: `zapei-call-${incoming.id}`,
               requireInteraction: true,
               data: {
@@ -1911,6 +2000,9 @@ export default function App() {
         defaultCarrierDeadlineDays:
           overrides.defaultCarrierDeadlineDays ?? base?.defaultCarrierDeadlineDays,
       });
+      if (overrides.avatarUrl !== undefined && overrides.avatarUrl !== base?.avatarUrl) {
+        void invalidateServerPushAvatarCache(authUser);
+      }
     },
     [authUser, profile]
   );
@@ -2024,6 +2116,7 @@ export default function App() {
             calleeId: peer.uid,
             callId: handle.callId,
             callerName: profile.name,
+            callerAvatarUrl: profile.avatarUrl,
             callType,
             event: 'ringing',
           }).then((pushResult) => {
@@ -3994,18 +4087,21 @@ export default function App() {
   useEffect(() => {
     if (!authUid || effectiveOrders.length === 0) return;
 
+    const expirableOrders = effectiveOrders.filter((order) => {
+      const isParticipant =
+        order.buyerId === authUid ||
+        order.resellerId === authUid ||
+        order.factoryIds.includes(authUid);
+      if (!isParticipant) return false;
+      const orderPayments = effectivePayments.filter((p) => p.orderId === order.id);
+      return canCancelUnpaidOrder(order, orderPayments);
+    });
+    if (expirableOrders.length === 0) return undefined;
+
     const checkAndExpireOrders = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       const now = Date.now();
-      for (const order of effectiveOrders) {
-        const isParticipant =
-          order.buyerId === authUid ||
-          order.resellerId === authUid ||
-          order.factoryIds.includes(authUid);
-        if (!isParticipant) continue;
-
-        const orderPayments = effectivePayments.filter((p) => p.orderId === order.id);
-        if (!canCancelUnpaidOrder(order, orderPayments)) continue;
-
+      for (const order of expirableOrders) {
         const deadlineMs = getOrderReservationDeadlineMs(order);
         if (!deadlineMs || now < deadlineMs) continue;
 
@@ -4038,8 +4134,15 @@ export default function App() {
     };
 
     checkAndExpireOrders();
-    const timer = window.setInterval(checkAndExpireOrders, 30_000);
-    return () => window.clearInterval(timer);
+    const timer = window.setInterval(checkAndExpireOrders, 60_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') checkAndExpireOrders();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [authUid, effectiveOrders, effectivePayments, recordLocalCancelledOrder, showToast]);
 
   const handleConnectFactoryByPhone = useCallback(
@@ -5069,13 +5172,19 @@ export default function App() {
                     alt={incomingMsgBanner.senderName}
                     className="h-11 w-11 shrink-0 rounded-full object-cover ring-2 ring-[#0E7A34]/20"
                   />
-                ) : (
+                ) : incomingMsgBanner.initials === '🔒' ? (
                   <div
                     className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white"
                     style={{ backgroundColor: incomingMsgBanner.avatarBg || '#0E7A34' }}
                   >
                     {incomingMsgBanner.initials}
                   </div>
+                ) : (
+                  <img
+                    src="/pwa-192x192.png"
+                    alt="ChatFi"
+                    className="h-11 w-11 shrink-0 rounded-full object-cover ring-2 ring-[#0E7A34]/20"
+                  />
                 )}
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center justify-between gap-2">
@@ -5122,7 +5231,7 @@ export default function App() {
             <div className="flex h-full min-h-0 w-full overflow-hidden">
               {/* Chat List Sidebar */}
               <section
-                className={`w-full md:w-80 lg:w-96 shrink-0 flex-col border-r border-emerald-950/10 bg-white/95 backdrop-blur-xs ${
+                className={`w-full md:w-80 lg:w-96 shrink-0 flex-col border-r border-emerald-950/10 bg-white ${
                   selectedPeer ? 'hidden md:flex' : 'flex'
                 }`}
               >
@@ -7443,7 +7552,7 @@ export default function App() {
 
         {/* Mobile Bottom Navigation Bar — Elevated Rounded Dock */}
         {!mobileInChat && (
-          <nav className="fixed bottom-0 left-0 right-0 z-30 flex md:hidden w-full max-w-full items-center justify-around rounded-t-[22px] border-t border-emerald-950/10 bg-white/95 px-2 pt-2 pb-safe backdrop-blur-md shadow-[0_-6px_24px_rgba(4,61,27,0.08)]">
+          <nav className="fixed bottom-0 left-0 right-0 z-30 flex md:hidden w-full max-w-full items-center justify-around rounded-t-[22px] border-t border-emerald-950/10 bg-white px-2 pt-2 pb-safe shadow-[0_-6px_20px_rgba(4,61,27,0.08)]">
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;

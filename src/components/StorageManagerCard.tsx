@@ -448,9 +448,10 @@ export const StorageManagerCard: React.FC<StorageManagerCardProps> = ({ onNotify
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 max-h-[380px] overflow-y-auto pr-0.5">
               {filteredItems.map((item) => {
                 const isSelected = selectedIds.has(item.messageId);
-                const previewUrl = item.blob
-                  ? getOrCreateMediaObjectUrl(item.messageId, item.blob)
-                  : '';
+                const previewUrl =
+                  item.mediaType === 'image' && item.blob
+                    ? getOrCreateMediaObjectUrl(item.messageId, item.blob)
+                    : '';
                 const dateLabel = new Date(item.savedAtMs).toLocaleDateString('pt-BR', {
                   day: '2-digit',
                   month: '2-digit',
@@ -473,24 +474,20 @@ export const StorageManagerCard: React.FC<StorageManagerCardProps> = ({ onNotify
                         <img
                           src={previewUrl}
                           alt={item.caption || 'Foto'}
+                          loading="lazy"
+                          decoding="async"
                           className="h-full w-full object-cover"
                         />
-                      ) : item.mediaType === 'video' && previewUrl ? (
-                        <div className="relative h-full w-full bg-slate-900">
-                          <video
-                            src={previewUrl}
-                            preload="metadata"
-                            muted
-                            playsInline
-                            className="h-full w-full object-cover opacity-85"
-                          />
-                          <div className="absolute inset-0 flex items-center justify-center">
-                            <span className="flex h-9 w-9 items-center justify-center rounded-full bg-black/60 text-white">
-                              <Film className="h-4 w-4" />
-                            </span>
-                          </div>
+                      ) : item.mediaType === 'video' ? (
+                        <div className="relative flex h-full w-full flex-col items-center justify-center gap-1 bg-slate-900 text-white">
+                          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white">
+                            <Film className="h-5 w-5" />
+                          </span>
+                          <span className="text-[10px] font-semibold text-white/80">
+                            Vídeo salvo no aparelho
+                          </span>
                           {item.durationLabel && (
-                            <span className="absolute bottom-1.5 left-1.5 rounded bg-black/70 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
+                            <span className="absolute bottom-1.5 left-1.5 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
                               {item.durationLabel}
                             </span>
                           )}

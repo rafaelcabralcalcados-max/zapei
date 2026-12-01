@@ -148,8 +148,12 @@ export function isMediaManuallyDeletedLocally(messageId: string): boolean {
   return readManuallyDeletedSet().has(messageId);
 }
 
+const MAX_CACHED_OBJECT_URLS = 80;
+
 /**
  * Returns a cached Object URL for instant zero-network rendering in <img>, <audio>, or <video>.
+ * Uses bounded LRU eviction for in-memory Blob pointers so long multi-hour sessions stay lean
+ * while all media remains permanently stored in IndexedDB.
  */
 export function getOrCreateMediaObjectUrl(
   messageId: string,
@@ -157,7 +161,12 @@ export function getOrCreateMediaObjectUrl(
   preferredMimeType?: string
 ): string {
   const existing = objectUrlMap.get(messageId);
-  if (existing) return existing;
+  if (existing) {
+    // Refresh recency in Map insertion order
+    objectUrlMap.delete(messageId);
+    objectUrlMap.set(messageId, existing);
+    return existing;
+  }
   const effectiveType =
     blob.type && blob.type !== 'application/octet-stream'
       ? blob.type
@@ -170,6 +179,20 @@ export function getOrCreateMediaObjectUrl(
       : blob;
   const created = URL.createObjectURL(typedBlob);
   objectUrlMap.set(messageId, created);
+
+  while (objectUrlMap.size > MAX_CACHED_OBJECT_URLS) {
+    const oldestKey = objectUrlMap.keys().next().value as string | undefined;
+    if (!oldestKey || oldestKey === messageId) break;
+    const oldestUrl = objectUrlMap.get(oldestKey);
+    objectUrlMap.delete(oldestKey);
+    if (oldestUrl) {
+      try {
+        URL.revokeObjectURL(oldestUrl);
+      } catch {
+        // ignore revoke errors
+      }
+    }
+  }
   return created;
 }
 

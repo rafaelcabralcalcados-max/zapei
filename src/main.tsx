@@ -17,15 +17,32 @@ if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
   });
 }
 
+if (typeof document !== 'undefined') {
+  const syncPageVisibilityClass = () => {
+    document.documentElement.classList.toggle(
+      'chatfi-page-hidden',
+      document.visibilityState === 'hidden'
+    );
+  };
+  syncPageVisibilityClass();
+  document.addEventListener('visibilitychange', syncPageVisibilityClass);
+}
+
 registerSW({
   immediate: true,
   onRegisteredSW(_swUrl, registration) {
     if (!registration) return;
+    let lastSwCheckMs = Date.now();
+    const SW_UPDATE_COOLDOWN_MS = 30 * 60 * 1000;
     void registration.update().catch(() => {});
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') {
-          void registration.update().catch(() => {});
+          const now = Date.now();
+          if (now - lastSwCheckMs >= SW_UPDATE_COOLDOWN_MS) {
+            lastSwCheckMs = now;
+            void registration.update().catch(() => {});
+          }
         }
       });
     }

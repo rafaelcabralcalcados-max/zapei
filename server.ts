@@ -702,41 +702,53 @@ async function dispatchPushToUser(
   return { sent, removed };
 }
 
-// --- Push Notification Sender Avatar Cache (Serves real profile photo URL for Web Push icon) ---
+// --- Push Notification Sanitization & Real Sender Photo Cache ---
+const PUSH_CHATFI_FALLBACK_ICON = '/pwa-192x192.png';
+const PUSH_AVATAR_CACHE_TTL_MS = 5 * 60_000;
+
+function sanitizePushTitle(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = raw
+    .replace(/\b(?:from|de|via|no)\s+chatfi\b/gi, '')
+    .replace(/^\s*chatfi\s*[:·—-]\s*/i, '')
+    .replace(/\s*[:·—-]\s*chatfi\s*$/i, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+    .slice(0, 80);
+  if (!cleaned || cleaned.toLowerCase() === 'chatfi') return fallback;
+  return cleaned;
+}
+
+function sanitizePushBody(raw: unknown, senderName: string, fallback: string): string {
+  if (typeof raw !== 'string') return fallback;
+  let cleaned = raw
+    .replace(/^\s*(?:from|de|via)\s+chatfi\s*[:·—-]?\s*/i, '')
+    .replace(/\s*(?:[-—·|]\s*)?(?:from|de|via)\s+chatfi\s*$/i, '')
+    .trim();
+  const safeSender = senderName.trim();
+  if (safeSender && cleaned.toLowerCase().startsWith(`${safeSender.toLowerCase()}:`)) {
+    cleaned = cleaned.slice(safeSender.length + 1).trim();
+  }
+  cleaned = cleaned.replace(/\s{2,}/g, ' ').trim().slice(0, 180);
+  return cleaned || fallback;
+}
+
 interface CachedPushAvatar {
-  buffer: Buffer;
-  contentType: string;
-  hash: string;
+  hasPhoto: boolean;
+  externalUrl?: string;
+  buffer?: Buffer;
+  contentType?: string;
+  hash?: string;
   fetchedAtMs: number;
 }
 
 const pushAvatarCache = new Map<string, CachedPushAvatar>();
 const pushAvatarDir = path.join(os.tmpdir(), 'chatfi-push-avatars');
 
-function escapeSvgText(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-function buildInitialsAvatarSvg(name: string, bgColor?: string): Buffer {
-  const parts = (name || 'U')
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
-  const initials =
-    parts.length >= 2
-      ? `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase()
-      : (parts[0] || 'U').slice(0, 2).toUpperCase();
-  const safeColor =
-    typeof bgColor === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(bgColor.trim())
-      ? bgColor.trim()
-      : '#0E7A34';
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 192 192"><rect width="192" height="192" rx="96" fill="${safeColor}"/><text x="96" y="114" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="72" font-weight="700" fill="#ffffff">${escapeSvgText(initials)}</text></svg>`;
-  return Buffer.from(svg, 'utf-8');
+function isSafeHttpsAvatarUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  return trimmed.startsWith('https://') && trimmed.length <= 1000 && !trimmed.toLowerCase().endsWith('.svg');
 }
 
 function parseAvatarDataUrl(
@@ -755,12 +767,29 @@ function parseAvatarDataUrl(
   }
 }
 
-function persistPushAvatarEntry(uid: string, entry: CachedPushAvatar): void {
+function deletePushAvatarFromDisk(uid: string): void {
+  if (!VALID_UID_REGEX.test(uid)) return;
+  try {
+    const binPath = path.join(pushAvatarDir, `${uid}.bin`);
+    const metaPath = path.join(pushAvatarDir, `${uid}.json`);
+    if (fs.existsSync(binPath)) fs.unlinkSync(binPath);
+    if (fs.existsSync(metaPath)) fs.unlinkSync(metaPath);
+  } catch {
+    // Non-fatal
+  }
+}
+
+function setPushAvatarMemoryCache(uid: string, entry: CachedPushAvatar): void {
   if (pushAvatarCache.size > 300) {
     const firstKey = pushAvatarCache.keys().next().value;
     if (firstKey) pushAvatarCache.delete(firstKey);
   }
   pushAvatarCache.set(uid, entry);
+}
+
+function persistPushAvatarEntry(uid: string, entry: CachedPushAvatar): void {
+  setPushAvatarMemoryCache(uid, entry);
+  if (!entry.hasPhoto || !entry.buffer || !entry.contentType || !entry.hash) return;
   try {
     fs.mkdirSync(pushAvatarDir, { recursive: true });
     fs.writeFileSync(path.join(pushAvatarDir, `${uid}.bin`), entry.buffer);
@@ -784,9 +813,14 @@ function loadPushAvatarEntryFromDisk(uid: string): CachedPushAvatar | null {
       contentType?: string;
       hash?: string;
     };
+    if (!meta.contentType || meta.contentType === 'image/svg+xml') {
+      deletePushAvatarFromDisk(uid);
+      return null;
+    }
     const buffer = fs.readFileSync(binPath);
-    if (!buffer.length || !meta.contentType) return null;
+    if (!buffer.length) return null;
     return {
+      hasPhoto: true,
       buffer,
       contentType: meta.contentType,
       hash: meta.hash || 'cached',
@@ -800,17 +834,30 @@ function loadPushAvatarEntryFromDisk(uid: string): CachedPushAvatar | null {
 async function resolveSenderAvatarForPush(
   uid: string,
   bearerToken: string,
-  fallbackName: string
+  hintAvatarUrl?: string
 ): Promise<string | undefined> {
   if (!VALID_UID_REGEX.test(uid)) return undefined;
+
+  if (isSafeHttpsAvatarUrl(hintAvatarUrl)) {
+    const cleanUrl = hintAvatarUrl.trim();
+    setPushAvatarMemoryCache(uid, {
+      hasPhoto: true,
+      externalUrl: cleanUrl,
+      fetchedAtMs: Date.now(),
+    });
+    return cleanUrl;
+  }
+
   const existing = pushAvatarCache.get(uid);
-  if (existing && Date.now() - existing.fetchedAtMs < 30_000) {
-    return `/api/push/avatar/${encodeURIComponent(uid)}?v=${existing.hash}`;
+  if (existing && Date.now() - existing.fetchedAtMs < PUSH_AVATAR_CACHE_TTL_MS) {
+    if (!existing.hasPhoto) return undefined;
+    if (existing.externalUrl) return existing.externalUrl;
+    if (existing.hash) return `/api/push/avatar/${encodeURIComponent(uid)}?v=${existing.hash}`;
+    return undefined;
   }
 
   let avatarUrl = '';
-  let avatarColor = '#0E7A34';
-  let displayName = fallbackName;
+  let fetchedSuccessfully = false;
 
   if (firebaseProjectId && bearerToken) {
     const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
@@ -819,7 +866,7 @@ async function resolveSenderAvatarForPush(
       firebaseDatabaseId
     )}/documents/users_public/${encodeURIComponent(uid)}`;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1200);
+    const timer = setTimeout(() => controller.abort(), 1800);
     try {
       const res = await fetch(docUrl, {
         method: 'GET',
@@ -827,44 +874,60 @@ async function resolveSenderAvatarForPush(
         signal: controller.signal,
       });
       if (res.ok) {
+        fetchedSuccessfully = true;
         const docData = (await res.json()) as {
           fields?: {
             avatarUrl?: { stringValue?: string };
-            avatarColor?: { stringValue?: string };
-            displayName?: { stringValue?: string };
           };
         };
         avatarUrl = (docData.fields?.avatarUrl?.stringValue || '').trim();
-        if (docData.fields?.avatarColor?.stringValue) {
-          avatarColor = docData.fields.avatarColor.stringValue;
-        }
-        if (docData.fields?.displayName?.stringValue) {
-          displayName = docData.fields.displayName.stringValue;
-        }
       }
     } catch {
-      // Ignore network/timeout errors and fall back to initials avatar
+      // Non-fatal: fall back to cached photo on disk if available, else ChatFi icon in SW
     } finally {
       clearTimeout(timer);
     }
   }
 
-  if (avatarUrl.startsWith('https://') && avatarUrl.length <= 1000) {
+  if (isSafeHttpsAvatarUrl(avatarUrl)) {
+    setPushAvatarMemoryCache(uid, {
+      hasPhoto: true,
+      externalUrl: avatarUrl,
+      fetchedAtMs: Date.now(),
+    });
     return avatarUrl;
   }
 
   const parsed = avatarUrl ? parseAvatarDataUrl(avatarUrl) : null;
-  const buffer = parsed ? parsed.buffer : buildInitialsAvatarSvg(displayName, avatarColor);
-  const contentType = parsed ? parsed.contentType : 'image/svg+xml';
-  const hash = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 10);
+  if (parsed) {
+    const hash = crypto.createHash('sha256').update(parsed.buffer).digest('hex').slice(0, 10);
+    persistPushAvatarEntry(uid, {
+      hasPhoto: true,
+      buffer: parsed.buffer,
+      contentType: parsed.contentType,
+      hash,
+      fetchedAtMs: Date.now(),
+    });
+    return `/api/push/avatar/${encodeURIComponent(uid)}?v=${hash}`;
+  }
 
-  persistPushAvatarEntry(uid, {
-    buffer,
-    contentType,
-    hash,
-    fetchedAtMs: Date.now(),
-  });
-  return `/api/push/avatar/${encodeURIComponent(uid)}?v=${hash}`;
+  if (fetchedSuccessfully) {
+    deletePushAvatarFromDisk(uid);
+    setPushAvatarMemoryCache(uid, {
+      hasPhoto: false,
+      fetchedAtMs: Date.now(),
+    });
+    return undefined;
+  }
+
+  // Transient lookup failure: reuse any real raster photo already on disk
+  const diskEntry = loadPushAvatarEntryFromDisk(uid);
+  if (diskEntry?.hasPhoto && diskEntry.hash) {
+    setPushAvatarMemoryCache(uid, diskEntry);
+    return `/api/push/avatar/${encodeURIComponent(uid)}?v=${diskEntry.hash}`;
+  }
+
+  return undefined;
 }
 
 async function startServer(): Promise<void> {
@@ -876,26 +939,38 @@ async function startServer(): Promise<void> {
     res.json({ publicKey: vapidKeys.publicKey });
   });
 
-  // 1a. Cached sender avatar image for Web Push notification icon (never falls back to ChatFi logo)
+  // 1a. Cached real sender photo for Web Push notification icon (falls back to ChatFi PNG icon only when absent)
   app.get('/api/push/avatar/:uid', (req, res) => {
     const uid = typeof req.params.uid === 'string' ? req.params.uid : '';
     if (!VALID_UID_REGEX.test(uid)) {
-      res.status(400).end();
+      res.redirect(302, PUSH_CHATFI_FALLBACK_ICON);
       return;
     }
-    let entry = pushAvatarCache.get(uid) || loadPushAvatarEntryFromDisk(uid);
-    if (entry) {
-      pushAvatarCache.set(uid, entry);
-      res.setHeader('Content-Type', entry.contentType);
-      res.setHeader('Cache-Control', 'public, max-age=86400');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.send(entry.buffer);
-      return;
+    const entry = pushAvatarCache.get(uid) || loadPushAvatarEntryFromDisk(uid);
+    if (entry?.hasPhoto) {
+      if (entry.buffer && entry.contentType && entry.contentType !== 'image/svg+xml') {
+        setPushAvatarMemoryCache(uid, entry);
+        res.setHeader('Content-Type', entry.contentType);
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.send(entry.buffer);
+        return;
+      }
+      if (entry.externalUrl && isSafeHttpsAvatarUrl(entry.externalUrl)) {
+        res.redirect(302, entry.externalUrl);
+        return;
+      }
     }
-    const fallbackSvg = buildInitialsAvatarSvg('?', '#0E7A34');
-    res.setHeader('Content-Type', 'image/svg+xml');
     res.setHeader('Cache-Control', 'public, max-age=300');
-    res.send(fallbackSvg);
+    res.redirect(302, PUSH_CHATFI_FALLBACK_ICON);
+  });
+
+  // 1a-2. Invalidate cached sender push photo when the user updates or removes their profile photo
+  app.post('/api/push/avatar-refresh', requireFirebaseAuth, (req: AuthenticatedRequest, res) => {
+    const uid = req.verifiedUid!;
+    pushAvatarCache.delete(uid);
+    deletePushAvatarFromDisk(uid);
+    res.json({ ok: true });
   });
 
   // 1b. Non-sensitive push service health check (helps verify Render backend & VAPID env setup)
@@ -1021,8 +1096,9 @@ async function startServer(): Promise<void> {
     const callerIdToken = req.idToken || '';
     const calleeId = typeof req.body?.calleeId === 'string' ? req.body.calleeId.slice(0, 128) : '';
     const callId = typeof req.body?.callId === 'string' ? req.body.callId.slice(0, 128) : '';
-    const callerName =
-      typeof req.body?.callerName === 'string' ? req.body.callerName.slice(0, 80) : 'Contato';
+    const callerName = sanitizePushTitle(req.body?.callerName, 'Ligação recebida');
+    const callerAvatarHint =
+      typeof req.body?.callerAvatarUrl === 'string' ? req.body.callerAvatarUrl : undefined;
     const callType = req.body?.callType === 'video' ? 'video' : 'audio';
     const event = req.body?.event === 'cancelled' ? 'cancelled' : 'ringing';
 
@@ -1068,7 +1144,11 @@ async function startServer(): Promise<void> {
     // Stop any previous loop for the same callId
     stopCallRingLoop(callId);
 
-    const callerAvatarUrl = await resolveSenderAvatarForPush(actorUid, callerIdToken, callerName);
+    const callerAvatarUrl = await resolveSenderAvatarForPush(
+      actorUid,
+      callerIdToken,
+      callerAvatarHint
+    );
 
     const sendRingPulse = async (ringIndex: number) =>
       dispatchPushToUser(
@@ -1078,7 +1158,7 @@ async function startServer(): Promise<void> {
           callId,
           callerId: actorUid,
           callerName,
-          callerAvatarUrl,
+          ...(callerAvatarUrl ? { callerAvatarUrl } : {}),
           callType,
           ringIndex,
         },
@@ -1116,7 +1196,7 @@ async function startServer(): Promise<void> {
   // Active foreground chat tracking (uid -> currently viewed peerId) so we don't send OS push alerts
   // while the user is already actively chatting with that exact person on screen.
   const activeChatByUid = new Map<string, { peerId: string; updatedAt: number }>();
-  const ACTIVE_CHAT_TTL_MS = 30_000;
+  const ACTIVE_CHAT_TTL_MS = 90_000;
 
   app.post(
     '/api/push/active-chat',
@@ -1142,12 +1222,10 @@ async function startServer(): Promise<void> {
       const callerIdToken = req.idToken || '';
       const recipientId =
         typeof req.body?.recipientId === 'string' ? req.body.recipientId.slice(0, 128) : '';
-      const senderName =
-        typeof req.body?.senderName === 'string' ? req.body.senderName.slice(0, 80) : 'ChatFi';
-      const previewText =
-        typeof req.body?.previewText === 'string'
-          ? req.body.previewText.slice(0, 180)
-          : 'Nova mensagem';
+      const senderName = sanitizePushTitle(req.body?.senderName, 'Nova mensagem');
+      const senderAvatarHint =
+        typeof req.body?.senderAvatarUrl === 'string' ? req.body.senderAvatarUrl : undefined;
+      const previewText = sanitizePushBody(req.body?.previewText, senderName, 'Nova mensagem');
       const messageType =
         req.body?.messageType === 'audio' ||
         req.body?.messageType === 'image' ||
@@ -1182,7 +1260,7 @@ async function startServer(): Promise<void> {
       const senderAvatarUrl = await resolveSenderAvatarForPush(
         senderId,
         callerIdToken,
-        senderName
+        senderAvatarHint
       );
 
       const result = await dispatchPushToUser(
@@ -1191,7 +1269,7 @@ async function startServer(): Promise<void> {
           type: 'new_message',
           senderId,
           senderName,
-          senderAvatarUrl,
+          ...(senderAvatarUrl ? { senderAvatarUrl } : {}),
           body: previewText,
           messageType,
           messageId,
@@ -1617,31 +1695,33 @@ async function startServer(): Promise<void> {
         activeChat.peerId === env.senderId;
 
       if (!isViewingThisChat) {
-        const preview = env.pushPreviewText || env.text || 'Nova mensagem';
+        const cleanSenderName = sanitizePushTitle(env.senderName, 'Nova mensagem');
+        const preview = sanitizePushBody(
+          env.pushPreviewText || env.text,
+          cleanSenderName,
+          'Nova mensagem'
+        );
         const msgType =
           env.pushMessageType ||
           (env.type === 'audio' || env.type === 'image' || env.type === 'video'
             ? env.type
             : 'text');
-        void resolveSenderAvatarForPush(
-          env.senderId,
-          callerIdToken || '',
-          env.senderName
-        ).then((senderAvatarUrl) =>
-          dispatchPushToUser(
-            env.recipientId,
-            {
-              type: 'new_message',
-              senderId: env.senderId,
-              senderName: env.senderName,
-              senderAvatarUrl,
-              body: preview.slice(0, 180),
-              messageType: msgType,
-              messageId: env.id,
-            },
-            { ttl: 3600, urgency: 'high' },
-            callerIdToken || ''
-          )
+        void resolveSenderAvatarForPush(env.senderId, callerIdToken || '').then(
+          (senderAvatarUrl) =>
+            dispatchPushToUser(
+              env.recipientId,
+              {
+                type: 'new_message',
+                senderId: env.senderId,
+                senderName: cleanSenderName,
+                ...(senderAvatarUrl ? { senderAvatarUrl } : {}),
+                body: preview,
+                messageType: msgType,
+                messageId: env.id,
+              },
+              { ttl: 3600, urgency: 'high' },
+              callerIdToken || ''
+            )
         );
       }
     }
@@ -2704,8 +2784,8 @@ async function startServer(): Promise<void> {
             {
               type: 'new_message',
               senderId: 'chatfi-asaas',
-              senderName: 'Pagamentos ChatFi',
-              body: `Pagamento confirmado (${existingRecord.orderCode})! Split liberado via Asaas.`,
+              senderName: 'Pagamento confirmado',
+              body: `Pedido ${existingRecord.orderCode} pago. Split liberado via Asaas.`,
               messageType: 'text',
               messageId: `asaas-${chargeId}-${Date.now()}`,
             },
@@ -3235,7 +3315,7 @@ async function startServer(): Promise<void> {
           {
             type: 'new_message',
             senderId: 'chatfi-orders',
-            senderName: 'Pedidos ChatFi',
+            senderName: 'Atualização de pedido',
             body:
               cancelReason === 'expired_2h'
                 ? `Reserva de 2h do pedido ${orderCodeLabel} expirou. Itens devolvidos ao estoque.`

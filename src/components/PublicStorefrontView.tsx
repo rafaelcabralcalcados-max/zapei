@@ -259,10 +259,35 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   const [confirmCancelOrderId, setConfirmCancelOrderId] = useState<string | null>(null);
   const [cancelLoadingOrderId, setCancelLoadingOrderId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const hasActiveOrderCountdown = useMemo(
+    () =>
+      orders.some(
+        (o) =>
+          o.buyerId === myUid &&
+          o.status !== 'cancelled' &&
+          o.status !== 'completed' &&
+          o.asaasChargeStatus !== 'RECEIVED' &&
+          o.asaasChargeStatus !== 'CONFIRMED'
+      ),
+    [orders, myUid]
+  );
   useEffect(() => {
-    const t = window.setInterval(() => setNowMs(Date.now()), 30_000);
-    return () => window.clearInterval(t);
-  }, []);
+    if (!hasActiveOrderCountdown) return undefined;
+    const refresh = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        setNowMs(Date.now());
+      }
+    };
+    const t = window.setInterval(refresh, 60_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') setNowMs(Date.now());
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(t);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [hasActiveOrderCountdown]);
   const [activeModalCharge, setActiveModalCharge] =
     useState<AsaasChargeModalData | null>(null);
   const [selectedProductListing, setSelectedProductListing] =

@@ -265,10 +265,14 @@ export function AdminControlCenterView({
 
   // Zero-cost local calendar tick so due-today / next-day expiration updates automatically in UI
   useEffect(() => {
-    const refreshClock = () => setClockTick(Date.now());
-    const timer = window.setInterval(refreshClock, 5 * 60 * 1000);
+    const refreshClock = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        setClockTick(Date.now());
+      }
+    };
+    const timer = window.setInterval(refreshClock, 10 * 60 * 1000);
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') refreshClock();
+      if (document.visibilityState === 'visible') setClockTick(Date.now());
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
