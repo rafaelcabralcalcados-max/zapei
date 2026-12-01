@@ -96,8 +96,24 @@ interface PhoneOnboardingModalProps {
   onClose?: () => void;
 }
 
+function normalizeLocalDigitsForDial(dial: string, raw: string): string {
+  let digits = raw.replace(/\D/g, '');
+  if (dial === '55') {
+    // Strip duplicated country code if user pasted +55... or 55...
+    if (digits.length >= 12 && digits.startsWith('55')) {
+      digits = digits.slice(2);
+    }
+    // Strip Brazilian trunk prefix '0' before DDD (e.g. 011 99999-9999 -> 11 99999-9999)
+    if (digits.length >= 11 && digits.startsWith('0')) {
+      digits = digits.slice(1);
+    }
+    return digits.slice(0, 11);
+  }
+  return digits.slice(0, 13);
+}
+
 function formatLocalNumberInput(dial: string, raw: string): string {
-  const digits = raw.replace(/\D/g, '').slice(0, 13);
+  const digits = normalizeLocalDigitsForDial(dial, raw);
   if (dial === '55') {
     if (digits.length <= 2) return digits;
     if (digits.length <= 6) return `(${digits.slice(0, 2)}) ${digits.slice(2)}`;
@@ -112,11 +128,16 @@ function formatLocalNumberInput(dial: string, raw: string): string {
 function parseFirebasePhoneError(err: unknown): {
   message: string;
   needsConsoleSetup: boolean;
+  suggestVisibleRecaptcha?: boolean;
   code?: string;
 } {
   const code =
     typeof err === 'object' && err !== null && 'code' in err
       ? String((err as { code?: unknown }).code || '')
+      : '';
+  const currentHost =
+    typeof window !== 'undefined' && window.location?.hostname
+      ? window.location.hostname
       : '';
 
   if (code === 'auth/operation-not-allowed') {
@@ -148,15 +169,31 @@ function parseFirebasePhoneError(err: unknown): {
     return {
       code,
       needsConsoleSetup: true,
-      message:
-        'Este domínio ainda não está autorizado em Authentication > Settings > Authorized domains no Firebase Console.',
+      message: currentHost
+        ? `O domínio "${currentHost}" ainda não está autorizado em Authentication > Settings > Authorized domains no Firebase Console.`
+        : 'Este domínio ainda não está autorizado em Authentication > Settings > Authorized domains no Firebase Console.',
+    };
+  }
+  if (
+    code === 'auth/invalid-app-credential' ||
+    code === 'auth/missing-client-identifier' ||
+    code === 'auth/app-not-authorized'
+  ) {
+    return {
+      code,
+      needsConsoleSetup: true,
+      suggestVisibleRecaptcha: true,
+      message: currentHost
+        ? `O Firebase não validou a credencial deste domínio ("${currentHost}"). Tente a verificação manual (reCAPTCHA) abaixo ou confirme se o domínio está em Authorized domains no Firebase Console.`
+        : 'O Firebase não validou a verificação reCAPTCHA neste navegador. Tente novamente com a verificação manual (reCAPTCHA) abaixo.',
     };
   }
   if (code === 'auth/invalid-phone-number') {
     return {
       code,
       needsConsoleSetup: false,
-      message: 'Número de telefone inválido. Verifique o código do país, o DDD e o número.',
+      message:
+        'Número de telefone inválido. Use DDD + 9 dígitos sem o zero na frente (ex: 11 99999-9999).',
     };
   }
   if (code === 'auth/invalid-verification-code') {
@@ -177,15 +214,17 @@ function parseFirebasePhoneError(err: unknown): {
     return {
       code,
       needsConsoleSetup: false,
-      message: 'Muitas tentativas seguidas. Aguarde alguns minutos antes de solicitar outro SMS.',
+      message:
+        'Muitas tentativas de SMS seguidas neste número ou aparelho. Aguarde alguns minutos ou entre agora usando CPF (sem SMS).',
     };
   }
   if (code === 'auth/captcha-check-failed') {
     return {
       code,
       needsConsoleSetup: false,
+      suggestVisibleRecaptcha: true,
       message:
-        'A verificação de segurança não foi concluída. Toque em Avançar para tentar novamente.',
+        'A verificação de segurança automática não foi concluída. Toque em "Tentar com verificação manual (reCAPTCHA)" abaixo.',
     };
   }
   if (code === 'auth/network-request-failed') {
@@ -198,9 +237,18 @@ function parseFirebasePhoneError(err: unknown): {
   if (code === 'auth/quota-exceeded') {
     return {
       code,
-      needsConsoleSetup: false,
+      needsConsoleSetup: true,
       message:
-        'O limite diário de envio de SMS foi atingido temporariamente. Tente novamente mais tarde.',
+        'O limite diário de envio de SMS do Firebase foi atingido temporariamente. Tente mais tarde ou entre com CPF (sem SMS).',
+    };
+  }
+  if (code === 'auth/internal-error') {
+    return {
+      code,
+      needsConsoleSetup: true,
+      suggestVisibleRecaptcha: true,
+      message:
+        'O serviço de SMS do Firebase retornou erro interno. Tente com a verificação manual (reCAPTCHA) ou verifique no Firebase Console se o provedor Telefone, o domínio e a região Brasil (+55) estão liberados.',
     };
   }
   const rawMessage = err instanceof Error ? err.message : '';
@@ -208,8 +256,9 @@ function parseFirebasePhoneError(err: unknown): {
     return {
       code,
       needsConsoleSetup: false,
+      suggestVisibleRecaptcha: true,
       message:
-        'A verificação de segurança precisou ser reiniciada. Toque em Avançar novamente.',
+        'A verificação de segurança precisou ser reiniciada. Tente com a verificação manual (reCAPTCHA) abaixo.',
     };
   }
   return {
@@ -244,6 +293,8 @@ export const PhoneOnboardingModal: React.FC<PhoneOnboardingModalProps> = ({
     useState<ConfirmationResult | null>(null);
   const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
   const [resendSeconds, setResendSeconds] = useState(0);
+  const [useVisibleRecaptcha, setUseVisibleRecaptcha] = useState(false);
+  const [showSmsHelp, setShowSmsHelp] = useState(false);
   const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
 
   // Profile setup state (WhatsApp Step 4 & Edit mode)
@@ -310,7 +361,7 @@ export const PhoneOnboardingModal: React.FC<PhoneOnboardingModalProps> = ({
   }, []);
 
   const cleanDial = dialCode.replace(/\D/g, '') || '55';
-  const cleanLocalDigits = localPhone.replace(/\D/g, '');
+  const cleanLocalDigits = normalizeLocalDigitsForDial(cleanDial, localPhone);
   const e164Phone = `+${cleanDial}${cleanLocalDigits}`;
   const formattedFullPhone = `+${cleanDial} ${formatLocalNumberInput(cleanDial, cleanLocalDigits)}`;
 
@@ -335,9 +386,28 @@ export const PhoneOnboardingModal: React.FC<PhoneOnboardingModalProps> = ({
   const handleRequestConfirmDialog = (e: React.FormEvent) => {
     e.preventDefault();
     setErrorInfo(null);
-    if (cleanLocalDigits.length < 8) {
+    if (cleanDial === '55') {
+      if (cleanLocalDigits.length < 11) {
+        setErrorInfo({
+          message:
+            cleanLocalDigits.length === 10
+              ? 'No Brasil, informe o celular com DDD + o dígito 9 na frente (11 dígitos, ex: 11 99999-9999) para receber SMS.'
+              : 'Digite seu celular completo com DDD e 9 dígitos (ex: 11 99999-9999), sem colocar 0 antes do DDD.',
+          needsConsoleSetup: false,
+        });
+        return;
+      }
+      if (cleanLocalDigits[2] !== '9') {
+        setErrorInfo({
+          message:
+            'Celulares no Brasil precisam começar com 9 após o DDD (ex: 11 99999-9999) para receber SMS.',
+          needsConsoleSetup: false,
+        });
+        return;
+      }
+    } else if (cleanLocalDigits.length < 8) {
       setErrorInfo({
-        message: 'Digite seu número de telefone completo com DDD (ex: 11 99999-9999).',
+        message: 'Digite seu número de telefone completo com código de área.',
         needsConsoleSetup: false,
       });
       return;
@@ -345,23 +415,39 @@ export const PhoneOnboardingModal: React.FC<PhoneOnboardingModalProps> = ({
     setShowConfirmDialog(true);
   };
 
-  const handleSendRealSms = async () => {
+  const handleSendRealSms = async (forceVisibleRecaptcha?: boolean) => {
     if (busy) return;
+    const shouldUseVisible = forceVisibleRecaptcha ?? useVisibleRecaptcha;
+    if (forceVisibleRecaptcha !== undefined) {
+      setUseVisibleRecaptcha(forceVisibleRecaptcha);
+    }
     setShowConfirmDialog(false);
     setErrorInfo(null);
     setBusy(true);
     try {
-      const confirmation = await sendWhatsAppStyleSmsCode(
-        e164Phone,
-        'zapei-recaptcha-container'
-      );
+      if (shouldUseVisible) {
+        await new Promise<void>((resolve) => {
+          window.requestAnimationFrame(() => resolve());
+        });
+      }
+      const containerId = shouldUseVisible
+        ? 'zapei-recaptcha-visible-container'
+        : 'zapei-recaptcha-container';
+      const confirmation = await sendWhatsAppStyleSmsCode(e164Phone, containerId, {
+        recaptchaSize: shouldUseVisible ? 'normal' : 'invisible',
+      });
       setConfirmationResult(confirmation);
       setOtpDigits(['', '', '', '', '', '']);
       setResendSeconds(60);
+      setShowSmsHelp(false);
       setStep('otp');
       window.setTimeout(() => otpRefs.current[0]?.focus(), 120);
     } catch (err) {
-      setErrorInfo(parseFirebasePhoneError(err));
+      const parsed = parseFirebasePhoneError(err);
+      setErrorInfo(parsed);
+      if (parsed.suggestVisibleRecaptcha) {
+        setUseVisibleRecaptcha(true);
+      }
     } finally {
       setBusy(false);
     }
@@ -1115,6 +1201,12 @@ export const PhoneOnboardingModal: React.FC<PhoneOnboardingModalProps> = ({
                     </div>
                   </div>
 
+                  {/* Visible reCAPTCHA mount point (shown when manual verification is active) */}
+                  <div
+                    id="zapei-recaptcha-visible-container"
+                    className={useVisibleRecaptcha ? 'mt-4 flex justify-center' : 'hidden'}
+                  />
+
                   {/* Error & Actionable Firebase Phone Setup Helper */}
                   {errorInfo && (
                     <div className="mt-5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-left text-xs text-amber-900 space-y-2">
@@ -1122,20 +1214,41 @@ export const PhoneOnboardingModal: React.FC<PhoneOnboardingModalProps> = ({
                         <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
                         <p className="font-medium leading-relaxed">{errorInfo.message}</p>
                       </div>
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleSendRealSms(true)}
+                          className="rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-amber-950 hover:bg-amber-100/70 disabled:opacity-50"
+                        >
+                          Tentar com verificação manual (reCAPTCHA)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setErrorInfo(null);
+                            setCpfResetNotice('');
+                            setStep('cpf');
+                          }}
+                          className="rounded-lg bg-[#0E7A34] px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-[#0B5D27]"
+                        >
+                          Entrar com CPF (sem SMS)
+                        </button>
+                      </div>
                       {errorInfo.needsConsoleSetup && (
                         <div className="border-t border-amber-200/80 pt-2 text-[11px] leading-relaxed text-amber-800 space-y-1.5">
                           <p className="font-semibold">
-                            Como ativar o SMS no seu projeto Firebase (leva 1 minuto):
+                            Como ativar/conferir o SMS no seu projeto Firebase:
                           </p>
                           <ol className="list-decimal pl-4 space-y-0.5">
                             <li>
-                              Abra <strong>Authentication &gt; Sign-in method</strong> no Firebase Console.
+                              Abra <strong>Authentication &gt; Sign-in method &gt; Telefone</strong> e confirme se está ativo.
                             </li>
                             <li>
-                              Clique em <strong>Adicionar novo provedor &gt; Telefone</strong> e ative.
+                              Em <strong>Authentication &gt; Settings &gt; Authorized domains</strong>, verifique se o domínio atual está listado.
                             </li>
                             <li>
-                              Para testar grátis sem cartão, abra <strong>Números de telefone para teste</strong> dentro do provedor Telefone e cadastre seu número + código de 6 dígitos.
+                              Para SMS real no Brasil (+55), confirme o plano <strong>Blaze</strong> e libere o <strong>Brasil (+55)</strong> em <strong>Política de região de SMS</strong> (ou cadastre seu número em <strong>Números de telefone para teste</strong>).
                             </li>
                           </ol>
                           <a
@@ -1664,8 +1777,8 @@ export const PhoneOnboardingModal: React.FC<PhoneOnboardingModalProps> = ({
                     Insira o código de 6 dígitos
                   </p>
 
-                  {/* Resend SMS Row */}
-                  <div className="mt-6 flex items-center justify-center border-t border-slate-100 pt-5">
+                  {/* Resend SMS & Troubleshooting Row */}
+                  <div className="mt-6 flex flex-col items-center gap-2 border-t border-slate-100 pt-5">
                     {resendSeconds > 0 ? (
                       <span className="font-mono text-xs text-slate-500 tabular-nums">
                         Reenviar SMS em 00:
@@ -1674,7 +1787,7 @@ export const PhoneOnboardingModal: React.FC<PhoneOnboardingModalProps> = ({
                     ) : (
                       <button
                         type="button"
-                        onClick={() => void handleSendRealSms()}
+                        onClick={() => void handleSendRealSms(false)}
                         disabled={busy}
                         className="inline-flex min-h-[40px] items-center gap-1.5 text-xs font-semibold text-[#0E7A34] hover:underline disabled:opacity-50"
                       >
@@ -1682,11 +1795,78 @@ export const PhoneOnboardingModal: React.FC<PhoneOnboardingModalProps> = ({
                         Reenviar SMS
                       </button>
                     )}
+
+                    <button
+                      type="button"
+                      onClick={() => setShowSmsHelp((v) => !v)}
+                      className="text-xs font-semibold text-slate-500 underline-offset-2 hover:text-[#0D2B3E] hover:underline"
+                    >
+                      {showSmsHelp ? 'Ocultar ajuda do SMS' : 'Não recebeu o SMS?'}
+                    </button>
                   </div>
 
+                  {/* Visible reCAPTCHA mount point when retrying manually from OTP screen */}
+                  <div
+                    id="zapei-recaptcha-visible-container"
+                    className={useVisibleRecaptcha ? 'mt-3 flex justify-center' : 'hidden'}
+                  />
+
+                  {showSmsHelp && (
+                    <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-left text-xs text-slate-700 space-y-2">
+                      <p className="font-bold text-slate-900">
+                        Se o SMS não chegou para{' '}
+                        <span className="font-mono">{e164Phone}</span>:
+                      </p>
+                      <ul className="list-disc pl-4 space-y-1 text-[11px] leading-relaxed text-slate-600">
+                        <li>
+                          Confira se o número tem <strong>DDD + 9 + 8 dígitos</strong> (sem 0 antes do DDD).
+                        </li>
+                        <li>
+                          Aguarde até <strong>2 minutos</strong> e verifique a pasta{' '}
+                          <strong>Spam e bloqueados</strong> no aplicativo de Mensagens do celular.
+                        </li>
+                        <li>
+                          Se o número estiver cadastrado como <em>número de teste</em> no Firebase, nenhum SMS real é enviado — digite o código fixo cadastrado no console.
+                        </li>
+                      </ul>
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleSendRealSms(true)}
+                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-800 hover:bg-slate-100 disabled:opacity-50"
+                        >
+                          Reenviar com reCAPTCHA manual
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setErrorInfo(null);
+                            setCpfResetNotice('');
+                            setStep('cpf');
+                          }}
+                          className="rounded-lg bg-[#0E7A34] px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-[#0B5D27]"
+                        >
+                          Entrar com CPF (sem SMS)
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {errorInfo && (
-                    <div className="mt-4 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700">
-                      {errorInfo.message}
+                    <div className="mt-4 rounded-xl border border-red-200 bg-red-50 p-3 text-left text-xs text-red-700 space-y-2">
+                      <p className="font-medium leading-relaxed">{errorInfo.message}</p>
+                      {errorInfo.needsConsoleSetup && (
+                        <a
+                          href={firebaseProvidersUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 font-semibold text-[#0E7A34] underline"
+                        >
+                          Abrir Provedores no Firebase Console
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                      )}
                     </div>
                   )}
                 </div>

@@ -283,8 +283,10 @@ export function clearPhoneRecaptcha(containerId = 'zapei-recaptcha-container'): 
 
 export async function sendWhatsAppStyleSmsCode(
   e164Phone: string,
-  recaptchaContainerId: string
+  recaptchaContainerId: string,
+  options?: { recaptchaSize?: 'invisible' | 'normal' }
 ): Promise<ConfirmationResult> {
+  const recaptchaSize = options?.recaptchaSize === 'normal' ? 'normal' : 'invisible';
   clearPhoneRecaptcha(recaptchaContainerId);
   auth.languageCode = 'pt-BR';
 
@@ -302,15 +304,41 @@ export async function sendWhatsAppStyleSmsCode(
   activeRecaptchaHost = freshHost;
 
   const verifier = new RecaptchaVerifier(auth, freshHost, {
-    size: 'invisible',
+    size: recaptchaSize,
+    'expired-callback': () => {
+      clearPhoneRecaptcha(recaptchaContainerId);
+    },
+    'error-callback': () => {
+      clearPhoneRecaptcha(recaptchaContainerId);
+    },
   });
   activeRecaptchaVerifier = verifier;
 
+  const timeoutMs = recaptchaSize === 'normal' ? 90_000 : 35_000;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+
   try {
-    return await signInWithPhoneNumber(auth, e164Phone, verifier);
+    await verifier.render();
+    const result = await Promise.race<ConfirmationResult>([
+      signInWithPhoneNumber(auth, e164Phone, verifier),
+      new Promise<never>((_, reject) => {
+        timerId = setTimeout(() => {
+          const timeoutErr = new Error(
+            'A verificação de segurança demorou demais para responder. Tente novamente ou use a verificação manual (reCAPTCHA).'
+          ) as Error & { code?: string };
+          timeoutErr.code = 'auth/captcha-check-failed';
+          reject(timeoutErr);
+        }, timeoutMs);
+      }),
+    ]);
+    return result;
   } catch (error) {
     clearPhoneRecaptcha(recaptchaContainerId);
     throw error;
+  } finally {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+    }
   }
 }
 
@@ -4346,10 +4374,17 @@ export async function sendDeviceTakeoverSmsCode(
 
   const verifier = new RecaptchaVerifier(auth, freshHost, {
     size: 'invisible',
+    'expired-callback': () => {
+      clearPhoneRecaptcha(recaptchaContainerId);
+    },
+    'error-callback': () => {
+      clearPhoneRecaptcha(recaptchaContainerId);
+    },
   });
   activeRecaptchaVerifier = verifier;
 
   try {
+    await verifier.render();
     return await reauthenticateWithPhoneNumber(
       currentUser,
       currentUser.phoneNumber,
