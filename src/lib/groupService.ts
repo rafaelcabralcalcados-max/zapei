@@ -49,6 +49,16 @@ function timestampToMs(ts?: Timestamp | number | null): number {
   return 0;
 }
 
+function isFirestorePermissionDenied(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '')
+      : '';
+  const msg =
+    error instanceof Error ? error.message.toLowerCase() : String(error || '').toLowerCase();
+  return code === 'permission-denied' || msg.includes('permission') || msg.includes('insufficient');
+}
+
 function formatShortTime(ts?: Timestamp | null): string {
   const ms = timestampToMs(ts);
   if (!ms) return 'Agora';
@@ -124,15 +134,16 @@ export async function createChatGroup(params: {
     throw new Error('Informe um nome para o grupo.');
   }
   const cleanDesc = (params.description || '').trim().slice(0, 300);
-  const avatarColor = (params.avatarColor || params.creatorAvatarColor || '#0E7A34').slice(0, 20);
-  const creatorName = (params.creatorName || 'Você').trim().slice(0, 80);
+  const avatarColor =
+    (params.avatarColor || params.creatorAvatarColor || '').trim().slice(0, 20) || '#0E7A34';
+  const creatorName = (params.creatorName || '').trim().slice(0, 80) || 'Você';
   const groupId = `grp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 
   const uniqueInvitees = new Map<string, string>();
   for (const inv of params.invitees) {
     const uid = inv.uid.trim();
-    if (uid && uid !== params.creatorUid) {
-      uniqueInvitees.set(uid, (inv.name || 'Contato').trim().slice(0, 80));
+    if (uid && uid !== params.creatorUid && /^[a-zA-Z0-9_-]+$/.test(uid)) {
+      uniqueInvitees.set(uid, (inv.name || '').trim().slice(0, 80) || 'Contato');
     }
   }
 
@@ -210,7 +221,14 @@ export function subscribeMyGroups(
         .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
       callback(list);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'groups')
+    (error) => {
+      if (isFirestorePermissionDenied(error)) {
+        console.warn('Grupos indisponíveis até que as regras do Firestore (groups) sejam publicadas.');
+        callback([]);
+        return;
+      }
+      handleFirestoreError(error, OperationType.LIST, 'groups');
+    }
   );
 }
 
@@ -227,7 +245,14 @@ export function subscribeGroupDetails(
       }
       callback(mapGroupDoc(snap.id, snap.data() as Record<string, unknown>));
     },
-    (error) => handleFirestoreError(error, OperationType.GET, `groups/${groupId}`)
+    (error) => {
+      if (isFirestorePermissionDenied(error)) {
+        console.warn(`Detalhes do grupo (${groupId}) indisponíveis por permissão do Firestore.`);
+        callback(null);
+        return;
+      }
+      handleFirestoreError(error, OperationType.GET, `groups/${groupId}`);
+    }
   );
 }
 
@@ -259,7 +284,14 @@ export function subscribeGroupMembers(
       });
       callback(list);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, `groups/${groupId}/members`)
+    (error) => {
+      if (isFirestorePermissionDenied(error)) {
+        console.warn(`Membros do grupo (${groupId}) indisponíveis por permissão do Firestore.`);
+        callback([]);
+        return;
+      }
+      handleFirestoreError(error, OperationType.LIST, `groups/${groupId}/members`);
+    }
   );
 }
 
@@ -277,7 +309,14 @@ export function subscribeMyPendingGroupInvites(
         .sort((a, b) => b.createdAtMs - a.createdAtMs);
       callback(list);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'group_invites')
+    (error) => {
+      if (isFirestorePermissionDenied(error)) {
+        console.warn('Convites de grupo recebidos indisponíveis até publicar as regras de group_invites.');
+        callback([]);
+        return;
+      }
+      handleFirestoreError(error, OperationType.LIST, 'group_invites');
+    }
   );
 }
 
@@ -294,7 +333,14 @@ export function subscribeGroupInvitesByInviter(
         .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
       callback(list);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'group_invites')
+    (error) => {
+      if (isFirestorePermissionDenied(error)) {
+        console.warn('Convites de grupo enviados indisponíveis até publicar as regras de group_invites.');
+        callback([]);
+        return;
+      }
+      handleFirestoreError(error, OperationType.LIST, 'group_invites');
+    }
   );
 }
 
@@ -305,8 +351,8 @@ export async function acceptGroupInvite(params: {
   myAvatarColor?: string;
 }): Promise<void> {
   const { invite, myUid } = params;
-  const cleanName = (params.myName || invite.inviteeName || 'Você').trim().slice(0, 80);
-  const avatarColor = (params.myAvatarColor || '#0E7A34').slice(0, 20);
+  const cleanName = (params.myName || invite.inviteeName || '').trim().slice(0, 80) || 'Você';
+  const avatarColor = (params.myAvatarColor || '').trim().slice(0, 20) || '#0E7A34';
   const inviteId = `${invite.groupId}__${myUid}`;
 
   try {
@@ -366,16 +412,21 @@ export async function inviteUsersToGroup(params: {
   invitees: Array<{ uid: string; name: string }>;
 }): Promise<{ sentCount: number; alreadyPendingCount: number }> {
   const { group, inviterUid } = params;
-  const inviterName = (params.inviterName || 'Admin').trim().slice(0, 80);
+  const inviterName = (params.inviterName || '').trim().slice(0, 80) || 'Admin';
   let sentCount = 0;
   let alreadyPendingCount = 0;
 
   for (const inv of params.invitees) {
     const inviteeUid = inv.uid.trim();
-    if (!inviteeUid || inviteeUid === inviterUid || group.memberIds.includes(inviteeUid)) {
+    if (
+      !inviteeUid ||
+      inviteeUid === inviterUid ||
+      !/^[a-zA-Z0-9_-]+$/.test(inviteeUid) ||
+      group.memberIds.includes(inviteeUid)
+    ) {
       continue;
     }
-    const inviteeName = (inv.name || 'Contato').trim().slice(0, 80);
+    const inviteeName = (inv.name || '').trim().slice(0, 80) || 'Contato';
     const inviteId = `${group.groupId}__${inviteeUid}`;
     const inviteRef = doc(db, 'group_invites', inviteId);
     try {
@@ -608,7 +659,14 @@ export function subscribeGroupMessages(
         .map((entry) => entry.msg);
       callback(list);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, `groups/${groupId}/messages`)
+    (error) => {
+      if (isFirestorePermissionDenied(error)) {
+        console.warn(`Mensagens do grupo (${groupId}) indisponíveis por permissão do Firestore.`);
+        callback([]);
+        return;
+      }
+      handleFirestoreError(error, OperationType.LIST, `groups/${groupId}/messages`);
+    }
   );
 }
 
@@ -843,7 +901,14 @@ export function subscribeGroupPolls(
       });
       callback(map);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, `groups/${groupId}/polls`)
+    (error) => {
+      if (isFirestorePermissionDenied(error)) {
+        console.warn(`Enquetes do grupo (${groupId}) indisponíveis por permissão do Firestore.`);
+        callback({});
+        return;
+      }
+      handleFirestoreError(error, OperationType.LIST, `groups/${groupId}/polls`);
+    }
   );
 }
 
@@ -871,8 +936,14 @@ export function subscribePollVotes(
       });
       callback(list);
     },
-    (error) =>
-      handleFirestoreError(error, OperationType.LIST, `groups/${groupId}/polls/${pollId}/votes`)
+    (error) => {
+      if (isFirestorePermissionDenied(error)) {
+        console.warn(`Votos da enquete (${pollId}) indisponíveis por permissão do Firestore.`);
+        callback([]);
+        return;
+      }
+      handleFirestoreError(error, OperationType.LIST, `groups/${groupId}/polls/${pollId}/votes`);
+    }
   );
 }
 

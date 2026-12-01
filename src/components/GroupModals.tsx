@@ -31,7 +31,20 @@ import {
   toggleGroupMemberAdmin,
   updateGroupInfo,
 } from '../lib/groupService';
+import { formatUserFacingFirestoreError } from '../lib/firebase';
 import { getInitials } from '../lib/gradeParser';
+
+function formatGroupActionError(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  const lower = raw.toLowerCase();
+  if (
+    (lower.includes('permission') || lower.includes('insufficient')) &&
+    (lower.includes('groups') || lower.includes('group_invites'))
+  ) {
+    return 'As regras de Grupos e Convites ainda não foram publicadas no Firestore deste projeto. Publique o arquivo de regras no Console do Firebase (Firestore Database → Regras) e tente novamente.';
+  }
+  return formatUserFacingFirestoreError(err, fallback);
+}
 
 export interface InvitableUserOption {
   uid: string;
@@ -151,7 +164,7 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
       onGroupCreated(groupId, inviteCount);
       onClose();
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Não foi possível criar o grupo.';
+      const message = formatGroupActionError(err, 'Não foi possível criar o grupo.');
       setErrorMsg(message);
       onNotify?.(message);
     } finally {
@@ -201,7 +214,7 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
               required
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="Ex.: Revendedores Centro, Família, Compras"
+              placeholder="Ex.: Vendedores Centro, Família, Compras"
               className="mt-1 w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-[#0E7A34]"
             />
           </div>
@@ -371,8 +384,8 @@ export const GroupInvitesModal: React.FC<GroupInvitesModalProps> = ({
       onNotify?.(`Você entrou no grupo "${inv.groupName}".`);
       onAcceptedGroup(inv.groupId);
       onClose();
-    } catch {
-      onNotify?.('Não foi possível aceitar o convite agora.');
+    } catch (err) {
+      onNotify?.(formatGroupActionError(err, 'Não foi possível aceitar o convite agora.'));
     } finally {
       setBusyId(null);
     }
@@ -384,8 +397,8 @@ export const GroupInvitesModal: React.FC<GroupInvitesModalProps> = ({
     try {
       await declineGroupInvite(inv.inviteId);
       onNotify?.(`Convite para "${inv.groupName}" recusado.`);
-    } catch {
-      onNotify?.('Não foi possível recusar o convite agora.');
+    } catch (err) {
+      onNotify?.(formatGroupActionError(err, 'Não foi possível recusar o convite agora.'));
     } finally {
       setBusyId(null);
     }
@@ -397,8 +410,8 @@ export const GroupInvitesModal: React.FC<GroupInvitesModalProps> = ({
     try {
       await cancelGroupInvite(inv.inviteId);
       onNotify?.(`Convite para ${inv.inviteeName} cancelado.`);
-    } catch {
-      onNotify?.('Não foi possível cancelar este convite agora.');
+    } catch (err) {
+      onNotify?.(formatGroupActionError(err, 'Não foi possível cancelar este convite agora.'));
     } finally {
       setBusyId(null);
     }
@@ -694,8 +707,8 @@ export const GroupInfoModal: React.FC<GroupInfoModalProps> = ({
       } else if (res.alreadyPendingCount > 0) {
         onNotify?.('Essas pessoas já possuem um convite pendente para este grupo.');
       }
-    } catch {
-      onNotify?.('Não foi possível enviar os convites agora.');
+    } catch (err) {
+      onNotify?.(formatGroupActionError(err, 'Não foi possível enviar os convites agora.'));
     } finally {
       setBusy(false);
     }
@@ -716,7 +729,9 @@ export const GroupInfoModal: React.FC<GroupInfoModalProps> = ({
           : `${member.displayName} agora é administrador.`
       );
     } catch (err) {
-      onNotify?.(err instanceof Error ? err.message : 'Não foi possível alterar permissão.');
+      onNotify?.(
+        formatGroupActionError(err, 'Não foi possível alterar permissão.')
+      );
     } finally {
       setBusy(false);
     }
