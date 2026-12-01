@@ -154,7 +154,7 @@ export const SplitBreakdownCard: React.FC<SplitBreakdownCardProps> = ({
                 </strong>{' '}
                 pedidos abaixo de {formatBRL(MINIMUM_FEE_THRESHOLD_BRL)} somam o piso bruto de{' '}
                 {formatBRL(PIX_MIN_GROSS_BRL)} no Pix (R$ 5,00 líquido + R$ 1,99 Pix). No Cartão de
-                Crédito, soma-se 8,5% ({formatBRL(breakdown.platformGrossFee)}) e os custos do
+                Crédito, soma-se 5% ({formatBRL(breakdown.platformGrossFee)}) e os custos do
                 cartão ao comprador.
               </>
             )}
@@ -191,7 +191,7 @@ export const SplitBreakdownCard: React.FC<SplitBreakdownCardProps> = ({
                 ? breakdown.paymentMethod === 'pix'
                   ? 'piso bruto R$ 6,99'
                   : 'mínimo R$ 5,00'
-                : '8,5%'}
+                : '5%'}
               )
             </span>
             <span className="font-mono font-bold text-slate-900 tabular-nums">

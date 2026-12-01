@@ -1558,7 +1558,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                           ? paymentMethod === 'pix'
                             ? 'mínima Pix'
                             : 'mínima'
-                          : '8,5%'}
+                          : '5%'}
                         )
                       </span>
                       <span className="font-mono font-semibold text-slate-700 tabular-nums">

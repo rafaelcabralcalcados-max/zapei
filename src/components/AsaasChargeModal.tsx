@@ -376,7 +376,7 @@ export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
                 )}
                 <div className="flex items-center justify-between py-2">
                   <span className="text-slate-600">
-                    Taxa ChatFi ({breakdown.minimumRuleApplied ? 'tarifa mínima' : '8,5%'})
+                    Taxa ChatFi ({breakdown.minimumRuleApplied ? 'tarifa mínima' : '5%'})
                   </span>
                   <span className="font-mono font-bold text-slate-900 tabular-nums">
                     {formatBRL(breakdown.platformGrossFee)}

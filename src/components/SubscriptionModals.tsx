@@ -191,7 +191,7 @@ export const CommercialTrialModal: React.FC<CommercialTrialModalProps> = ({
           <span>
             {isFactory
               ? 'Seu painel já abre pronto para anunciar itens de qualquer categoria com foto, preço e detalhes sob medida.'
-              : 'Seu painel já abre pronto para conectar anunciantes e fábricas parceiras, calcular sua margem automaticamente e acompanhar vendas e ganhos na sua vitrine.'}
+              : 'Seu painel já abre pronto para conectar anunciantes e fábricas parceiras, montar sua vitrine com cálculo automático de comissão e controlar seus ganhos — separando o valor do anunciante da sua margem para ajudar a evitar que o preço do produto sobrecarregue o seu faturamento.'}
           </span>
         </div>
 

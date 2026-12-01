@@ -8,20 +8,20 @@ import type {
 /**
  * ChatFi Payment Split & Asaas Fee Constants
  *
- * 1) Platform commission: 8.5% over total order value.
+ * 1) Platform commission: 5% over total order value.
  *    Minimum guaranteed net return for ChatFi: R$ 5.00.
  *    On Pix: automatically adds Asaas gateway fee (R$ 1.99),
- *    resulting in a gross floor of R$ 6.99 for orders below R$ 82.25.
+ *    resulting in a gross floor of R$ 6.99 for orders below R$ 139.80.
  * 2) Credit Card (1x..12x): passes all card processing MDR + fixed fee + installment
  *    interest 100% through to the final buyer via gross-up, preserving the net
- *    amounts for Manufacturer, Reseller, and ChatFi's 8.5% (min R$ 5.00).
+ *    amounts for Manufacturer, Reseller, and ChatFi's 5% (min R$ 5.00).
  */
-export const CHATFI_COMMISSION_RATE = 0.085;
+export const CHATFI_COMMISSION_RATE = 0.05;
 export const CHATFI_MIN_NET_BRL = 5.0;
 export const PIX_GATEWAY_FEE_BRL = 1.99;
 export const PIX_MIN_GROSS_BRL = 6.99;
-export const MINIMUM_FEE_THRESHOLD_BRL = 82.25;
-export const CARD_MIN_THRESHOLD_BRL = 58.83;
+export const MINIMUM_FEE_THRESHOLD_BRL = 139.8;
+export const CARD_MIN_THRESHOLD_BRL = 100.0;
 
 export const CARD_FIXED_FEE_BRL = 0.49;
 export const CARD_INSTALLMENT_MONTHLY_RATE = 0.0149;
