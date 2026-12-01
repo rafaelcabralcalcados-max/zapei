@@ -79,7 +79,7 @@ service cloud.firestore {
           'commercialMode', 'manufacturerActivated', 'resellerActivated',
           'hasStorefront', 'storefrontName', 'storefrontPrivacy', 'factoryName', 'asaasWalletId', 'anchorDiscountPercent',
           'deliveryPolicyType', 'deliveryPolicyValue', 'deliveryPolicyPickup', 'deliveryPolicyLabel',
-          'subscriptionStatus', 'trialEndsAt', 'virtualLine', 'authMethod', 'cpfVerified',
+          'subscriptionStatus', 'trialEndsAt', 'subscriptionEndsAt', 'lastPlanPaymentAt', 'virtualLine', 'authMethod', 'cpfVerified',
           'ratingAverage', 'ratingCount', 'lastRatingReviewId',
           'commercialBanned', 'commercialBanReason', 'commercialBanAtMs',
           'isOnline', 'lastSeenAt', 'showOnlineStatus', 'showLastSeen',
@@ -107,6 +107,8 @@ service cloud.firestore {
         && (!('deliveryPolicyLabel' in data) || (data.deliveryPolicyLabel is string && data.deliveryPolicyLabel.size() <= 160))
         && data.subscriptionStatus in ['free', 'trial', 'active', 'expired']
         && (!('trialEndsAt' in data) || (data.trialEndsAt is number && data.trialEndsAt >= 0))
+        && (!('subscriptionEndsAt' in data) || (data.subscriptionEndsAt is number && data.subscriptionEndsAt >= 0))
+        && (!('lastPlanPaymentAt' in data) || (data.lastPlanPaymentAt is number && data.lastPlanPaymentAt >= 0))
         && (!('virtualLine' in data) || (data.virtualLine is string && data.virtualLine.size() <= 24))
         && (!('authMethod' in data) || data.authMethod in ['phone', 'cpf'])
         && (!('cpfVerified' in data) || data.cpfVerified is bool)
@@ -753,7 +755,7 @@ service cloud.firestore {
               'commercialMode', 'manufacturerActivated', 'resellerActivated',
               'hasStorefront', 'storefrontName', 'storefrontPrivacy', 'factoryName', 'asaasWalletId', 'anchorDiscountPercent',
               'deliveryPolicyType', 'deliveryPolicyValue', 'deliveryPolicyPickup', 'deliveryPolicyLabel',
-              'subscriptionStatus', 'trialEndsAt', 'virtualLine', 'authMethod', 'cpfVerified',
+              'subscriptionStatus', 'trialEndsAt', 'subscriptionEndsAt', 'lastPlanPaymentAt', 'virtualLine', 'authMethod', 'cpfVerified',
               'commercialBanned', 'commercialBanReason', 'commercialBanAtMs',
               'isOnline', 'lastSeenAt', 'showOnlineStatus', 'showLastSeen',
               'resellerReleasePreference', 'resellerReleaseNote', 'defaultCarrierDeadlineDays',
@@ -770,6 +772,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'commercialBanned', 'commercialBanReason', 'commercialBanAtMs',
               'commercialMode', 'hasStorefront', 'subscriptionStatus', 'trialEndsAt',
+              'subscriptionEndsAt', 'lastPlanPaymentAt',
               'updatedAt'
             ]))
         );

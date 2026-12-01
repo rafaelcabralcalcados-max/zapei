@@ -119,12 +119,12 @@ export const FAQ_PROFILE_TABS: Array<{
   },
   {
     id: 'reseller',
-    label: 'Vendedores',
+    label: 'Comissão',
     subtitle: 'Margem de lucro, preço De / Por e Split Asaas',
   },
   {
     id: 'manufacturer',
-    label: 'Anunciantes / Fabricantes',
+    label: 'Anuncie',
     subtitle: 'Anúncios por categoria, estoque, entregas e recebimento',
   },
 ];

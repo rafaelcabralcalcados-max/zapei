@@ -111,6 +111,7 @@ import {
   getResellerReleaseOptionMeta,
 } from './orderAgreement';
 import { formatPhoneDisplay, hashPhoneNumber } from './phoneUtils';
+import { evaluateSubscriptionCycle } from './subscriptionPlanUtils';
 
 export const firebaseConfig = {
   apiKey: appletConfig.apiKey || '',
@@ -398,6 +399,8 @@ export async function registerOrUpdateUserProfile(params: {
   factoryPolicy?: MinimumDeliveryPolicy;
   subscriptionStatus?: SubscriptionStatus;
   trialEndsAt?: number;
+  subscriptionEndsAt?: number;
+  lastPlanPaymentAt?: number;
   favoriteGrades?: FavoriteGrade[];
   showOnlineStatus?: boolean;
   showLastSeen?: boolean;
@@ -537,8 +540,16 @@ export async function registerOrUpdateUserProfile(params: {
   ).slice(0, 80);
   const resolvedTrialEndsAt =
     params.trialEndsAt !== undefined
-      ? params.trialEndsAt
+      ? Math.max(0, Math.floor(params.trialEndsAt))
       : Number(existingPubData?.trialEndsAt ?? 0) || 0;
+  const resolvedSubscriptionEndsAt =
+    params.subscriptionEndsAt !== undefined
+      ? Math.max(0, Math.floor(params.subscriptionEndsAt))
+      : Number(existingPubData?.subscriptionEndsAt ?? 0) || 0;
+  const resolvedLastPlanPaymentAt =
+    params.lastPlanPaymentAt !== undefined
+      ? Math.max(0, Math.floor(params.lastPlanPaymentAt))
+      : Number(existingPubData?.lastPlanPaymentAt ?? 0) || 0;
   const resolvedAvatarColor = (
     params.avatarColor ??
     (existingPubData?.avatarColor ? String(existingPubData.avatarColor) : '#0E7A34')
@@ -608,6 +619,8 @@ export async function registerOrUpdateUserProfile(params: {
     deliveryPolicyLabel: policy.label.slice(0, 160),
     subscriptionStatus: subStatus,
     trialEndsAt: resolvedTrialEndsAt,
+    subscriptionEndsAt: resolvedSubscriptionEndsAt,
+    lastPlanPaymentAt: resolvedLastPlanPaymentAt,
     authMethod: resolvedAuthMethod,
     showOnlineStatus: resolvedShowOnline,
     showLastSeen: resolvedShowLastSeen,
@@ -889,14 +902,17 @@ function buildUserProfileFromDocs(
 ): UserProfile | null {
   if (!publicData || !privateData) return null;
 
-  const trialEndsAt = Number(publicData.trialEndsAt ?? 0);
-  const daysLeft =
-    trialEndsAt > 0
-      ? Math.max(0, Math.ceil((trialEndsAt - Date.now()) / (1000 * 60 * 60 * 24)))
-      : 0;
+  const trialEndsAt = Number(publicData.trialEndsAt ?? 0) || 0;
+  const subscriptionEndsAt = Number(publicData.subscriptionEndsAt ?? 0) || 0;
+  const lastPlanPaymentAt = Number(publicData.lastPlanPaymentAt ?? 0) || 0;
   const rawSub = (publicData.subscriptionStatus as SubscriptionStatus) ?? 'free';
-  const effectiveSub: SubscriptionStatus =
-    rawSub === 'trial' && trialEndsAt > 0 && Date.now() > trialEndsAt ? 'expired' : rawSub;
+  const cycle = evaluateSubscriptionCycle({
+    rawStatus: rawSub,
+    subscriptionEndsAt,
+    trialEndsAt,
+  });
+  const effectiveSub: SubscriptionStatus = cycle.effectiveStatus;
+  const trialDaysLeft = rawSub === 'trial' ? cycle.daysLeft : 0;
 
   const virtualLine = publicData.virtualLine
     ? String(publicData.virtualLine)
@@ -937,8 +953,13 @@ function buildUserProfileFromDocs(
     resellerActivated: Boolean(publicData.resellerActivated),
     hasStorefront: commercialBanned ? false : Boolean(publicData.hasStorefront),
     subscriptionStatus: effectiveSub,
+    rawSubscriptionStatus: rawSub,
     trialEndsAt,
-    trialDaysLeft: daysLeft,
+    trialDaysLeft,
+    subscriptionEndsAt,
+    lastPlanPaymentAt,
+    planDaysLeft: cycle.daysLeft,
+    planDueToday: cycle.isDueToday,
     storefrontName: String(publicData.storefrontName ?? ''),
     storefrontPrivacy: (publicData.storefrontPrivacy as 'open' | 'approved') ?? 'open',
     factoryName: String(publicData.factoryName ?? ''),
@@ -3441,6 +3462,11 @@ export async function fetchPublicUserStorefront(uid: string): Promise<{
     if (!snap.exists()) return null;
     const d = snap.data();
     const commercialBanned = Boolean(d.commercialBanned);
+    const subCycle = evaluateSubscriptionCycle({
+      rawStatus: (d.subscriptionStatus as SubscriptionStatus) ?? 'free',
+      subscriptionEndsAt: typeof d.subscriptionEndsAt === 'number' ? d.subscriptionEndsAt : 0,
+      trialEndsAt: typeof d.trialEndsAt === 'number' ? d.trialEndsAt : 0,
+    });
     return {
       uid,
       displayName: String(d.displayName || ''),
@@ -3462,7 +3488,7 @@ export async function fetchPublicUserStorefront(uid: string): Promise<{
         allowCounterPickup: Boolean(d.deliveryPolicyPickup ?? false),
         label: String(d.deliveryPolicyLabel || ''),
       },
-      subscriptionStatus: (d.subscriptionStatus as SubscriptionStatus) ?? 'free',
+      subscriptionStatus: subCycle.effectiveStatus,
       ratingAverage: Number(d.ratingAverage ?? 0) || 0,
       ratingCount: Math.max(0, Math.round(Number(d.ratingCount ?? 0) || 0)),
       commercialBanned,
@@ -5726,10 +5752,17 @@ export function subscribeAllUsersForAdmin(
         const createdAtTs = d.createdAt as Timestamp | undefined;
         const updatedAtTs = d.updatedAt as Timestamp | undefined;
         const trialEndsAt = typeof d.trialEndsAt === 'number' ? d.trialEndsAt : 0;
-        const trialDaysLeft =
-          trialEndsAt > nowMs
-            ? Math.max(0, Math.ceil((trialEndsAt - nowMs) / (1000 * 60 * 60 * 24)))
-            : 0;
+        const subscriptionEndsAt =
+          typeof d.subscriptionEndsAt === 'number' ? d.subscriptionEndsAt : 0;
+        const lastPlanPaymentAt =
+          typeof d.lastPlanPaymentAt === 'number' ? d.lastPlanPaymentAt : 0;
+        const rawSub = (d.subscriptionStatus as SubscriptionStatus) ?? 'free';
+        const cycle = evaluateSubscriptionCycle({
+          rawStatus: rawSub,
+          subscriptionEndsAt,
+          trialEndsAt,
+          nowMs,
+        });
         const name = String(d.displayName || 'Usuário ChatFi');
         return {
           uid: docSnap.id,
@@ -5747,9 +5780,14 @@ export function subscribeAllUsersForAdmin(
           hasStorefront: Boolean(d.hasStorefront),
           storefrontName: String(d.storefrontName || ''),
           factoryName: String(d.factoryName || ''),
-          subscriptionStatus: (d.subscriptionStatus as SubscriptionStatus) ?? 'free',
+          subscriptionStatus: cycle.effectiveStatus,
+          rawSubscriptionStatus: rawSub,
           trialEndsAt,
-          trialDaysLeft,
+          trialDaysLeft: rawSub === 'trial' ? cycle.daysLeft : 0,
+          subscriptionEndsAt,
+          lastPlanPaymentAt,
+          planDaysLeft: cycle.daysLeft,
+          planDueToday: cycle.isDueToday,
           ratingAverage: typeof d.ratingAverage === 'number' ? d.ratingAverage : 0,
           ratingCount: typeof d.ratingCount === 'number' ? d.ratingCount : 0,
           commercialBanned: Boolean(d.commercialBanned),
@@ -6099,17 +6137,39 @@ export function subscribeAllPaymentsForAdmin(
   );
 }
 
+export async function persistExpiredSubscriptionStatus(uid: string): Promise<void> {
+  if (!uid) return;
+  try {
+    // Storefront protection: only updates subscriptionStatus to 'expired'; NEVER deletes or wipes any storefront.
+    await updateDoc(doc(db, 'users', uid), {
+      subscriptionStatus: 'expired',
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Best-effort sync; client-side evaluation already enforces expired status immediately
+  }
+}
+
 export async function updateUserPlanByAdmin(params: {
   targetUid: string;
   subscriptionStatus: SubscriptionStatus;
   trialEndsAt: number;
+  subscriptionEndsAt?: number;
+  lastPlanPaymentAt?: number;
 }): Promise<void> {
   try {
-    await updateDoc(doc(db, 'users', params.targetUid), {
+    const patch: Record<string, unknown> = {
       subscriptionStatus: params.subscriptionStatus,
       trialEndsAt: Math.max(0, Math.floor(params.trialEndsAt)),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (params.subscriptionEndsAt !== undefined) {
+      patch.subscriptionEndsAt = Math.max(0, Math.floor(params.subscriptionEndsAt));
+    }
+    if (params.lastPlanPaymentAt !== undefined) {
+      patch.lastPlanPaymentAt = Math.max(0, Math.floor(params.lastPlanPaymentAt));
+    }
+    await updateDoc(doc(db, 'users', params.targetUid), patch);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `users/${params.targetUid}`);
   }

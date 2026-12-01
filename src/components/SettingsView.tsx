@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   Clock,
   Copy,
@@ -17,6 +18,7 @@ import {
 } from 'lucide-react';
 import type { PolicyConsentRecord } from '../lib/policyConsent';
 import { sanitizeStatusMessage } from '../lib/presenceUtils';
+import { evaluateSubscriptionCycle, formatPlanDatePtBr } from '../lib/subscriptionPlanUtils';
 import type { CommercialMode, ConnectedDevice, UserProfile } from '../types/zapei';
 import { AppearanceSettingsCard } from './AppearanceSettingsCard';
 import { BackupAndExportCard } from './BackupAndExportCard';
@@ -394,27 +396,98 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </p>
           </div>
 
-          {(profile.manufacturerActivated || profile.resellerActivated) && (
-            <button
-              type="button"
-              onClick={onOpenBilling}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-800 hover:bg-slate-100"
-            >
-              <CreditCard className="h-4 w-4 text-[#0E7A34]" />
-              {profile.subscriptionStatus === 'active'
-                ? 'Plano Ativo — R$ 59,90/mês'
-                : profile.subscriptionStatus === 'trial'
-                  ? `Teste: ${profile.trialDaysLeft} dias restantes`
-                  : 'Vitrine Pausada — Renovar'}
-            </button>
-          )}
+          {(profile.manufacturerActivated || profile.resellerActivated) && (() => {
+            const planCycle = evaluateSubscriptionCycle({
+              rawStatus: profile.rawSubscriptionStatus ?? profile.subscriptionStatus,
+              subscriptionEndsAt: profile.subscriptionEndsAt,
+              trialEndsAt: profile.trialEndsAt,
+            });
+            return (
+              <button
+                type="button"
+                onClick={onOpenBilling}
+                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold ${
+                  planCycle.isDueToday
+                    ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                    : planCycle.effectiveStatus === 'expired'
+                      ? 'border-orange-300 bg-orange-50 text-orange-900 hover:bg-orange-100'
+                      : 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100'
+                }`}
+              >
+                <CreditCard className="h-4 w-4 text-[#0E7A34]" />
+                {planCycle.isDueToday
+                  ? `Plano vence hoje (${formatPlanDatePtBr(planCycle.endsAt)}) — Renovar`
+                  : planCycle.effectiveStatus === 'active'
+                    ? planCycle.endsAt > 0
+                      ? `Plano Ativo · ${planCycle.daysLeft}d (até ${formatPlanDatePtBr(planCycle.endsAt)})`
+                      : 'Plano Ativo — R$ 59,90/mês'
+                    : planCycle.effectiveStatus === 'trial'
+                      ? `Teste: ${planCycle.daysLeft} dias restantes`
+                      : 'Plano Expirado — Renovar +30d'}
+              </button>
+            );
+          })()}
         </div>
+
+        {(profile.manufacturerActivated || profile.resellerActivated) &&
+          (() => {
+            const planCycle = evaluateSubscriptionCycle({
+              rawStatus: profile.rawSubscriptionStatus ?? profile.subscriptionStatus,
+              subscriptionEndsAt: profile.subscriptionEndsAt,
+              trialEndsAt: profile.trialEndsAt,
+            });
+            if (planCycle.isDueToday) {
+              return (
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                    <span>
+                      <strong>
+                        Seu plano vence hoje ({formatPlanDatePtBr(planCycle.endsAt)})
+                      </strong>{' '}
+                      e expira amanhã ({formatPlanDatePtBr(planCycle.expiresAt)}). Renove agora
+                      para estender +30 dias a partir do vencimento atual sem pausar sua vitrine.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenBilling}
+                    className="shrink-0 rounded-lg bg-amber-600 px-3 py-1.5 font-semibold text-white hover:bg-amber-700"
+                  >
+                    Renovar +30 dias
+                  </button>
+                </div>
+              );
+            }
+            if (planCycle.effectiveStatus === 'expired') {
+              return (
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between rounded-xl border border-orange-200 bg-orange-50 p-3.5 text-xs text-orange-950">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-orange-600" />
+                    <span>
+                      <strong>Seu plano comercial expirou.</strong> Sua vitrine permanece salva e
+                      nunca é apagada automaticamente — renove para reativar imediatamente por +30
+                      dias.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenBilling}
+                    className="shrink-0 rounded-lg bg-[#F97316] px-3 py-1.5 font-semibold text-white hover:bg-orange-600"
+                  >
+                    Reativar +30 dias
+                  </button>
+                </div>
+              );
+            }
+            return null;
+          })()}
 
         {profile.commercialBanned && (
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs font-bold text-slate-900">
-                Modos Anunciante / Fabricante e Vendedor temporariamente suspensos
+                Modos Anuncie e Comissão temporariamente suspensos
               </p>
               <span className="rounded-md bg-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
                 Restrição comercial ativa
@@ -423,7 +496,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <p className="text-xs leading-relaxed text-slate-600">
               {profile.commercialBanReason
                 ? `Motivo registrado: ${profile.commercialBanReason}. `
-                : 'O acesso aos modos Anunciante / Fabricante e Vendedor foi suspenso após ocorrência de entrega em apuração. '}
+                : 'O acesso aos modos Anuncie e Comissão foi suspenso após ocorrência de entrega em apuração. '}
               Suas conversas, chamadas de voz/vídeo, agenda e compras pessoais continuam funcionando normalmente.
             </p>
             {(onOpenCommercialAppeal || onOpenHelp) && (
@@ -489,7 +562,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 )}
               </div>
               <h3 className="mt-3 text-sm font-bold text-slate-900">
-                Sou Anunciante / Fabricante
+                Anuncie
               </h3>
               <p className="mt-1 text-xs leading-relaxed text-slate-600">
                 Anuncie produtos de qualquer categoria (veículos, eletrônicos, roupas, calçados, casa e geral), controle estoque e gerencie vendas.
@@ -524,10 +597,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 )}
               </div>
               <h3 className="mt-3 text-sm font-bold text-slate-900">
-                Sou Vendedor
+                Comissão
               </h3>
               <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                Conexão direta com fábricas, vitrine personalizada, precificação automática por margem e controle financeiro integrado.
+                Ganhe comissão vendendo produtos de anunciantes e fábricas parceiras na sua vitrine personalizada, com cálculo automático de margem e acompanhamento de vendas e ganhos.
               </p>
             </div>
             <span className="mt-3 text-xs font-bold text-[#0E7A34]">
@@ -560,7 +633,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               className="h-11 w-full rounded-xl bg-[#0E7A34] text-xs font-semibold text-white hover:bg-[#0B5D27]"
             >
               Abrir Painel{' '}
-              {profile.commercialMode === 'manufacturer' ? 'do Anunciante' : 'do Vendedor'}
+              {profile.commercialMode === 'manufacturer' ? 'Anuncie' : 'Comissão'}
             </button>
           </div>
         )}
@@ -610,7 +683,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 Central de Ajuda e Suporte
               </h3>
               <p className="mt-0.5 text-xs text-slate-500">
-                Tire dúvidas por perfil (Comprador, Vendedor ou Anunciante / Fabricante), abra chamados ou fale diretamente com o Suporte Oficial ChatFi.
+                Tire dúvidas por perfil (Comprador, Comissão ou Anuncie), abra chamados ou fale diretamente com o Suporte Oficial ChatFi.
                 {openTicketCount > 0 && (
                   <span className="font-semibold text-[#0E7A34]">
                     {' '}· {openTicketCount} chamado(s) em andamento

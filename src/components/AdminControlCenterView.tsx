@@ -50,6 +50,13 @@ import {
   OFFICIAL_SUPPORT_EMAIL,
   OFFICIAL_SUPPORT_VIRTUAL_LINE,
 } from '../lib/supportConfig';
+import {
+  computeNext30DayPlanEndMs,
+  computeNext30DayTrialEndMs,
+  endOfYesterdayMs,
+  evaluateSubscriptionCycle,
+  formatPlanDatePtBr,
+} from '../lib/subscriptionPlanUtils';
 
 type AdminSectionTab = 'accounts' | 'payments' | 'solutions' | 'bans';
 
@@ -68,6 +75,8 @@ interface AdminControlCenterViewProps {
     targetUid: string;
     subscriptionStatus: SubscriptionStatus;
     trialEndsAt: number;
+    subscriptionEndsAt?: number;
+    lastPlanPaymentAt?: number;
   }) => Promise<void>;
   onUpdateSupportTicket: (params: {
     ticketId: string;
@@ -126,8 +135,8 @@ const SUBSCRIPTION_STYLE: Record<SubscriptionStatus, string> = {
 
 const ROLE_LABEL: Record<CommercialMode, string> = {
   buyer: 'Comprador',
-  manufacturer: 'Anunciante / Fabricante',
-  reseller: 'Vendedor',
+  manufacturer: 'Anuncie',
+  reseller: 'Comissão',
 };
 
 const ORDER_STATUS_LABEL: Record<OrderStatus, string> = {
@@ -188,10 +197,12 @@ export function AdminControlCenterView({
   // Accounts filters
   const [accountSearch, setAccountSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | CommercialMode>('all');
-  const [planFilter, setPlanFilter] = useState<'all' | SubscriptionStatus>('all');
+  const [planFilter, setPlanFilter] = useState<'all' | SubscriptionStatus | 'due_today'>('all');
+  const [numberTypeFilter, setNumberTypeFilter] = useState<'all' | 'virtual' | 'real'>('all');
   const [complianceFilter, setComplianceFilter] = useState<
     'all' | 'cpf_verified' | 'no_cpf' | 'banned'
   >('all');
+  const [clockTick, setClockTick] = useState(() => Date.now());
 
   // Payments / Orders filters
   const [orderSearch, setOrderSearch] = useState('');
@@ -252,6 +263,20 @@ export function AdminControlCenterView({
     }
   };
 
+  // Zero-cost local calendar tick so due-today / next-day expiration updates automatically in UI
+  useEffect(() => {
+    const refreshClock = () => setClockTick(Date.now());
+    const timer = window.setInterval(refreshClock, 5 * 60 * 1000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') refreshClock();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
   const enrichedUsers = useMemo(() => {
     return users.map((u) => {
       const priv = privateContacts[u.uid];
@@ -264,35 +289,48 @@ export function AdminControlCenterView({
       const realPhoneRaw = !privPhoneIsVirtual ? rawPrivPhone : '';
       const resolvedPhone = realPhoneRaw ? formatPhoneDisplay(realPhoneRaw) : undefined;
       const resolvedEmail = (priv?.email || u.email || '').trim() || undefined;
+      const cycle = evaluateSubscriptionCycle({
+        rawStatus: u.rawSubscriptionStatus ?? u.subscriptionStatus,
+        subscriptionEndsAt: u.subscriptionEndsAt,
+        trialEndsAt: u.trialEndsAt,
+        nowMs: clockTick,
+      });
       return {
         ...u,
         virtualLine: resolvedVirtualLine,
         phone: resolvedPhone,
         email: resolvedEmail,
+        subscriptionStatus: cycle.effectiveStatus,
+        planDaysLeft: cycle.daysLeft,
+        planDueToday: cycle.isDueToday,
+        trialDaysLeft: cycle.effectiveStatus === 'trial' ? cycle.daysLeft : u.trialDaysLeft,
       };
     });
-  }, [users, privateContacts]);
+  }, [users, privateContacts, clockTick]);
 
   // --- KPIs (zero extra reads — derived strictly from loaded admin state) ---
   const kpis = useMemo(() => {
-    const nowMs = Date.now();
-    const totalUsers = users.length;
+    const nowMs = clockTick;
+    const totalUsers = enrichedUsers.length;
     const activeAccounts = totalUsers;
-    const newAccounts7d = users.filter(
+    const newAccounts7d = enrichedUsers.filter(
       (u) => u.createdAtMs > 0 && nowMs - u.createdAtMs <= 7 * 24 * 60 * 60 * 1000
     ).length;
-    const onlineNowCount = users.filter(
+    const onlineNowCount = enrichedUsers.filter(
       (u) =>
         Boolean(u.isOnline) &&
         (!u.lastSeenAt || nowMs - u.lastSeenAt <= 10 * 60 * 1000)
     ).length;
-    const activeStorefronts = users.filter((u) => u.hasStorefront && !u.commercialBanned).length;
-    const cpfVerifiedCount = users.filter((u) => u.cpfVerified).length;
-    const commercialAccounts = users.filter((u) => u.commercialMode !== 'buyer').length;
-    const activePlans = users.filter((u) => u.subscriptionStatus === 'active').length;
-    const trialPlans = users.filter((u) => u.subscriptionStatus === 'trial').length;
-    const expiredPlans = users.filter((u) => u.subscriptionStatus === 'expired').length;
-    const freePlans = users.filter((u) => u.subscriptionStatus === 'free').length;
+    const activeStorefronts = enrichedUsers.filter(
+      (u) => u.hasStorefront && !u.commercialBanned
+    ).length;
+    const cpfVerifiedCount = enrichedUsers.filter((u) => u.cpfVerified).length;
+    const commercialAccounts = enrichedUsers.filter((u) => u.commercialMode !== 'buyer').length;
+    const activePlans = enrichedUsers.filter((u) => u.subscriptionStatus === 'active').length;
+    const dueTodayPlans = enrichedUsers.filter((u) => Boolean(u.planDueToday)).length;
+    const trialPlans = enrichedUsers.filter((u) => u.subscriptionStatus === 'trial').length;
+    const expiredPlans = enrichedUsers.filter((u) => u.subscriptionStatus === 'expired').length;
+    const freePlans = enrichedUsers.filter((u) => u.subscriptionStatus === 'free').length;
 
     const nonCancelledOrders = orders.filter((o) => o.status !== 'cancelled');
     const totalOrderVolume = nonCancelledOrders.reduce(
@@ -329,7 +367,7 @@ export function AdminControlCenterView({
     for (const b of commercialBans) {
       if (b.status === 'active' && b.targetUid) activeBannedUids.add(b.targetUid);
     }
-    for (const u of users) {
+    for (const u of enrichedUsers) {
       if (u.commercialBanned) activeBannedUids.add(u.uid);
     }
 
@@ -342,6 +380,7 @@ export function AdminControlCenterView({
       cpfVerifiedCount,
       commercialAccounts,
       activePlans,
+      dueTodayPlans,
       trialPlans,
       expiredPlans,
       freePlans,
@@ -358,7 +397,7 @@ export function AdminControlCenterView({
       openCasesTotal: openTickets + openReports,
       activeBansCount: activeBannedUids.size,
     };
-  }, [users, orders, supportTickets, deliveryReports, commercialBans]);
+  }, [enrichedUsers, orders, supportTickets, deliveryReports, commercialBans, clockTick]);
 
   // --- Filtered Accounts ---
   const filteredAccounts = useMemo(() => {
@@ -366,7 +405,12 @@ export function AdminControlCenterView({
     const qDigits = normalizePhoneDigits(accountSearch);
     return enrichedUsers.filter((u) => {
       if (roleFilter !== 'all' && u.commercialMode !== roleFilter) return false;
-      if (planFilter !== 'all' && u.subscriptionStatus !== planFilter) return false;
+      if (planFilter === 'due_today' && !u.planDueToday) return false;
+      if (planFilter !== 'all' && planFilter !== 'due_today' && u.subscriptionStatus !== planFilter) {
+        return false;
+      }
+      if (numberTypeFilter === 'virtual' && !u.virtualLine) return false;
+      if (numberTypeFilter === 'real' && Boolean(u.virtualLine)) return false;
       if (complianceFilter === 'cpf_verified' && !u.cpfVerified) return false;
       if (complianceFilter === 'no_cpf' && u.cpfVerified) return false;
       if (complianceFilter === 'banned' && !u.commercialBanned) return false;
@@ -383,7 +427,7 @@ export function AdminControlCenterView({
         u.uid.toLowerCase().includes(q)
       );
     });
-  }, [enrichedUsers, accountSearch, roleFilter, planFilter, complianceFilter]);
+  }, [enrichedUsers, accountSearch, roleFilter, planFilter, numberTypeFilter, complianceFilter]);
 
   // --- Filtered Orders & Payments ---
   const paymentsByOrderId = useMemo(() => {
@@ -558,20 +602,47 @@ export function AdminControlCenterView({
     try {
       const nowMs = Date.now();
       let nextTrialEndsAt = user.trialEndsAt || 0;
-      if (nextStatus === 'trial') {
-        const base = Math.max(nowMs, user.trialEndsAt || 0);
-        nextTrialEndsAt = base + (extendDays ?? 30) * 24 * 60 * 60 * 1000;
+      let nextSubscriptionEndsAt = user.subscriptionEndsAt || 0;
+      let nextLastPlanPaymentAt: number | undefined;
+      let notice = `Plano de ${user.name} atualizado para ${SUBSCRIPTION_LABEL[nextStatus]}.`;
+
+      if (nextStatus === 'active') {
+        const wasValidActive = user.subscriptionStatus === 'active';
+        nextSubscriptionEndsAt = computeNext30DayPlanEndMs({
+          rawStatus: user.rawSubscriptionStatus ?? user.subscriptionStatus,
+          subscriptionEndsAt: user.subscriptionEndsAt,
+          nowMs,
+        });
+        nextLastPlanPaymentAt = nowMs;
+        notice = wasValidActive
+          ? `Plano de ${user.name} renovado (+30 dias) até ${formatPlanDatePtBr(nextSubscriptionEndsAt)}.`
+          : `Pagamento confirmado para ${user.name}: plano ativo por 30 dias até ${formatPlanDatePtBr(nextSubscriptionEndsAt)}.`;
+      } else if (nextStatus === 'trial') {
+        const days = extendDays ?? 30;
+        nextTrialEndsAt = computeNext30DayTrialEndMs(user.trialEndsAt, nowMs, days);
+        notice = `Trial de ${user.name} válido (+${days} dias) até ${formatPlanDatePtBr(nextTrialEndsAt)}.`;
       } else if (nextStatus === 'expired') {
-        nextTrialEndsAt = Math.min(user.trialEndsAt || nowMs - 1000, nowMs - 1000);
+        const yesterdayEnd = endOfYesterdayMs(nowMs);
+        nextTrialEndsAt = user.trialEndsAt ? Math.min(user.trialEndsAt, yesterdayEnd) : 0;
+        nextSubscriptionEndsAt = user.subscriptionEndsAt
+          ? Math.min(user.subscriptionEndsAt, yesterdayEnd)
+          : 0;
+        notice = `Plano de ${user.name} marcado como expirado (nenhuma vitrine foi apagada).`;
       } else if (nextStatus === 'free') {
         nextTrialEndsAt = 0;
+        nextSubscriptionEndsAt = 0;
       }
+
       await onUpdateUserPlan({
         targetUid: user.uid,
         subscriptionStatus: nextStatus,
         trialEndsAt: nextTrialEndsAt,
+        subscriptionEndsAt: nextSubscriptionEndsAt,
+        ...(nextLastPlanPaymentAt !== undefined
+          ? { lastPlanPaymentAt: nextLastPlanPaymentAt }
+          : {}),
       });
-      onNotify(`Plano de ${user.name} atualizado para ${SUBSCRIPTION_LABEL[nextStatus]}.`);
+      onNotify(notice);
     } catch {
       onNotify('Não foi possível atualizar o plano. Verifique suas permissões administrativas.');
     } finally {
@@ -703,9 +774,19 @@ export function AdminControlCenterView({
           )}</span></td>
             <td>${escapeHtml(ROLE_LABEL[u.commercialMode])}</td>
             <td>${escapeHtml(SUBSCRIPTION_LABEL[u.subscriptionStatus])}${
-            u.subscriptionStatus === 'trial' && u.trialEndsAt
-              ? `<br/><span class="muted">Até ${escapeHtml(formatDatePtBr(u.trialEndsAt))} (${u.trialDaysLeft}d)</span>`
-              : ''
+            u.subscriptionStatus === 'active' && u.subscriptionEndsAt
+              ? `<br/><span class="muted">${
+                  u.planDueToday
+                    ? `Vence hoje (${escapeHtml(formatDatePtBr(u.subscriptionEndsAt))})`
+                    : `Até ${escapeHtml(formatDatePtBr(u.subscriptionEndsAt))} (${u.planDaysLeft ?? 0}d)`
+                }</span>`
+              : u.subscriptionStatus === 'trial' && u.trialEndsAt
+                ? `<br/><span class="muted">${
+                    u.planDueToday
+                      ? `Vence hoje (${escapeHtml(formatDatePtBr(u.trialEndsAt))})`
+                      : `Até ${escapeHtml(formatDatePtBr(u.trialEndsAt))} (${u.planDaysLeft ?? u.trialDaysLeft}d)`
+                  }</span>`
+                : ''
           }</td>
             <td>${u.cpfVerified ? 'Verificado' : 'Pendente'}</td>
             <td>${u.ratingCount > 0 ? `${u.ratingAverage.toFixed(1)} ★ (${u.ratingCount})` : '—'}</td>
@@ -834,7 +915,9 @@ export function AdminControlCenterView({
     <div class="kpi">
       <div class="kpi-label">Planos</div>
       <div class="kpi-value">${kpis.activePlans} ativos</div>
-      <div class="kpi-sub">${kpis.trialPlans} trial · ${kpis.freePlans} free · ${kpis.expiredPlans} expirados</div>
+      <div class="kpi-sub">${
+        kpis.dueTodayPlans > 0 ? `${kpis.dueTodayPlans} vence hoje · ` : ''
+      }${kpis.trialPlans} trial · ${kpis.freePlans} free · ${kpis.expiredPlans} expirados</div>
     </div>
     <div class="kpi">
       <div class="kpi-label">Volume & Comissões</div>
@@ -1011,6 +1094,14 @@ export function AdminControlCenterView({
                 <span className="text-xs font-semibold text-emerald-700">ativos</span>
               </p>
               <p className="mt-1 text-[11px] text-slate-500">
+                {kpis.dueTodayPlans > 0 && (
+                  <>
+                    <span className="font-bold text-amber-700">
+                      {kpis.dueTodayPlans} vence hoje
+                    </span>
+                    {' · '}
+                  </>
+                )}
                 {kpis.trialPlans} trial · {kpis.freePlans} free ·{' '}
                 <span className={kpis.expiredPlans > 0 ? 'font-bold text-rose-600' : ''}>
                   {kpis.expiredPlans} expirados
@@ -1148,7 +1239,7 @@ export function AdminControlCenterView({
                   </span>
                 </div>
                 <div className="grid grid-cols-1 gap-2.5 md:grid-cols-12">
-                  <div className="relative md:col-span-5">
+                  <div className="relative md:col-span-4">
                     <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                     <input
                       type="text"
@@ -1160,32 +1251,46 @@ export function AdminControlCenterView({
                   </div>
                   <div className="md:col-span-2">
                     <select
+                      value={numberTypeFilter}
+                      onChange={(e) =>
+                        setNumberTypeFilter(e.target.value as 'all' | 'virtual' | 'real')
+                      }
+                      className="h-10 w-full rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 focus:border-[#0E7A34] focus:outline-none"
+                    >
+                      <option value="all">Todos números</option>
+                      <option value="virtual">Números virtuais</option>
+                      <option value="real">Números reais</option>
+                    </select>
+                  </div>
+                  <div className="md:col-span-2">
+                    <select
                       value={roleFilter}
                       onChange={(e) => setRoleFilter(e.target.value as 'all' | CommercialMode)}
                       className="h-10 w-full rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 focus:border-[#0E7A34] focus:outline-none"
                     >
                       <option value="all">Todos papéis</option>
                       <option value="buyer">Comprador</option>
-                      <option value="manufacturer">Anunciante / Fábrica</option>
-                      <option value="reseller">Vendedor</option>
+                      <option value="manufacturer">Anuncie</option>
+                      <option value="reseller">Comissão</option>
                     </select>
                   </div>
                   <div className="md:col-span-2">
                     <select
                       value={planFilter}
                       onChange={(e) =>
-                        setPlanFilter(e.target.value as 'all' | SubscriptionStatus)
+                        setPlanFilter(e.target.value as 'all' | SubscriptionStatus | 'due_today')
                       }
                       className="h-10 w-full rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 focus:border-[#0E7A34] focus:outline-none"
                     >
                       <option value="all">Todos planos</option>
-                      <option value="active">Ativo</option>
+                      <option value="active">Ativo (30d)</option>
+                      <option value="due_today">Vence hoje</option>
                       <option value="trial">Trial</option>
                       <option value="free">Gratuito</option>
                       <option value="expired">Expirado</option>
                     </select>
                   </div>
-                  <div className="md:col-span-3">
+                  <div className="md:col-span-2">
                     <select
                       value={complianceFilter}
                       onChange={(e) =>
@@ -1248,6 +1353,12 @@ export function AdminControlCenterView({
                                 >
                                   Plano: {SUBSCRIPTION_LABEL[u.subscriptionStatus]}
                                 </span>
+                                {u.planDueToday && (
+                                  <span className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-900">
+                                    <AlertTriangle className="h-3 w-3" />
+                                    Vence hoje
+                                  </span>
+                                )}
                                 <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-bold text-slate-700">
                                   {u.commercialMode === 'manufacturer' ? (
                                     <Factory className="h-3 w-3 text-[#0E7A34]" />
@@ -1275,29 +1386,26 @@ export function AdminControlCenterView({
                               </div>
 
                               <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
-                                {u.virtualLine && (
+                                {u.virtualLine ? (
                                   <span className="font-mono font-semibold text-slate-700">
                                     {u.virtualLine}
                                   </span>
-                                )}
-                                {u.phone ? (
+                                ) : u.phone ? (
                                   <span className="inline-flex items-center gap-1 font-mono font-semibold text-slate-700">
                                     <Phone className="h-3 w-3 text-[#0E7A34]" />
                                     {u.phone}
                                   </span>
                                 ) : Object.prototype.hasOwnProperty.call(privateContacts, u.uid) ? (
-                                  !u.virtualLine && (
-                                    <span className="inline-flex items-center gap-1 font-medium text-slate-500">
-                                      {u.email ? (
-                                        <>
-                                          <Mail className="h-3 w-3 text-slate-400" />
-                                          {u.email}
-                                        </>
-                                      ) : (
-                                        'Sem telefone cadastrado'
-                                      )}
-                                    </span>
-                                  )
+                                  <span className="inline-flex items-center gap-1 font-medium text-slate-500">
+                                    {u.email ? (
+                                      <>
+                                        <Mail className="h-3 w-3 text-slate-400" />
+                                        {u.email}
+                                      </>
+                                    ) : (
+                                      'Sem telefone cadastrado'
+                                    )}
+                                  </span>
                                 ) : (
                                   <button
                                     type="button"
@@ -1321,12 +1429,36 @@ export function AdminControlCenterView({
                                 )}
                                 {u.storefrontName && <span>Vitrine: {u.storefrontName}</span>}
                                 {u.factoryName && <span>Fábrica: {u.factoryName}</span>}
+                                {u.subscriptionStatus === 'active' &&
+                                  (u.subscriptionEndsAt || 0) > 0 && (
+                                    <span
+                                      className={`font-semibold ${
+                                        u.planDueToday ? 'text-amber-700' : 'text-emerald-700'
+                                      }`}
+                                    >
+                                      {u.planDueToday
+                                        ? `Vence hoje (${formatDatePtBr(u.subscriptionEndsAt)}) — expira amanhã`
+                                        : `Vence em ${formatDatePtBr(u.subscriptionEndsAt)} (${u.planDaysLeft ?? 0}d restantes)`}
+                                    </span>
+                                  )}
                                 {u.subscriptionStatus === 'trial' && u.trialEndsAt > 0 && (
                                   <span className="font-semibold text-amber-700">
-                                    Prazo Trial: {formatDatePtBr(u.trialEndsAt)} ({u.trialDaysLeft}{' '}
-                                    dias restantes)
+                                    {u.planDueToday
+                                      ? `Trial vence hoje (${formatDatePtBr(u.trialEndsAt)}) — expira amanhã`
+                                      : `Prazo Trial: ${formatDatePtBr(u.trialEndsAt)} (${u.planDaysLeft ?? u.trialDaysLeft}d restantes)`}
                                   </span>
                                 )}
+                                {u.subscriptionStatus === 'expired' &&
+                                  ((u.subscriptionEndsAt || 0) > 0 || u.trialEndsAt > 0) && (
+                                    <span className="font-semibold text-rose-700">
+                                      Venceu em{' '}
+                                      {formatDatePtBr(
+                                        (u.subscriptionEndsAt || 0) > 0
+                                          ? u.subscriptionEndsAt
+                                          : u.trialEndsAt
+                                      )}
+                                    </span>
+                                  )}
                                 {u.ratingCount > 0 && (
                                   <span className="inline-flex items-center gap-0.5 font-semibold text-amber-600">
                                     <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
@@ -1354,11 +1486,16 @@ export function AdminControlCenterView({
                           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                             <button
                               type="button"
-                              disabled={busyKey !== null || u.subscriptionStatus === 'active'}
+                              disabled={busyKey !== null}
                               onClick={() => void handlePlanChange(u, 'active')}
+                              title={
+                                u.subscriptionStatus === 'active'
+                                  ? 'Confirmar novo pagamento: estende +30 dias a partir do vencimento atual'
+                                  : 'Confirmar pagamento: ativa 30 dias a partir de hoje'
+                              }
                               className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-45"
                             >
-                              Ativar
+                              {u.subscriptionStatus === 'active' ? 'Renovar +30d' : 'Pago +30d'}
                             </button>
                             <button
                               type="button"
@@ -2035,7 +2172,7 @@ export function AdminControlCenterView({
                   </p>
                   <p className="mt-0.5 text-emerald-900/90">
                     Ao banir uma conta comercial, apenas os painéis de{' '}
-                    <strong>Anunciante/Fabricante</strong> e <strong>Vendedor</strong> (por UID,
+                    <strong>Anuncie</strong> e <strong>Comissão</strong> (por UID,
                     CPF, telefone e Linha Virtual) ficam suspensos. O acesso comum do usuário
                     (conversas, ligações e compras) permanece intacto, sem custos extras de API.
                   </p>

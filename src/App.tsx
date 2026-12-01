@@ -72,6 +72,7 @@ import {
   markContactInvited,
   markOrderCompletedByParticipant,
   persistDeletedForMeOnServer,
+  persistExpiredSubscriptionStatus,
   registerOrCheckCurrentDevice,
   registerOrUpdateUserProfile,
   rejectDeviceAuthRequest,
@@ -139,6 +140,12 @@ import {
   isVirtualLineFormat,
   isVirtualLinePrefix,
 } from './lib/cpfAndDeviceUtils';
+import {
+  computeNext30DayPlanEndMs,
+  computeNext30DayTrialEndMs,
+  evaluateSubscriptionCycle,
+  formatPlanDatePtBr,
+} from './lib/subscriptionPlanUtils';
 import {
   deleteLocalPhonebookContact,
   markLocalPhonebookContactInvited,
@@ -1208,6 +1215,88 @@ export default function App() {
     }
   }, [profile?.commercialBanned, activeTab]);
 
+  // 3d. Zero-cost client-side 30-day plan lifecycle monitor:
+  // - Detects exact due day (alerts user to renew before next-day expiration)
+  // - Automatically persists 'expired' on the day AFTER due date WITHOUT deleting any storefront
+  const [planClockTick, setPlanClockTick] = useState(() => Date.now());
+  const [dismissedPlanBannerKey, setDismissedPlanBannerKey] = useState<string | null>(null);
+  const persistedExpiryKeyRef = useRef<string>('');
+  const shownDueTodayToastKeyRef = useRef<string>('');
+
+  useEffect(() => {
+    const refreshClock = () => setPlanClockTick(Date.now());
+    const timer = window.setInterval(refreshClock, 10 * 60 * 1000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') refreshClock();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
+  const currentPlanCycle = useMemo(() => {
+    if (!profile) return null;
+    return evaluateSubscriptionCycle({
+      rawStatus: profile.rawSubscriptionStatus ?? profile.subscriptionStatus,
+      subscriptionEndsAt: profile.subscriptionEndsAt,
+      trialEndsAt: profile.trialEndsAt,
+      nowMs: planClockTick,
+    });
+  }, [
+    profile?.rawSubscriptionStatus,
+    profile?.subscriptionStatus,
+    profile?.subscriptionEndsAt,
+    profile?.trialEndsAt,
+    planClockTick,
+  ]);
+
+  useEffect(() => {
+    if (!profile?.uid || !currentPlanCycle || deviceAuthState !== 'authorized') return;
+    const hasCommercialRole = Boolean(
+      profile.manufacturerActivated || profile.resellerActivated || profile.commercialMode !== 'buyer'
+    );
+
+    if (currentPlanCycle.needsPersistExpiration) {
+      const expireKey = `${profile.uid}:${currentPlanCycle.rawStatus}:${currentPlanCycle.endsAt}`;
+      if (persistedExpiryKeyRef.current !== expireKey) {
+        persistedExpiryKeyRef.current = expireKey;
+        void persistExpiredSubscriptionStatus(profile.uid)
+          .then(() => {
+            if (hasCommercialRole && !profile.commercialBanned) {
+              showToast(
+                'Seu plano comercial expirou. Sua vitrine foi pausada (nada foi apagado) — renove para reativar por +30 dias.'
+              );
+            }
+          })
+          .catch(() => {
+            persistedExpiryKeyRef.current = '';
+          });
+      }
+      return;
+    }
+
+    if (hasCommercialRole && !profile.commercialBanned && currentPlanCycle.isDueToday) {
+      const dueKey = `${profile.uid}:${currentPlanCycle.effectiveStatus}:${currentPlanCycle.endsAt}`;
+      if (shownDueTodayToastKeyRef.current !== dueKey) {
+        shownDueTodayToastKeyRef.current = dueKey;
+        showToast(
+          `Atenção: seu plano comercial vence hoje (${formatPlanDatePtBr(currentPlanCycle.endsAt)}) e expira amanhã. Renove para adicionar +30 dias.`
+        );
+      }
+    }
+  }, [
+    profile?.uid,
+    profile?.manufacturerActivated,
+    profile?.resellerActivated,
+    profile?.commercialMode,
+    profile?.commercialBanned,
+    currentPlanCycle,
+    deviceAuthState,
+    showToast,
+  ]);
+
   const recordLocalCancelledOrder = useCallback(
     (override: CancelledOrderOverride) => {
       setLocalCancelledOrders((prev) => {
@@ -1810,6 +1899,8 @@ export default function App() {
         factoryPolicy: overrides.factoryPolicy ?? base?.factoryPolicy,
         subscriptionStatus: overrides.subscriptionStatus ?? base?.subscriptionStatus ?? 'free',
         trialEndsAt: overrides.trialEndsAt ?? base?.trialEndsAt ?? 0,
+        subscriptionEndsAt: overrides.subscriptionEndsAt ?? base?.subscriptionEndsAt,
+        lastPlanPaymentAt: overrides.lastPlanPaymentAt ?? base?.lastPlanPaymentAt,
         favoriteGrades: overrides.favoriteGrades ?? base?.favoriteGrades,
         resellerReleasePreference:
           overrides.resellerReleasePreference ?? base?.resellerReleasePreference,
@@ -3226,7 +3317,7 @@ export default function App() {
 
       if (profile.commercialBanned) {
         showToast(
-          'Os modos Fabricante e Vendedor estão temporariamente suspensos para análise. Contate o suporte para revisão.'
+          'Os modos Anuncie e Comissão estão temporariamente suspensos para análise. Contate o suporte para revisão.'
         );
         return;
       }
@@ -3240,7 +3331,7 @@ export default function App() {
       if (banCheck.banned) {
         showToast(
           banCheck.reason ||
-            'Os modos Fabricante e Vendedor estão temporariamente suspensos para esta conta.'
+            'Os modos Anuncie e Comissão estão temporariamente suspensos para esta conta.'
         );
         return;
       }
@@ -3269,7 +3360,7 @@ export default function App() {
 
       if (profile.commercialBanned) {
         throw new Error(
-          'Os modos Fabricante e Vendedor estão suspensos para esta conta. Solicite revisão pela Central de Ajuda.'
+          'Os modos Anuncie e Comissão estão suspensos para esta conta. Solicite revisão pela Central de Ajuda.'
         );
       }
 
@@ -3300,7 +3391,7 @@ export default function App() {
         if (banCheck.banned) {
           throw new Error(
             banCheck.reason ||
-              'Os modos Fabricante e Vendedor estão temporariamente suspensos para este CPF/conta.'
+              'Os modos Anuncie e Comissão estão temporariamente suspensos para este CPF/conta.'
           );
         }
       }
@@ -3309,7 +3400,7 @@ export default function App() {
       const trialEndsAt =
         profile.trialEndsAt > Date.now()
           ? profile.trialEndsAt
-          : Date.now() + 30 * 24 * 60 * 60 * 1000;
+          : computeNext30DayTrialEndMs(0);
 
       try {
         await persistProfileUpdate({
@@ -3331,6 +3422,7 @@ export default function App() {
           subscriptionStatus:
             profile.subscriptionStatus === 'active' ? 'active' : 'trial',
           trialEndsAt,
+          subscriptionEndsAt: profile.subscriptionEndsAt,
         });
       } catch (err) {
         throw new Error(
@@ -3345,8 +3437,8 @@ export default function App() {
       setActiveTab('commercial');
       showToast(
         trialPromptRole === 'manufacturer'
-          ? `Perfil de Anunciante "${cleanedName}" ativado! Você já pode publicar seus anúncios.`
-          : `Vitrine "${cleanedName}" ativada! Você já pode conectar seus fornecedores.`
+          ? `Painel Anuncie "${cleanedName}" ativado! Você já pode publicar seus anúncios.`
+          : `Painel Comissão "${cleanedName}" ativado! Você já pode conectar seus fornecedores.`
       );
     },
     [profile, trialPromptRole, persistProfileUpdate, showToast]
@@ -3958,6 +4050,18 @@ export default function App() {
           ok: false,
           message:
             'Seus modos comerciais estão temporariamente suspensos. Entre em contato com o suporte.',
+        };
+      }
+      const planCheck = evaluateSubscriptionCycle({
+        rawStatus: profile.rawSubscriptionStatus ?? profile.subscriptionStatus,
+        subscriptionEndsAt: profile.subscriptionEndsAt,
+        trialEndsAt: profile.trialEndsAt,
+      });
+      if (planCheck.effectiveStatus === 'expired') {
+        return {
+          ok: false,
+          message:
+            'Seu plano comercial expirou. Renove para solicitar novas parcerias (sua vitrine e parcerias anteriores continuam preservadas).',
         };
       }
       const match = await lookupRegisteredUserByPhone(rawPhone);
@@ -4888,9 +4992,9 @@ export default function App() {
               </span>
               <span className="block truncate text-[11px] text-emerald-100/80">
                 {profile.commercialMode === 'manufacturer'
-                  ? 'Anunciante / Fabricante'
+                  ? 'Anuncie'
                   : profile.commercialMode === 'reseller'
-                    ? 'Vendedor'
+                    ? 'Comissão'
                     : 'Conectando pessoas!'}
               </span>
             </div>
@@ -5525,6 +5629,63 @@ export default function App() {
                       )}
                     </div>
                   )}
+
+                  {/* Discreet Commercial Plan Due-Today / Expired Alert (keeps ChatFi header clean) */}
+                  {currentPlanCycle &&
+                    (profile.manufacturerActivated || profile.resellerActivated) &&
+                    !profile.commercialBanned &&
+                    (currentPlanCycle.isDueToday || currentPlanCycle.effectiveStatus === 'expired') &&
+                    dismissedPlanBannerKey !==
+                      `${currentPlanCycle.effectiveStatus}:${currentPlanCycle.endsAt}` && (
+                      <div
+                        className={`mx-3 mt-2.5 flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+                          currentPlanCycle.isDueToday
+                            ? 'border-amber-300 bg-amber-50 text-amber-950'
+                            : 'border-orange-300 bg-orange-50 text-orange-950'
+                        }`}
+                      >
+                        <p className="min-w-0 text-[11px] font-medium leading-snug">
+                          {currentPlanCycle.isDueToday ? (
+                            <>
+                              <strong>
+                                Plano vence hoje ({formatPlanDatePtBr(currentPlanCycle.endsAt)})
+                              </strong>{' '}
+                              e expira amanhã. Renove para adicionar +30 dias.
+                            </>
+                          ) : (
+                            <>
+                              <strong>Plano expirado.</strong> Vitrine pausada (nada foi apagado) —
+                              renove para reativar +30 dias.
+                            </>
+                          )}
+                        </p>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setShowBillingModal(true)}
+                            className={`rounded-lg px-2.5 py-1 text-[11px] font-bold text-white transition ${
+                              currentPlanCycle.isDueToday
+                                ? 'bg-amber-600 hover:bg-amber-700'
+                                : 'bg-[#F97316] hover:bg-orange-600'
+                            }`}
+                          >
+                            {currentPlanCycle.isDueToday ? 'Renovar' : 'Reativar'}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Dispensar aviso do plano"
+                            onClick={() =>
+                              setDismissedPlanBannerKey(
+                                `${currentPlanCycle.effectiveStatus}:${currentPlanCycle.endsAt}`
+                              )
+                            }
+                            className="flex h-6 w-6 items-center justify-center rounded-md text-slate-500 hover:bg-black/5"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                   {/* Quick-Access Shortcuts Strip */}
                   {!normalizedChatQuery &&
@@ -6860,6 +7021,18 @@ export default function App() {
                 });
               }}
               onCreateProduct={async (params) => {
+                const planCheck = evaluateSubscriptionCycle({
+                  rawStatus: profile.rawSubscriptionStatus ?? profile.subscriptionStatus,
+                  subscriptionEndsAt: profile.subscriptionEndsAt,
+                  trialEndsAt: profile.trialEndsAt,
+                });
+                if (planCheck.effectiveStatus === 'expired') {
+                  showToast(
+                    'Seu plano comercial expirou. Renove para publicar novos anúncios (sua vitrine continua salva).'
+                  );
+                  setShowBillingModal(true);
+                  return;
+                }
                 await createRealProduct({
                   ...params,
                   factoryId: profile.uid,
@@ -7517,8 +7690,20 @@ export default function App() {
         <BillingManageModal
           profile={profile}
           onRenewSubscription={async () => {
-            await persistProfileUpdate({ subscriptionStatus: 'active' });
-            showToast('Assinatura Comercial ativada (R$ 59,90/mês).');
+            const nowMs = Date.now();
+            const nextEndsAt = computeNext30DayPlanEndMs({
+              rawStatus: profile.rawSubscriptionStatus ?? profile.subscriptionStatus,
+              subscriptionEndsAt: profile.subscriptionEndsAt,
+              nowMs,
+            });
+            await persistProfileUpdate({
+              subscriptionStatus: 'active',
+              subscriptionEndsAt: nextEndsAt,
+              lastPlanPaymentAt: nowMs,
+            });
+            showToast(
+              `Pagamento confirmado! Plano comercial válido por +30 dias até ${formatPlanDatePtBr(nextEndsAt)}.`
+            );
           }}
           onClose={() => setShowBillingModal(false)}
         />
@@ -7936,7 +8121,7 @@ export default function App() {
                   reportId,
                   ticketId,
                 });
-                showToast('Modos Fabricante e Vendedor liberados e reativados.');
+                showToast('Modos Anuncie e Comissão liberados e reativados.');
               }
             : undefined
         }

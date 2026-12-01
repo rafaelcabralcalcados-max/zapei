@@ -44,6 +44,7 @@ import type {
   UserProfile,
 } from '../types/zapei';
 import { BACK_PRIORITY, useSystemBackHandler } from '../lib/backNavigation';
+import { evaluateSubscriptionCycle, formatPlanDatePtBr } from '../lib/subscriptionPlanUtils';
 import {
   MAX_PRODUCT_IMAGES,
   PRODUCT_CATEGORIES,
@@ -651,7 +652,12 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
     .filter((p) => p.status === 'Quitado')
     .reduce((acc, p) => acc + p.amount, 0);
 
-  const isPaused = profile.subscriptionStatus === 'expired';
+  const planCycle = evaluateSubscriptionCycle({
+    rawStatus: profile.rawSubscriptionStatus ?? profile.subscriptionStatus,
+    subscriptionEndsAt: profile.subscriptionEndsAt,
+    trialEndsAt: profile.trialEndsAt,
+  });
+  const isPaused = planCycle.effectiveStatus === 'expired';
 
   const parsedInputPrice = useMemo(() => {
     const val = Number.parseFloat(prodPrice.replace(',', '.'));
@@ -786,6 +792,14 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
     e.preventDefault();
     setModerationWarning('');
     setFeedback('');
+
+    if (isPaused) {
+      setModerationWarning(
+        'Seu plano comercial expirou. Renove para publicar novos anúncios — seus anúncios e vitrine continuam preservados.'
+      );
+      onOpenBilling();
+      return;
+    }
 
     if (!prodCategory || !currentCatDef) {
       setModerationWarning('Escolha primeiro a categoria do anúncio.');
@@ -997,7 +1011,7 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                 />
               </div>
               <p className="text-xs text-slate-500">
-                Painel do Anunciante / Fabricante
+                Painel Anuncie
                 {hasExplicitWholesalePolicy(profile.factoryPolicy)
                   ? ` · ${profile.factoryPolicy.label}`
                   : ''}
@@ -1009,35 +1023,63 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
             type="button"
             onClick={onOpenBilling}
             className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition ${
-              profile.subscriptionStatus === 'active'
-                ? 'border-emerald-200 bg-emerald-50 text-[#0E7A34]'
-                : profile.subscriptionStatus === 'trial'
-                  ? 'border-slate-200 bg-slate-50 text-[#0D2B3E]'
-                  : 'border-orange-300 bg-orange-50 text-orange-800'
+              planCycle.isDueToday
+                ? 'border-amber-300 bg-amber-50 text-amber-900'
+                : planCycle.effectiveStatus === 'active'
+                  ? 'border-emerald-200 bg-emerald-50 text-[#0E7A34]'
+                  : planCycle.effectiveStatus === 'trial'
+                    ? 'border-slate-200 bg-slate-50 text-[#0D2B3E]'
+                    : 'border-orange-300 bg-orange-50 text-orange-800'
             }`}
           >
             <CreditCard className="h-4 w-4" />
             <span>
-              {profile.subscriptionStatus === 'active'
-                ? 'Plano Comercial Ativo — R$ 59,90/mês'
-                : profile.subscriptionStatus === 'trial'
-                  ? `Período de Teste: ${profile.trialDaysLeft} dias restantes`
-                  : 'Vitrine Pausada — Renovar R$ 59,90/mês'}
+              {planCycle.isDueToday
+                ? `Plano vence hoje (${formatPlanDatePtBr(planCycle.endsAt)}) — Renovar`
+                : planCycle.effectiveStatus === 'active'
+                  ? planCycle.endsAt > 0
+                    ? `Plano Ativo · ${planCycle.daysLeft}d (até ${formatPlanDatePtBr(planCycle.endsAt)})`
+                    : 'Plano Comercial Ativo — R$ 59,90/mês'
+                  : planCycle.effectiveStatus === 'trial'
+                    ? `Período de Teste: ${planCycle.daysLeft} dias restantes`
+                    : 'Plano Expirado — Renovar +30 dias'}
             </span>
           </button>
         </div>
 
+        {planCycle.isDueToday && (
+          <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+              <span>
+                <strong>Atenção: seu plano vence hoje ({formatPlanDatePtBr(planCycle.endsAt)})</strong>{' '}
+                e expira amanhã ({formatPlanDatePtBr(planCycle.expiresAt)}). Renove agora para
+                somar +30 dias a partir do vencimento atual sem pausar sua vitrine.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenBilling}
+              className="shrink-0 rounded-lg bg-amber-600 px-3 py-1.5 font-semibold text-white hover:bg-amber-700"
+            >
+              Renovar +30 dias
+            </button>
+          </div>
+        )}
+
         {isPaused && (
-          <div className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-orange-200 bg-orange-50 p-3 text-xs text-orange-900">
+          <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between rounded-xl border border-orange-200 bg-orange-50 p-3 text-xs text-orange-900">
             <span>
-              Sua vitrine comercial está pausada até a renovação. Suas conversas, ligações e histórico financeiro continuam normais.
+              <strong>Seu plano expirou.</strong> Sua vitrine comercial está temporariamente
+              pausada (nenhuma vitrine ou anúncio foi apagado). Renove para reativar imediatamente
+              por +30 dias; suas conversas e ligações continuam normais.
             </span>
             <button
               type="button"
               onClick={onOpenBilling}
               className="shrink-0 rounded-lg bg-[#F97316] px-3 py-1.5 font-semibold text-white hover:bg-orange-600"
             >
-              Renovar
+              Reativar +30 dias
             </button>
           </div>
         )}

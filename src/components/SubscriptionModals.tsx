@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   CreditCard,
   Factory,
@@ -11,6 +12,11 @@ import {
 import type { CommercialMode, UserProfile } from '../types/zapei';
 import { formatCpfMask, isValidCpf } from '../lib/cpfAndDeviceUtils';
 import { formatUserFacingFirestoreError } from '../lib/firebase';
+import {
+  computeNext30DayPlanEndMs,
+  evaluateSubscriptionCycle,
+  formatPlanDatePtBr,
+} from '../lib/subscriptionPlanUtils';
 
 interface CommercialTrialModalProps {
   targetRole: Extract<CommercialMode, 'manufacturer' | 'reseller'>;
@@ -51,7 +57,7 @@ export const CommercialTrialModal: React.FC<CommercialTrialModalProps> = ({
       return;
     }
     if (!cpfAlreadyVerified && !isValidCpf(cpfInput)) {
-      setErrorMsg('Informe um CPF válido (11 dígitos) para liberar a atuação como Anunciante ou Vendedor.');
+      setErrorMsg('Informe um CPF válido (11 dígitos) para liberar os papéis Anuncie e Comissão.');
       return;
     }
 
@@ -93,7 +99,7 @@ export const CommercialTrialModal: React.FC<CommercialTrialModalProps> = ({
         </div>
 
         <h2 className="mt-4 text-lg font-bold text-slate-900">
-          {isFactory ? 'Ativar Sou Anunciante / Fabricante' : 'Ativar Sou Vendedor'}
+          {isFactory ? 'Ativar Anuncie' : 'Ativar Comissão'}
         </h2>
         <p className="mt-1 text-sm text-slate-600">
           {alreadyOnPlan ? (
@@ -112,7 +118,7 @@ export const CommercialTrialModal: React.FC<CommercialTrialModalProps> = ({
               htmlFor="zapei-business-name"
               className="block text-xs font-bold text-slate-800"
             >
-              {isFactory ? 'Nome do seu negócio / anunciante' : 'Nome da sua vitrine / loja'}
+              {isFactory ? 'Nome do seu negócio / perfil Anuncie' : 'Nome da sua vitrine / perfil Comissão'}
             </label>
             <input
               id="zapei-business-name"
@@ -150,7 +156,7 @@ export const CommercialTrialModal: React.FC<CommercialTrialModalProps> = ({
                 className="mt-1.5 h-12 w-full rounded-xl border border-slate-300 bg-white px-3.5 font-mono text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:border-[#0E7A34] focus:outline-none focus:ring-2 focus:ring-[#0E7A34]/15"
               />
               <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
-                Obrigatório para Anunciantes e Vendedores. Validado de forma criptografada (SHA-256)
+                Obrigatório para os papéis Anuncie e Comissão. Validado de forma criptografada (SHA-256)
                 e nunca exibido publicamente na sua vitrine.
               </p>
             </div>
@@ -185,7 +191,7 @@ export const CommercialTrialModal: React.FC<CommercialTrialModalProps> = ({
           <span>
             {isFactory
               ? 'Seu painel já abre pronto para anunciar itens de qualquer categoria com foto, preço e detalhes sob medida.'
-              : 'Seu painel já abre pronto para conectar fornecedores pelo telefone e vender com sua marca.'}
+              : 'Seu painel já abre pronto para conectar anunciantes e fábricas parceiras, calcular sua margem automaticamente e acompanhar vendas e ganhos na sua vitrine.'}
           </span>
         </div>
 
@@ -224,6 +230,21 @@ export const BillingManageModal: React.FC<BillingManageModalProps> = ({
   const [method, setMethod] = useState<'pix' | 'card'>('pix');
   const [busy, setBusy] = useState(false);
 
+  const cycle = evaluateSubscriptionCycle({
+    rawStatus: profile.rawSubscriptionStatus ?? profile.subscriptionStatus,
+    subscriptionEndsAt: profile.subscriptionEndsAt,
+    trialEndsAt: profile.trialEndsAt,
+  });
+
+  const nextPlanEndsAt = computeNext30DayPlanEndMs({
+    rawStatus: profile.rawSubscriptionStatus ?? profile.subscriptionStatus,
+    subscriptionEndsAt: profile.subscriptionEndsAt,
+  });
+
+  const isExtendingActive =
+    cycle.effectiveStatus === 'active' &&
+    Boolean(profile.subscriptionEndsAt && profile.subscriptionEndsAt > 0);
+
   const handleRenew = async () => {
     setBusy(true);
     try {
@@ -251,38 +272,78 @@ export const BillingManageModal: React.FC<BillingManageModalProps> = ({
         </div>
 
         <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-slate-600">Status atual</span>
             <span
               className={`rounded-md px-2 py-0.5 text-xs font-bold ${
-                profile.subscriptionStatus === 'active'
-                  ? 'bg-emerald-100 text-[#0E7A34]'
-                  : profile.subscriptionStatus === 'trial'
-                    ? 'bg-blue-100 text-[#0D2B3E]'
-                    : 'bg-orange-100 text-orange-800'
+                cycle.isDueToday
+                  ? 'bg-amber-100 text-amber-900'
+                  : cycle.effectiveStatus === 'active'
+                    ? 'bg-emerald-100 text-[#0E7A34]'
+                    : cycle.effectiveStatus === 'trial'
+                      ? 'bg-blue-100 text-[#0D2B3E]'
+                      : 'bg-orange-100 text-orange-800'
               }`}
             >
-              {profile.subscriptionStatus === 'active'
-                ? 'Plano Comercial Ativo'
-                : profile.subscriptionStatus === 'trial'
-                  ? `Teste Grátis (${profile.trialDaysLeft} dias restantes)`
-                  : 'Vitrine Pausada'}
+              {cycle.isDueToday
+                ? 'Vence hoje (expira amanhã)'
+                : cycle.effectiveStatus === 'active'
+                  ? cycle.endsAt > 0
+                    ? `Ativo (${cycle.daysLeft} dias restantes)`
+                    : 'Plano Comercial Ativo'
+                  : cycle.effectiveStatus === 'trial'
+                    ? `Teste Grátis (${cycle.daysLeft} dias restantes)`
+                    : 'Plano Expirado — Vitrine Pausada'}
             </span>
           </div>
+
+          {cycle.endsAt > 0 && (
+            <div className="mt-2 flex items-center justify-between text-xs text-slate-600">
+              <span>
+                {cycle.effectiveStatus === 'expired' ? 'Vencido em' : 'Vencimento atual'}
+              </span>
+              <span className="font-mono font-bold text-slate-900 tabular-nums">
+                {formatPlanDatePtBr(cycle.endsAt)}
+              </span>
+            </div>
+          )}
+
           <div className="mt-2 flex items-baseline justify-between">
-            <span className="text-xs text-slate-500">Plano Mensal (Anunciante / Vendedor)</span>
+            <span className="text-xs text-slate-500">Ciclo de 30 dias (Anuncie / Comissão)</span>
             <span className="font-mono text-base font-bold text-slate-900 tabular-nums">
-              R$ 59,90/mês
+              R$ 59,90/30d
             </span>
           </div>
           <p className="mt-2 text-[11px] text-slate-500">
-            Mensagens, chamadas de áudio/vídeo e histórico financeiro permanecem gratuitos mesmo se a vitrine for pausada.
+            Mensagens, chamadas de áudio/vídeo e sua vitrine nunca são apagados mesmo se o plano expirar.
           </p>
         </div>
 
+        {cycle.isDueToday && (
+          <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <span>
+              <strong>Seu plano vence hoje ({formatPlanDatePtBr(cycle.endsAt)})</strong> e expira
+              amanhã ({formatPlanDatePtBr(cycle.expiresAt)}). Renove agora para adicionar{' '}
+              <strong>+30 dias</strong> sem pausar sua vitrine.
+            </span>
+          </div>
+        )}
+
+        {cycle.effectiveStatus === 'expired' && (
+          <div className="mt-3 flex items-start gap-2 rounded-xl border border-orange-200 bg-orange-50 p-3 text-xs text-orange-950">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-orange-600" />
+            <span>
+              Seu plano expirou e a vitrine está temporariamente pausada (nenhuma vitrine ou anúncio
+              foi apagado). Ao confirmar o pagamento, reativamos imediatamente por{' '}
+              <strong>30 dias a partir de hoje</strong>.
+            </span>
+          </div>
+        )}
+
         <div className="mt-4">
           <label className="block text-xs font-semibold text-slate-700">
-            Forma de pagamento para ativar/renovar
+            Forma de pagamento para ativar/renovar (+30 dias)
           </label>
           <div className="mt-2 grid grid-cols-2 gap-2.5">
             <button
@@ -315,7 +376,19 @@ export const BillingManageModal: React.FC<BillingManageModalProps> = ({
         <div className="mt-4 flex items-start gap-2 rounded-xl bg-emerald-50/70 p-3 text-xs text-[#0E7A34]">
           <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
           <span>
-            Ao confirmar, sua assinatura comercial ficará ativa imediatamente em sua conta.
+            {isExtendingActive ? (
+              <>
+                Renovação automática: serão somados <strong>+30 dias</strong> a partir do
+                vencimento atual. Novo vencimento:{' '}
+                <strong className="font-mono">{formatPlanDatePtBr(nextPlanEndsAt)}</strong>.
+              </>
+            ) : (
+              <>
+                Validade automática de <strong>30 dias</strong> a partir da confirmação de hoje.
+                Novo vencimento:{' '}
+                <strong className="font-mono">{formatPlanDatePtBr(nextPlanEndsAt)}</strong>.
+              </>
+            )}
           </span>
         </div>
 
@@ -333,7 +406,13 @@ export const BillingManageModal: React.FC<BillingManageModalProps> = ({
             disabled={busy}
             className="h-11 flex-1 rounded-xl bg-[#0E7A34] text-xs font-semibold text-white hover:bg-[#0B5D27] disabled:opacity-50"
           >
-            {busy ? 'Processando...' : 'Ativar Plano R$ 59,90'}
+            {busy
+              ? 'Processando...'
+              : isExtendingActive
+                ? 'Renovar +30 dias'
+                : cycle.effectiveStatus === 'expired'
+                  ? 'Reativar +30 dias'
+                  : 'Ativar 30 dias · R$ 59,90'}
           </button>
         </div>
       </div>

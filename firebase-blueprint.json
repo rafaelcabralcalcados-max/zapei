@@ -26,6 +26,8 @@
         "deliveryPolicyLabel": { "type": "string", "maxLength": 160 },
         "subscriptionStatus": { "type": "string", "enum": ["free", "trial", "active", "expired"] },
         "trialEndsAt": { "type": "number" },
+        "subscriptionEndsAt": { "type": "number" },
+        "lastPlanPaymentAt": { "type": "number" },
         "virtualLine": { "type": "string", "maxLength": 24 },
         "authMethod": { "type": "string", "enum": ["phone", "cpf"] },
         "cpfVerified": { "type": "boolean" },

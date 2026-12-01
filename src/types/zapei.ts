@@ -498,8 +498,13 @@ export interface UserProfile {
   resellerActivated: boolean;
   hasStorefront: boolean;
   subscriptionStatus: SubscriptionStatus;
+  rawSubscriptionStatus?: SubscriptionStatus;
   trialEndsAt: number;
   trialDaysLeft: number;
+  subscriptionEndsAt?: number;
+  lastPlanPaymentAt?: number;
+  planDaysLeft?: number;
+  planDueToday?: boolean;
   storefrontName: string;
   storefrontPrivacy: 'open' | 'approved';
   factoryName: string;
@@ -592,8 +597,13 @@ export interface AdminUserAccount {
   storefrontName: string;
   factoryName: string;
   subscriptionStatus: SubscriptionStatus;
+  rawSubscriptionStatus?: SubscriptionStatus;
   trialEndsAt: number;
   trialDaysLeft: number;
+  subscriptionEndsAt?: number;
+  lastPlanPaymentAt?: number;
+  planDaysLeft?: number;
+  planDueToday?: boolean;
   ratingAverage: number;
   ratingCount: number;
   commercialBanned: boolean;

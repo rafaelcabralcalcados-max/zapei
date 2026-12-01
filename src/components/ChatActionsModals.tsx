@@ -116,9 +116,9 @@ export const ContactInfoModal: React.FC<ContactInfoModalProps> = ({
 
   const roleLabel =
     target.role === 'manufacturer'
-      ? 'Fabricante'
+      ? 'Anuncie'
       : target.role === 'reseller'
-        ? 'Vendedor'
+        ? 'Comissão'
         : 'Conta pessoal';
 
   return (

@@ -456,7 +456,7 @@ export const HelpCenterModal: React.FC<HelpCenterModalProps> = ({
                   Modos comerciais suspensos para análise de entrega
                 </p>
                 <p className="text-[11px] leading-relaxed text-slate-600">
-                  O acesso aos painéis de Fabricante e Vendedor está temporariamente restrito
+                  O acesso aos painéis Anuncie e Comissão está temporariamente restrito
                   {profile.commercialBanReason ? ` (${profile.commercialBanReason})` : ''}. Sua conta pessoal, conversas e ligações seguem funcionando normalmente.
                 </p>
               </div>
@@ -466,7 +466,7 @@ export const HelpCenterModal: React.FC<HelpCenterModalProps> = ({
                   setReason('Recurso / Liberação Comercial');
                   if (!description.trim()) {
                     setDescription(
-                      'Solicito revisão da suspensão dos modos Fabricante/Vendedor. Comprovantes e justificativa: '
+                      'Solicito revisão da suspensão dos modos Anuncie/Comissão. Comprovantes e justificativa: '
                     );
                   }
                   setActiveTab('ticket');

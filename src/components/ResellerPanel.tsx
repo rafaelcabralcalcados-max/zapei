@@ -52,6 +52,7 @@ import type {
   UserProfile,
 } from '../types/zapei';
 import { BACK_PRIORITY, useSystemBackHandler } from '../lib/backNavigation';
+import { evaluateSubscriptionCycle, formatPlanDatePtBr } from '../lib/subscriptionPlanUtils';
 import {
   canCancelUnpaidOrder,
   formatAsaasStatusLabel,
@@ -470,6 +471,18 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
   const handleConnectFactory = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!factoryPhone.trim()) return;
+    const cycle = evaluateSubscriptionCycle({
+      rawStatus: profile.rawSubscriptionStatus ?? profile.subscriptionStatus,
+      subscriptionEndsAt: profile.subscriptionEndsAt,
+      trialEndsAt: profile.trialEndsAt,
+    });
+    if (cycle.effectiveStatus === 'expired') {
+      setFeedback(
+        'Seu plano comercial expirou. Renove para solicitar novas parcerias (sua vitrine e parcerias anteriores continuam preservadas).'
+      );
+      onOpenBilling();
+      return;
+    }
     setBusy(true);
     setFeedback('');
     try {
@@ -510,7 +523,7 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
                 />
               </div>
               <p className="text-xs text-slate-500">
-                Painel Comercial · {myConnections.filter((c) => c.approvalStatus === 'approved' && !c.paused).length} fábrica(s) aprovada(s) e ativa(s)
+                Painel Comissão · {myConnections.filter((c) => c.approvalStatus === 'approved' && !c.paused).length} fábrica(s) aprovada(s) e ativa(s)
               </p>
             </div>
           </div>
@@ -524,26 +537,95 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
               <Eye className="h-4 w-4" />
               Ver Minha Vitrine
             </button>
-            <button
-              type="button"
-              onClick={onOpenBilling}
-              className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold ${
-                profile.subscriptionStatus === 'active'
-                  ? 'border-emerald-200 bg-emerald-50 text-[#0E7A34]'
-                  : profile.subscriptionStatus === 'trial'
-                    ? 'border-slate-200 bg-slate-50 text-[#0D2B3E]'
-                    : 'border-orange-300 bg-orange-50 text-orange-800'
-              }`}
-            >
-              <CreditCard className="h-4 w-4" />
-              {profile.subscriptionStatus === 'active'
-                ? 'Plano Ativo — R$ 59,90/mês'
-                : profile.subscriptionStatus === 'trial'
-                  ? `Teste: ${profile.trialDaysLeft} dias`
-                  : 'Vitrine Pausada'}
-            </button>
+            {(() => {
+              const planCycle = evaluateSubscriptionCycle({
+                rawStatus: profile.rawSubscriptionStatus ?? profile.subscriptionStatus,
+                subscriptionEndsAt: profile.subscriptionEndsAt,
+                trialEndsAt: profile.trialEndsAt,
+              });
+              return (
+                <button
+                  type="button"
+                  onClick={onOpenBilling}
+                  className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold ${
+                    planCycle.isDueToday
+                      ? 'border-amber-300 bg-amber-50 text-amber-900'
+                      : planCycle.effectiveStatus === 'active'
+                        ? 'border-emerald-200 bg-emerald-50 text-[#0E7A34]'
+                        : planCycle.effectiveStatus === 'trial'
+                          ? 'border-slate-200 bg-slate-50 text-[#0D2B3E]'
+                          : 'border-orange-300 bg-orange-50 text-orange-800'
+                  }`}
+                >
+                  <CreditCard className="h-4 w-4" />
+                  {planCycle.isDueToday
+                    ? `Vence hoje (${formatPlanDatePtBr(planCycle.endsAt)})`
+                    : planCycle.effectiveStatus === 'active'
+                      ? planCycle.endsAt > 0
+                        ? `Ativo · ${planCycle.daysLeft}d (até ${formatPlanDatePtBr(planCycle.endsAt)})`
+                        : 'Plano Ativo — R$ 59,90/mês'
+                      : planCycle.effectiveStatus === 'trial'
+                        ? `Teste: ${planCycle.daysLeft} dias`
+                        : 'Expirado — Renovar'}
+                </button>
+              );
+            })()}
           </div>
         </div>
+
+        {(() => {
+          const planCycle = evaluateSubscriptionCycle({
+            rawStatus: profile.rawSubscriptionStatus ?? profile.subscriptionStatus,
+            subscriptionEndsAt: profile.subscriptionEndsAt,
+            trialEndsAt: profile.trialEndsAt,
+          });
+          if (planCycle.isDueToday) {
+            return (
+              <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                  <span>
+                    <strong>
+                      Atenção: seu plano vence hoje ({formatPlanDatePtBr(planCycle.endsAt)})
+                    </strong>{' '}
+                    e expira amanhã ({formatPlanDatePtBr(planCycle.expiresAt)}). Renove agora para
+                    somar +30 dias a partir do vencimento atual e manter sua vitrine ativa.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenBilling}
+                  className="shrink-0 rounded-lg bg-amber-600 px-3 py-1.5 font-semibold text-white hover:bg-amber-700"
+                >
+                  Renovar +30 dias
+                </button>
+              </div>
+            );
+          }
+          if (planCycle.effectiveStatus === 'expired') {
+            return (
+              <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between rounded-xl border border-orange-200 bg-orange-50 p-3 text-xs text-orange-900">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-orange-600" />
+                  <span>
+                    <strong>Seu plano expirou.</strong> Sua vitrine de vendedor está
+                    temporariamente pausada (nenhuma vitrine ou parceria foi apagada). Renove para
+                    reativar automaticamente por +30 dias; suas conversas e ligações seguem
+                    normais.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenBilling}
+                  className="shrink-0 rounded-lg bg-[#F97316] px-3 py-1.5 font-semibold text-white hover:bg-orange-600"
+                >
+                  Reativar +30 dias
+                </button>
+              </div>
+            );
+          }
+          return null;
+        })()}
 
         <div className="mt-4 flex gap-1.5 overflow-x-auto border-t border-slate-100 pt-3">
           {[
