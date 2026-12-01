@@ -16,9 +16,10 @@ import {
   saveLocalMedia,
 } from './localMediaCache';
 import { formatShortTimePt, upsertLocalChatMessagesBatch } from './localChatStore';
+import { type MediaAutoDownloadMode, readMediaDownloadMode } from './mediaDownloadPrefs';
 import { blobToDataUrl, dataUrlToBlob } from './phoneUtils';
 import { triggerRemoteMessagePush } from './pushService';
-import { checkPeerReachability } from './realtimeClient';
+import { checkPeerReachability, requestPeerMediaFromOrigin } from './realtimeClient';
 
 /**
  * ZAPEI WHATSAPP-STYLE MEDIA TRANSIT BRIDGE
@@ -302,27 +303,10 @@ export async function sendMediaWithTransitBridge(
       usedStorageTransit = false;
       localOnlyLargeVideo = true;
     }
-  } else if (canUseInstantInline) {
-    const [savedUrl, inlineDataUrl] = await Promise.all([
-      saveLocalTask(),
-      blobToDataUrl(blob),
-    ]);
-    localObjectUrl = savedUrl;
-    if (inlineDataUrl.length <= 495000) {
-      downloadUrl = inlineDataUrl;
-      storedTransitPath = undefined;
-      usedStorageTransit = false;
-    } else {
-      const serverUrl = await uploadToSameOriginTransit();
-      if (serverUrl) {
-        downloadUrl = serverUrl;
-        storedTransitPath = undefined;
-        usedStorageTransit = true;
-      }
-    }
   } else {
-    // FAST PATH 2: PDFs & large photos -> run local IndexedDB save AND
-    // same-origin transit upload IN PARALLEL so files don't wait twice!
+    // FAST PATH: Save locally to IndexedDB and upload to free ephemeral same-origin transit in parallel.
+    // Keeps chat envelopes tiny, saves battery/memory when recipient uses on-demand download, and ensures
+    // deleting from origin before recipient downloads cleanly marks the file unavailable.
     const [savedUrl, serverUrl] = await Promise.all([
       saveLocalTask(),
       uploadToSameOriginTransit(),
@@ -332,6 +316,13 @@ export async function sendMediaWithTransitBridge(
       downloadUrl = serverUrl;
       storedTransitPath = undefined;
       usedStorageTransit = true;
+    } else if (canUseInstantInline) {
+      const inlineDataUrl = await blobToDataUrl(blob);
+      if (inlineDataUrl.length <= 495000) {
+        downloadUrl = inlineDataUrl;
+        storedTransitPath = undefined;
+        usedStorageTransit = false;
+      }
     }
   }
 
@@ -425,7 +416,9 @@ export async function sendMediaWithTransitBridge(
 
 export type MediaResolveStatus =
   | 'ready'
+  | 'awaiting_download'
   | 'downloading'
+  | 'unavailable'
   | 'deleted_locally'
   | 'local_only_large'
   | 'expired'
@@ -440,6 +433,28 @@ export interface MediaResolveResult {
 }
 
 const inFlightDownloads = new Map<string, Promise<MediaResolveResult>>();
+
+export async function cleanupServerTransitMedia(
+  items: Array<{ chatId: string; messageId: string }>,
+  authUser?: User | null
+): Promise<void> {
+  const unique = items.filter((it) => it.chatId && it.messageId);
+  if (unique.length === 0) return;
+  const activeUser = authUser || auth.currentUser;
+  const token = activeUser ? await activeUser.getIdToken().catch(() => '') : '';
+  if (!token) return;
+  await Promise.all(
+    unique.map((it) =>
+      fetch(
+        `/api/media/transit/${encodeURIComponent(it.chatId)}/${encodeURIComponent(it.messageId)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        }
+      ).catch(() => {})
+    )
+  );
+}
 
 async function downloadTransitBlob(msg: ChatMessage): Promise<Blob | null> {
   // 0. Local-only large video metadata marker (never downloaded from cloud)
@@ -483,18 +498,22 @@ async function downloadTransitBlob(msg: ChatMessage): Promise<Blob | null> {
 }
 
 /**
- * Resolves a media message (photo, audio, or video) using WhatsApp-style local-first delivery:
+ * Resolves a media message (photo, audio, video, PDF, or file) using WhatsApp-style local-first delivery:
  * - Always checks IndexedDB first for instantaneous zero-network playback.
- * - For incoming undelivered media, downloads to IndexedDB, sets `mediaDelivered: true`
- *   in Firestore (blue double checks), and deletes the temporary `transit_media/` cloud object.
+ * - When `autoDownloadMode === 'never'` and `!manualTrigger`, returns `awaiting_download` without
+ *   making any network call or allocating media blobs.
+ * - When clicked (`manualTrigger`) or `autoDownloadMode === 'auto'`, verifies availability at transit/origin,
+ *   caches locally in IndexedDB as a Blob, and deletes the temporary cloud copy.
  */
 export async function receiveAndDeliverTransitMedia(params: {
   msg: ChatMessage;
   myUid: string;
   peerUid: string;
   peerName: string;
+  manualTrigger?: boolean;
+  autoDownloadMode?: MediaAutoDownloadMode;
 }): Promise<MediaResolveResult> {
-  const { msg, myUid, peerUid, peerName } = params;
+  const { msg, myUid, peerUid, peerName, manualTrigger = false, autoDownloadMode } = params;
 
   if (msg.type !== 'image' && msg.type !== 'audio' && msg.type !== 'video') {
     return { status: 'error' };
@@ -520,22 +539,51 @@ export async function receiveAndDeliverTransitMedia(params: {
     };
   }
 
+  if (msg.deletedForAll) {
+    return { status: 'unavailable' };
+  }
+
   // Fast path 2: User explicitly deleted this file from this device in Storage Manager
-  if (isMediaManuallyDeletedLocally(msg.id)) {
+  if (!manualTrigger && isMediaManuallyDeletedLocally(msg.id)) {
     return { status: 'deleted_locally' };
   }
 
-  // Fast path 3: Large video kept locally on the origin device (zero cloud storage cost)
-  if (
-    isLocalOnlyVideoMarker(msg.mediaUrl) ||
-    (mediaType === 'video' &&
-      !msg.mediaUrl &&
-      !msg.mediaTransitPath &&
-      (msg.mediaSizeBytes || 0) > MAX_VIDEO_RELAY_BYTES)
-  ) {
+  const effectiveMode: MediaAutoDownloadMode = autoDownloadMode ?? readMediaDownloadMode();
+  const parsedVideoSize = parseLocalVideoSizeBytes(msg);
+  const declaredSize = parsedVideoSize ?? msg.mediaSizeBytes;
+  const isTooLargeRelayVideo =
+    (isLocalOnlyVideoMarker(msg.mediaUrl) ||
+      (mediaType === 'video' && !msg.mediaUrl && !msg.mediaTransitPath)) &&
+    (parsedVideoSize || 0) > MAX_VIDEO_RELAY_BYTES;
+
+  // Fast path 3: On-demand mode ('never') waits cleanly without downloading until the user taps
+  if (!manualTrigger && effectiveMode === 'never') {
+    if (
+      msg.mediaExpiresAtMs &&
+      Date.now() > msg.mediaExpiresAtMs &&
+      !msg.mediaUrl?.startsWith('data:')
+    ) {
+      return { status: 'expired', sizeBytes: declaredSize, mimeType: msg.mediaMimeType };
+    }
+    if (isTooLargeRelayVideo) {
+      return {
+        status: 'local_only_large',
+        sizeBytes: declaredSize,
+        mimeType: msg.mediaMimeType,
+      };
+    }
+    return {
+      status: 'awaiting_download',
+      sizeBytes: declaredSize,
+      mimeType: msg.mediaMimeType,
+    };
+  }
+
+  // Fast path 4: Video strictly above 25 MB relay cap kept locally on origin device
+  if (isTooLargeRelayVideo) {
     return {
       status: 'local_only_large',
-      sizeBytes: parseLocalVideoSizeBytes(msg),
+      sizeBytes: declaredSize,
       mimeType: msg.mediaMimeType,
     };
   }
@@ -547,72 +595,63 @@ export async function receiveAndDeliverTransitMedia(params: {
   const task = (async (): Promise<MediaResolveResult> => {
     const isSender = msg.senderId === myUid;
 
-    // If this is the sender (e.g., opened on another device or cleared storage):
-    if (isSender) {
-      // If still in cloud transit (not delivered yet) or legacy inline URL, cache locally without deleting cloud!
-      const hasSource = Boolean(msg.mediaUrl || (msg.mediaTransitPath && msg.mediaDelivered === false));
-      if (!hasSource) {
-        return { status: 'deleted_locally' };
-      }
-      if (typeof navigator !== 'undefined' && !navigator.onLine && !msg.mediaUrl?.startsWith('data:')) {
-        return { status: 'offline_waiting' };
-      }
-      try {
-        const blob = await downloadTransitBlob(msg);
-        if (!blob) return { status: 'deleted_locally' };
-        const fallbackMime =
-          mediaType === 'audio' ? 'audio/webm' : mediaType === 'video' ? 'video/mp4' : 'image/jpeg';
-        const effectiveMime =
-          (msg.mediaMimeType && msg.mediaMimeType !== 'application/octet-stream'
-            ? msg.mediaMimeType
-            : '') ||
-          (blob.type && blob.type !== 'application/octet-stream' ? blob.type : '') ||
-          fallbackMime;
-        const url = await saveLocalMedia({
-          messageId: msg.id,
-          chatId: msg.chatId,
-          peerUid,
-          peerName,
-          senderId: msg.senderId,
-          mediaType,
-          mimeType: effectiveMime,
-          blob,
-          sizeBytes: blob.size,
-          durationLabel: msg.audioDuration || msg.videoDuration,
-          caption: msg.text,
-          savedAtMs: Date.now(),
-        });
-        return { status: 'ready', url, sizeBytes: blob.size, mimeType: effectiveMime };
-      } catch {
-        return { status: 'deleted_locally' };
-      }
-    }
-
-    // Recipient flow:
-    // If already marked delivered and not in local IndexedDB (and no legacy mediaUrl remains)
-    if (msg.mediaDelivered === true && !msg.mediaUrl) {
-      return { status: 'deleted_locally' };
-    }
-
-    // Check 14-day cloud transit expiration when recipient stayed offline > 14 days
-    if (msg.mediaExpiresAtMs && Date.now() > msg.mediaExpiresAtMs && !msg.mediaUrl?.startsWith('data:')) {
-      return { status: 'expired' };
-    }
-
     if (typeof navigator !== 'undefined' && !navigator.onLine && !msg.mediaUrl?.startsWith('data:')) {
-      return { status: 'offline_waiting' };
+      return { status: 'offline_waiting', sizeBytes: declaredSize, mimeType: msg.mediaMimeType };
+    }
+
+    if (!manualTrigger && !isSender) {
+      if (msg.mediaDelivered === true && !msg.mediaUrl) {
+        return { status: 'deleted_locally' };
+      }
+      if (
+        msg.mediaExpiresAtMs &&
+        Date.now() > msg.mediaExpiresAtMs &&
+        !msg.mediaUrl?.startsWith('data:')
+      ) {
+        return { status: 'expired' };
+      }
     }
 
     try {
-      const blob = await downloadTransitBlob(msg);
+      let blob = await downloadTransitBlob(msg);
+
+      // If transit copy is missing/expired/already cleaned or marker-only, verify directly
+      // with the sender's app over WebSocket (zero polling, works when sender still has it)
       if (!blob) {
-        if (msg.mediaExpiresAtMs && Date.now() > msg.mediaExpiresAtMs) {
-          return { status: 'expired' };
+        const originTargetUid = isSender ? peerUid : msg.senderId || peerUid;
+        if (originTargetUid && originTargetUid !== myUid && (manualTrigger || !isSender)) {
+          const originRes = await requestPeerMediaFromOrigin({
+            chatId: msg.chatId,
+            messageId: msg.id,
+            peerUid: originTargetUid,
+          });
+          if (originRes.available && originRes.url) {
+            const token = await auth.currentUser?.getIdToken().catch(() => '');
+            if (token) {
+              const res = await fetch(originRes.url, {
+                headers: { Authorization: `Bearer ${token}` },
+              });
+              if (res.ok) {
+                blob = await res.blob();
+              }
+            }
+          }
         }
-        return { status: 'deleted_locally' };
       }
 
-      // 1) Save permanently in recipient's local IndexedDB
+      if (!blob) {
+        if (
+          !manualTrigger &&
+          msg.mediaExpiresAtMs &&
+          Date.now() > msg.mediaExpiresAtMs &&
+          !msg.mediaUrl?.startsWith('data:')
+        ) {
+          return { status: 'expired' };
+        }
+        return { status: 'unavailable' };
+      }
+
+      // 1) Save permanently in device's local IndexedDB
       const fallbackMime =
         mediaType === 'audio' ? 'audio/webm' : mediaType === 'video' ? 'video/mp4' : 'image/jpeg';
       const effectiveMime =
@@ -636,32 +675,24 @@ export async function receiveAndDeliverTransitMedia(params: {
         savedAtMs: Date.now(),
       });
 
-      // 2) Confirm delivery in Firestore -> mediaDelivered: true & clear temporary inline URL
-      await markChatMessageMediaDelivered(msg.chatId, msg.id);
+      if (!isSender) {
+        // 2) Confirm delivery in Firestore -> mediaDelivered: true & clear temporary inline URL
+        await markChatMessageMediaDelivered(msg.chatId, msg.id);
 
-      // 3) Automatically delete temporary file from Firebase Storage transit_media/ or server transit
-      if (msg.mediaTransitPath) {
-        try {
-          await deleteObject(ref(storage, msg.mediaTransitPath));
-        } catch {
-          // Ignore storage/object-not-found or transient errors
-        }
-      }
-      if (msg.mediaUrl && msg.mediaUrl.startsWith('/api/media/transit/')) {
-        try {
-          const token = await auth.currentUser?.getIdToken().catch(() => '');
-          if (token) {
-            await fetch(msg.mediaUrl, {
-              method: 'DELETE',
-              headers: { Authorization: `Bearer ${token}` },
-            });
+        // 3) Automatically delete temporary file from Firebase Storage transit_media/ or server transit
+        if (msg.mediaTransitPath) {
+          try {
+            await deleteObject(ref(storage, msg.mediaTransitPath));
+          } catch {
+            // Ignore storage/object-not-found or transient errors
           }
-        } catch {
-          // Ignore cleanup errors
+        }
+        if (msg.mediaUrl && msg.mediaUrl.startsWith('/api/media/transit/')) {
+          await cleanupServerTransitMedia([{ chatId: msg.chatId, messageId: msg.id }]);
         }
       }
 
-      return { status: 'ready', url, sizeBytes: blob.size, mimeType: blob.type };
+      return { status: 'ready', url, sizeBytes: blob.size, mimeType: effectiveMime };
     } catch {
       return { status: 'error' };
     }

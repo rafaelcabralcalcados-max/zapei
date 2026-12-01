@@ -24,6 +24,7 @@ import {
   getOrCreateMediaObjectUrl,
   subscribeLocalMediaChanges,
 } from '../lib/localMediaCache';
+import { cleanupServerTransitMedia } from '../lib/mediaTransitService';
 
 interface StorageManagerCardProps {
   onNotify?: (message: string) => void;
@@ -131,8 +132,14 @@ export const StorageManagerCard: React.FC<StorageManagerCardProps> = ({ onNotify
     setDeleting(true);
     try {
       const idsToDelete = Array.from(selectedIds);
+      const transitPairs = chatItems
+        .filter((it) => selectedIds.has(it.messageId))
+        .map((it) => ({ chatId: it.chatId, messageId: it.messageId }));
       const freedBytes = selectedBytes;
       await deleteLocalMediaItems(idsToDelete);
+      if (transitPairs.length > 0) {
+        void cleanupServerTransitMedia(transitPairs);
+      }
       setSelectedIds(new Set());
       setConfirmDeleteOpen(false);
       if (selectedChat) {

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   Ban,
   Bell,
@@ -66,6 +67,11 @@ import {
   parseLocalVideoSizeBytes,
   receiveAndDeliverTransitMedia,
 } from '../lib/mediaTransitService';
+import {
+  type MediaAutoDownloadMode,
+  readMediaDownloadMode,
+  subscribeMediaDownloadMode,
+} from '../lib/mediaDownloadPrefs';
 import {
   extractVideoDurationLabel,
   shareRealZapeiInvite,
@@ -932,7 +938,13 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     [peerPresence, peer.hasStorefront, peer.storefrontName, peer.phone, presenceNowMs]
   );
 
-  // WhatsApp-style local IndexedDB media map (instant zero-network playback + auto transit download)
+  // WhatsApp-style local IndexedDB media map (instant zero-network playback + on-demand or auto download)
+  const [mediaDownloadMode, setMediaDownloadMode] = useState<MediaAutoDownloadMode>(() =>
+    readMediaDownloadMode()
+  );
+  useEffect(() => {
+    return subscribeMediaDownloadMode(setMediaDownloadMode);
+  }, []);
   const [resolvedMedia, setResolvedMedia] = useState<Record<string, MediaResolveResult>>({});
   const [localCacheTick, setLocalCacheTick] = useState(0);
   // On-demand video mount map: videos never allocate decoders or buffer frames until tapped by the user
@@ -1373,7 +1385,9 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     };
   }, [activeChatId, localCacheTick]);
 
-  // Resolve and auto-download incoming transit media into local IndexedDB (+ mark delivered + wipe cloud)
+  // Resolve media according to user download setting:
+  // - 'never' (default): zero automatic downloads; only loads already-cached IndexedDB blobs or shows awaiting_download
+  // - 'auto': downloads uncached media into IndexedDB (+ marks delivered + cleans temporary cloud transit)
   useEffect(() => {
     let cancelled = false;
     const mediaMessages = messages.filter(
@@ -1385,31 +1399,57 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
 
     for (const msg of mediaMessages) {
       void (async () => {
-        setResolvedMedia((prev) => {
-          const cur = prev[msg.id];
-          if (cur?.status === 'ready') return prev;
-          return { ...prev, [msg.id]: { status: 'downloading' } };
-        });
+        if (mediaDownloadMode === 'auto') {
+          setResolvedMedia((prev) => {
+            const cur = prev[msg.id];
+            if (cur?.status === 'ready' || cur?.status === 'downloading') return prev;
+            return { ...prev, [msg.id]: { status: 'downloading' } };
+          });
+        }
 
         const result = await receiveAndDeliverTransitMedia({
           msg,
           myUid,
           peerUid: peer.uid,
           peerName: peer.name,
+          manualTrigger: false,
+          autoDownloadMode: mediaDownloadMode,
         });
 
         if (cancelled) return;
-        setResolvedMedia((prev) => ({
-          ...prev,
-          [msg.id]: result,
-        }));
+        setResolvedMedia((prev) => {
+          const cur = prev[msg.id];
+          if (cur?.status === 'downloading' && mediaDownloadMode === 'never') {
+            return prev;
+          }
+          if (
+            mediaDownloadMode === 'never' &&
+            (cur?.status === 'unavailable' || cur?.status === 'offline_waiting') &&
+            result.status === 'awaiting_download'
+          ) {
+            return prev;
+          }
+          return {
+            ...prev,
+            [msg.id]: result,
+          };
+        });
       })();
     }
 
     return () => {
       cancelled = true;
     };
-  }, [messages, myUid, peer.uid, peer.name, isOffline, localCacheTick, isPeerBlocked]);
+  }, [
+    messages,
+    myUid,
+    peer.uid,
+    peer.name,
+    isOffline,
+    localCacheTick,
+    isPeerBlocked,
+    mediaDownloadMode,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -1424,20 +1464,79 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     const resolved = resolvedMedia[msg.id];
     if (resolved?.status === 'ready' && resolved.url) return resolved.url;
     if (
-      resolved?.status === 'deleted_locally' ||
-      resolved?.status === 'expired' ||
-      resolved?.status === 'local_only_large'
-    ) {
-      return undefined;
-    }
-    if (
-      msg.mediaUrl &&
-      (msg.mediaUrl.startsWith('data:') || msg.mediaUrl.startsWith('blob:'))
+      msg.senderId === myUid &&
+      msg.deliveryStatus === 'sending' &&
+      msg.mediaUrl?.startsWith('blob:')
     ) {
       return msg.mediaUrl;
     }
     return undefined;
   };
+
+  const handleDownloadOnDemand = useCallback(
+    async (
+      msg: ChatMessage,
+      onReadyAction?: 'play_video' | 'open_pdf' | 'open_image' | 'play_audio'
+    ) => {
+      const currentStatus = resolvedMedia[msg.id]?.status;
+      if (currentStatus === 'downloading') return;
+      if (isOffline && !msg.mediaUrl?.startsWith('data:')) {
+        setResolvedMedia((prev) => ({
+          ...prev,
+          [msg.id]: {
+            status: 'offline_waiting',
+            sizeBytes: msg.mediaSizeBytes,
+            mimeType: msg.mediaMimeType,
+          },
+        }));
+        notify('Sem sinal de internet para baixar este arquivo agora.');
+        return;
+      }
+
+      setResolvedMedia((prev) => ({
+        ...prev,
+        [msg.id]: {
+          status: 'downloading',
+          sizeBytes: msg.mediaSizeBytes,
+          mimeType: msg.mediaMimeType,
+        },
+      }));
+
+      const result = await receiveAndDeliverTransitMedia({
+        msg,
+        myUid,
+        peerUid: peer.uid,
+        peerName: peer.name,
+        manualTrigger: true,
+        autoDownloadMode: mediaDownloadMode,
+      });
+
+      setResolvedMedia((prev) => ({
+        ...prev,
+        [msg.id]: result,
+      }));
+
+      if (result.status === 'ready' && result.url) {
+        if (onReadyAction === 'play_video') {
+          setActivatedVideoIds((prev) => ({ ...prev, [msg.id]: true }));
+        }
+        return;
+      }
+
+      if (result.status === 'unavailable' || result.status === 'expired') {
+        notify('Este arquivo não está mais disponível.');
+      } else if (result.status === 'offline_waiting') {
+        notify('Sem sinal de internet para baixar este arquivo agora.');
+      } else if (result.status === 'local_only_large') {
+        notify(
+          `Vídeo acima de ${formatBytesPtBr(MAX_VIDEO_RELAY_BYTES)} permanece no aparelho de origem.`
+        );
+      } else if (result.status === 'error') {
+        notify('Não foi possível baixar o arquivo agora. Tente novamente.');
+      }
+    },
+    [isOffline, mediaDownloadMode, myUid, notify, peer.name, peer.uid, resolvedMedia]
+  );
 
   // --- SHARED BLESSED VOICE AUDIO ENGINE + SEAMLESS SEQUENTIAL PLAYBACK ---
   // Reusing a single DOM-mounted <audio> element ensures iOS Safari PWA keeps autoplay permission
@@ -3678,8 +3777,119 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
               !cleanBodyText.trim().startsWith('Vídeo (') &&
               !/^[\w-]+\.(jpe?g|png|webp|heic|gif|mp4|mov|webm)$/i.test(cleanBodyText.trim());
 
-            const mediaStatusPlaceholder = (kindLabel: string) => {
-              const st = resolvedState?.status;
+            const mediaStatusPlaceholder = (
+              kindLabel: string,
+              onReadyAction?: 'play_video' | 'open_pdf' | 'open_image' | 'play_audio'
+            ) => {
+              const st =
+                resolvedState?.status ??
+                (mediaDownloadMode === 'never' ? 'awaiting_download' : 'downloading');
+              const declaredSize =
+                resolvedState?.sizeBytes ?? parseLocalVideoSizeBytes(msg) ?? msg.mediaSizeBytes;
+              const sizeText = declaredSize ? formatBytesPtBr(declaredSize) : '';
+
+              if (st === 'awaiting_download') {
+                const fileDisplayTitle =
+                  kindLabel === 'PDF'
+                    ? msg.text && msg.text !== 'Foto'
+                      ? msg.text
+                      : 'Documento.pdf'
+                    : kindLabel === 'Arquivo'
+                      ? msg.text && msg.text !== 'Foto'
+                        ? msg.text
+                        : 'Arquivo'
+                      : kindLabel === 'Áudio'
+                        ? `Áudio${msg.audioDuration ? ` (${msg.audioDuration})` : ''}`
+                        : kindLabel === 'Vídeo'
+                          ? `Vídeo${msg.videoDuration ? ` (${msg.videoDuration})` : ''}`
+                          : 'Foto';
+
+                const KindIcon =
+                  kindLabel === 'Áudio'
+                    ? Mic
+                    : kindLabel === 'Vídeo'
+                      ? Film
+                      : kindLabel === 'Foto'
+                        ? ImageIcon
+                        : FileText;
+
+                return (
+                  <div
+                    className={`flex min-w-[210px] items-center justify-between gap-3 rounded-xl border px-3 py-2.5 ${
+                      isMine
+                        ? 'border-white/20 bg-white/10 text-white'
+                        : 'border-slate-200 bg-slate-50 text-slate-800'
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <div
+                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                          isMine
+                            ? 'bg-white/15 text-white'
+                            : 'bg-emerald-50 text-[#0E7A34]'
+                        }`}
+                      >
+                        <KindIcon className="h-5 w-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-bold leading-snug">
+                          {fileDisplayTitle}
+                        </p>
+                        <p
+                          className={`mt-0.5 text-[11px] leading-tight ${
+                            isMine ? 'text-emerald-100/85' : 'text-slate-500'
+                          }`}
+                        >
+                          {sizeText ? `${sizeText} · ` : ''}
+                          Toque para baixar
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleDownloadOnDemand(msg, onReadyAction);
+                      }}
+                      className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl px-3.5 text-xs font-bold transition active:scale-95 ${
+                        isMine
+                          ? 'bg-white text-[#0E7A34] hover:bg-emerald-50'
+                          : 'bg-[#0E7A34] text-white hover:bg-[#0B5D27]'
+                      }`}
+                      aria-label={`Baixar ${kindLabel.toLowerCase()}`}
+                    >
+                      <Download className="h-4 w-4 shrink-0" />
+                      <span>Baixar</span>
+                    </button>
+                  </div>
+                );
+              }
+
+              if (st === 'unavailable') {
+                return (
+                  <div
+                    className={`flex items-start gap-2.5 rounded-xl border px-3 py-2.5 text-xs ${
+                      isMine
+                        ? 'border-white/20 bg-white/10 text-emerald-50'
+                        : 'border-slate-200 bg-slate-100 text-slate-700'
+                    }`}
+                  >
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 opacity-85" />
+                    <div>
+                      <p className="font-bold">Este arquivo não está mais disponível.</p>
+                      <p
+                        className={`mt-0.5 text-[11px] leading-snug ${
+                          isMine ? 'text-emerald-100/80' : 'text-slate-500'
+                        }`}
+                      >
+                        A mídia foi removida na origem ou o prazo de envio encerrou.
+                      </p>
+                    </div>
+                  </div>
+                );
+              }
+
               if (st === 'local_only_large') {
                 const videoSize = resolvedState?.sizeBytes ?? parseLocalVideoSizeBytes(msg);
                 return (
@@ -3713,36 +3923,77 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
               if (st === 'deleted_locally') {
                 return (
                   <div
-                    className={`flex items-center gap-2 rounded-xl px-3 py-2.5 text-xs ${
+                    className={`flex items-center justify-between gap-2.5 rounded-xl px-3 py-2.5 text-xs ${
                       isMine ? 'bg-white/10 text-emerald-100' : 'bg-slate-100 text-slate-600'
                     }`}
                   >
-                    <Trash2 className="h-4 w-4 shrink-0 opacity-75" />
-                    <span>{kindLabel} apagado deste aparelho</span>
+                    <div className="flex items-center gap-2">
+                      <Trash2 className="h-4 w-4 shrink-0 opacity-75" />
+                      <span>{kindLabel} apagado deste aparelho</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleDownloadOnDemand(msg, onReadyAction);
+                      }}
+                      className={`inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg px-2.5 text-[11px] font-bold transition ${
+                        isMine
+                          ? 'bg-white/20 text-white hover:bg-white/30'
+                          : 'bg-white text-[#0E7A34] ring-1 ring-slate-200 hover:bg-emerald-50'
+                      }`}
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Baixar
+                    </button>
                   </div>
                 );
               }
               if (st === 'expired') {
                 return (
                   <div
-                    className={`flex items-center gap-2 rounded-xl px-3 py-2.5 text-xs ${
+                    className={`flex items-start gap-2 rounded-xl px-3 py-2.5 text-xs ${
                       isMine ? 'bg-white/10 text-emerald-100' : 'bg-slate-100 text-slate-600'
                     }`}
                   >
-                    <Clock className="h-4 w-4 shrink-0 opacity-75" />
-                    <span>Mídia expirada (mais de 14 dias sem receber)</span>
+                    <Clock className="mt-0.5 h-4 w-4 shrink-0 opacity-75" />
+                    <div>
+                      <p className="font-bold">Este arquivo não está mais disponível.</p>
+                      <p className="mt-0.5 text-[11px] opacity-85">
+                        Mídia expirada (mais de 14 dias sem receber).
+                      </p>
+                    </div>
                   </div>
                 );
               }
               if (st === 'offline_waiting') {
                 return (
                   <div
-                    className={`flex items-center gap-2 rounded-xl px-3 py-2.5 text-xs ${
+                    className={`flex items-center justify-between gap-2.5 rounded-xl px-3 py-2.5 text-xs ${
                       isMine ? 'bg-white/10 text-emerald-100' : 'bg-amber-50 text-amber-800'
                     }`}
                   >
-                    <WifiOff className="h-4 w-4 shrink-0" />
-                    <span>Sem sinal — {kindLabel.toLowerCase()} será baixado quando a internet voltar</span>
+                    <div className="flex items-center gap-2">
+                      <WifiOff className="h-4 w-4 shrink-0" />
+                      <span>
+                        Sem sinal — toque para baixar {kindLabel.toLowerCase()} quando a internet voltar
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleDownloadOnDemand(msg, onReadyAction);
+                      }}
+                      className={`inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg px-2.5 text-[11px] font-bold transition ${
+                        isMine
+                          ? 'bg-white text-[#0E7A34] hover:bg-emerald-50'
+                          : 'bg-[#0E7A34] text-white hover:bg-[#0B5D27]'
+                      }`}
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      Tentar
+                    </button>
                   </div>
                 );
               }
@@ -3755,7 +4006,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                   <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
                   <span>
                     Baixando {kindLabel.toLowerCase()} para o aparelho
-                    {msg.mediaSizeBytes ? ` (${formatBytesPtBr(msg.mediaSizeBytes)})` : ''}...
+                    {sizeText ? ` (${sizeText})` : ''}...
                   </span>
                 </div>
               );
@@ -3975,7 +4226,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                           onCycleSpeed={handleCycleVoiceSpeed}
                         />
                       ) : (
-                        mediaStatusPlaceholder('Áudio')
+                        mediaStatusPlaceholder('Áudio', 'play_audio')
                       )}
                     </div>
                   ) : msg.type === 'image' && isPdfMessage(msg, resolvedState?.mimeType) ? (
@@ -4011,7 +4262,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                           </div>
                         </button>
                       ) : (
-                        <div>{mediaStatusPlaceholder('PDF')}</div>
+                        <div>{mediaStatusPlaceholder('PDF', 'open_pdf')}</div>
                       )}
 
                       {resolvedUrl && (
@@ -4196,7 +4447,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                           )}
                         </button>
                       ) : (
-                        <div className="pr-7">{mediaStatusPlaceholder('Foto')}</div>
+                        <div className="pr-7">{mediaStatusPlaceholder('Foto', 'open_image')}</div>
                       )}
                       {hasRealCaption && (
                         <p className="px-1.5 text-sm leading-snug">{cleanBodyText}</p>
@@ -4308,7 +4559,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                           )}
                         </div>
                       ) : (
-                        <div className="pr-7">{mediaStatusPlaceholder('Vídeo')}</div>
+                        <div className="pr-7">{mediaStatusPlaceholder('Vídeo', 'play_video')}</div>
                       )}
                       {hasRealCaption && (
                         <p className="px-1.5 text-sm leading-snug">{cleanBodyText}</p>

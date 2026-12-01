@@ -7,6 +7,7 @@ import {
   updateLocalMessagesStatus,
   upsertLocalChatMessagesBatch,
 } from './localChatStore';
+import { getLocalMedia } from './localMediaCache';
 
 export interface LivePresenceSnapshot {
   uid: string;
@@ -491,6 +492,72 @@ async function openSocket(): Promise<void> {
         }
         return;
       }
+
+      if (type === 'media:origin_request') {
+        const requestId = typeof msg.requestId === 'string' ? msg.requestId.trim() : '';
+        const chatId = typeof msg.chatId === 'string' ? msg.chatId.trim() : '';
+        const messageId = typeof msg.messageId === 'string' ? msg.messageId.trim() : '';
+        if (!requestId || !chatId || !messageId) return;
+        void (async () => {
+          try {
+            const cached = await getLocalMedia(messageId);
+            if (!cached?.blob || cached.blob.size === 0) {
+              sendRaw({
+                type: 'media:origin_response',
+                requestId,
+                available: false,
+                reason: 'not_found',
+              });
+              return;
+            }
+            if (cached.blob.size > 25 * 1024 * 1024) {
+              sendRaw({
+                type: 'media:origin_response',
+                requestId,
+                available: false,
+                reason: 'too_large',
+              });
+              return;
+            }
+            const activeUser = currentAuthUser || auth.currentUser;
+            const token = activeUser ? await activeUser.getIdToken() : '';
+            if (!token) {
+              sendRaw({
+                type: 'media:origin_response',
+                requestId,
+                available: false,
+                reason: 'no_auth',
+              });
+              return;
+            }
+            const uploadRes = await fetch(
+              `/api/media/transit/${encodeURIComponent(chatId)}/${encodeURIComponent(messageId)}`,
+              {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${token}`,
+                  'Content-Type': cached.mimeType || cached.blob.type || 'application/octet-stream',
+                },
+                body: cached.blob,
+              }
+            );
+            sendRaw({
+              type: 'media:origin_response',
+              requestId,
+              available: uploadRes.ok,
+              ...(uploadRes.ok ? {} : { reason: 'upload_failed' }),
+            });
+          } catch {
+            sendRaw({
+              type: 'media:origin_response',
+              requestId,
+              available: false,
+              reason: 'error',
+            });
+          }
+        })();
+        return;
+      }
     };
 
     socket.onclose = () => {
@@ -965,5 +1032,47 @@ export async function pullPendingRelayMessagesHttp(user: User | null): Promise<v
     }
   } catch {
     // non-fatal
+  }
+}
+
+export async function requestPeerMediaFromOrigin(params: {
+  chatId: string;
+  messageId: string;
+  peerUid: string;
+  authUser?: User | null;
+}): Promise<{ available: boolean; url?: string; reason?: string }> {
+  const activeUser = params.authUser || currentAuthUser || auth.currentUser;
+  if (!activeUser || !params.chatId || !params.messageId || !params.peerUid) {
+    return { available: false, reason: 'invalid' };
+  }
+  try {
+    const token = await activeUser.getIdToken();
+    const res = await fetch('/api/media/origin-request', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        chatId: params.chatId,
+        messageId: params.messageId,
+        peerUid: params.peerUid,
+      }),
+    });
+    if (!res.ok) {
+      return { available: false, reason: `http_${res.status}` };
+    }
+    const data = (await res.json()) as {
+      available?: boolean;
+      url?: string;
+      reason?: string;
+    };
+    return {
+      available: Boolean(data.available),
+      url: typeof data.url === 'string' ? data.url : undefined,
+      reason: typeof data.reason === 'string' ? data.reason : undefined,
+    };
+  } catch {
+    return { available: false, reason: 'network_error' };
   }
 }

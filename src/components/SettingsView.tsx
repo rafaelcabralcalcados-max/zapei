@@ -24,6 +24,7 @@ import { AppearanceSettingsCard } from './AppearanceSettingsCard';
 import { BackupAndExportCard } from './BackupAndExportCard';
 import { ConnectedDevicesCard } from './ConnectedDevicesCard';
 import { CustomSoundsCard } from './CustomSoundsCard';
+import { MediaDownloadSettingsCard } from './MediaDownloadSettingsCard';
 import { PrivacyAndPermissionsCard } from './PrivacyAndPermissionsCard';
 import { PWAInstallButton } from './PWAInstallButton';
 import { StorageManagerCard } from './StorageManagerCard';
@@ -698,6 +699,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         ownerName={profile.name}
         onNotify={onNotify}
       />
+
+      {/* On-Demand vs Automatic Media Download Preference */}
+      <MediaDownloadSettingsCard onNotify={onNotify} />
 
       {/* WhatsApp-Style Local Media Storage Manager (IndexedDB per chat + manual cleanup) */}
       <StorageManagerCard onNotify={onNotify} />

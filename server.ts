@@ -1926,6 +1926,36 @@ async function startServer(): Promise<void> {
     }
   );
 
+  app.head(
+    '/api/media/transit/:chatId/:messageId',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const uid = req.verifiedUid!;
+      const { chatId = '', messageId = '' } = req.params;
+      const paths = resolveAuthorizedTransitFile(chatId, messageId, uid);
+      if (!paths) {
+        res.status(403).end();
+        return;
+      }
+      try {
+        const metaRaw = await fs.promises.readFile(paths.metaPath, 'utf-8');
+        const meta = JSON.parse(metaRaw) as { mimeType?: string; expiresAtMs?: number };
+        if (meta.expiresAtMs && Date.now() > meta.expiresAtMs) {
+          await fs.promises.rm(paths.dataPath, { force: true }).catch(() => {});
+          await fs.promises.rm(paths.metaPath, { force: true }).catch(() => {});
+          res.status(404).end();
+          return;
+        }
+        const stat = await fs.promises.stat(paths.dataPath);
+        res.setHeader('Content-Type', meta.mimeType || 'application/octet-stream');
+        res.setHeader('Content-Length', String(stat.size));
+        res.status(200).end();
+      } catch {
+        res.status(404).end();
+      }
+    }
+  );
+
   app.get(
     '/api/media/transit/:chatId/:messageId',
     requireFirebaseAuth,
@@ -1970,6 +2000,88 @@ async function startServer(): Promise<void> {
       await fs.promises.rm(paths.dataPath, { force: true }).catch(() => {});
       await fs.promises.rm(paths.metaPath, { force: true }).catch(() => {});
       res.json({ ok: true });
+    }
+  );
+
+  interface PendingOriginMediaRequest {
+    peerUid: string;
+    resolve: (result: { available: boolean; reason?: string }) => void;
+    timer: NodeJS.Timeout;
+  }
+  const pendingOriginMediaRequests = new Map<string, PendingOriginMediaRequest>();
+
+  app.post(
+    '/api/media/origin-request',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const actorUid = req.verifiedUid!;
+      const chatId = typeof req.body?.chatId === 'string' ? req.body.chatId.trim() : '';
+      const messageId = typeof req.body?.messageId === 'string' ? req.body.messageId.trim() : '';
+      const peerUid = typeof req.body?.peerUid === 'string' ? req.body.peerUid.trim() : '';
+
+      const paths = resolveAuthorizedTransitFile(chatId, messageId, actorUid);
+      if (!paths || !peerUid || !VALID_UID_REGEX.test(peerUid)) {
+        res.status(400).json({ ok: false, available: false, reason: 'invalid_request' });
+        return;
+      }
+
+      // 1) Fast check: already cached & valid in temporary transit?
+      try {
+        const metaRaw = await fs.promises.readFile(paths.metaPath, 'utf-8');
+        const meta = JSON.parse(metaRaw) as { expiresAtMs?: number };
+        if (!meta.expiresAtMs || Date.now() <= meta.expiresAtMs) {
+          await fs.promises.access(paths.dataPath);
+          res.json({
+            ok: true,
+            available: true,
+            source: 'transit',
+            url: `/api/media/transit/${encodeURIComponent(chatId)}/${encodeURIComponent(messageId)}`,
+          });
+          return;
+        }
+      } catch {
+        // Not in transit — proceed to check peer app origin over WS
+      }
+
+      if (peerUid !== actorUid && (await isBlockedByPeerAsync(peerUid, actorUid, req.idToken || ''))) {
+        res.json({ ok: true, available: false, reason: 'unavailable' });
+        return;
+      }
+
+      const peerSockets = socketsByUid.get(peerUid);
+      if (!peerSockets || peerSockets.size === 0) {
+        res.json({ ok: true, available: false, reason: 'peer_offline' });
+        return;
+      }
+
+      const requestId = `org_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const originResult = await new Promise<{ available: boolean; reason?: string }>((resolve) => {
+        const timer = setTimeout(() => {
+          pendingOriginMediaRequests.delete(requestId);
+          resolve({ available: false, reason: 'timeout' });
+        }, 4800);
+        pendingOriginMediaRequests.set(requestId, { peerUid, resolve, timer });
+        peerSockets.forEach((sock) => {
+          sendWsJson(sock, {
+            type: 'media:origin_request',
+            requestId,
+            chatId,
+            messageId,
+            requesterUid: actorUid,
+          });
+        });
+      });
+
+      res.json({
+        ok: true,
+        available: originResult.available,
+        ...(originResult.available
+          ? {
+              source: 'origin',
+              url: `/api/media/transit/${encodeURIComponent(chatId)}/${encodeURIComponent(messageId)}`,
+            }
+          : { reason: originResult.reason || 'not_found' }),
+      });
     }
   );
 
@@ -4567,6 +4679,20 @@ async function startServer(): Promise<void> {
             deliveryReceiptsBySender.delete(meta.uid);
           }
           scheduleSaveRelayQueue();
+        }
+        return;
+      }
+
+      if (type === 'media:origin_response') {
+        const requestId = typeof msg.requestId === 'string' ? msg.requestId.trim() : '';
+        const pending = requestId ? pendingOriginMediaRequests.get(requestId) : undefined;
+        if (pending && pending.peerUid === meta.uid) {
+          clearTimeout(pending.timer);
+          pendingOriginMediaRequests.delete(requestId);
+          pending.resolve({
+            available: Boolean(msg.available),
+            reason: typeof msg.reason === 'string' ? msg.reason : undefined,
+          });
         }
       }
     });
