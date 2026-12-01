@@ -87,6 +87,17 @@ export function isVirtualLineFormat(raw: string): boolean {
 }
 
 /**
+ * Returns true when the provided phone string represents a real carrier phone number
+ * (not a ChatFi CFI-/ZAP- virtual line and containing at least 8 digits).
+ */
+export function hasRealCarrierPhoneNumber(raw?: string | null): boolean {
+  const trimmed = (raw || '').trim();
+  if (!trimmed || isVirtualLinePrefix(trimmed)) return false;
+  const digits = trimmed.replace(/\D/g, '');
+  return digits.length >= 8;
+}
+
+/**
  * Generates an exclusive ChatFi Virtual Line in the format CFI-XXXX-XXXX.
  */
 export function generateVirtualLine(): string {

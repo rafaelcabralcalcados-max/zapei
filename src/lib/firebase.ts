@@ -98,6 +98,7 @@ import {
   generateVirtualLine,
   getOrCreateLocalDeviceInfo,
   hashCpfSha256,
+  hasRealCarrierPhoneNumber,
   isValidCpf,
   isVirtualLinePrefix,
   maskEmailForDisplay,
@@ -211,7 +212,7 @@ export function formatUserFacingFirestoreError(err: unknown, fallback: string): 
       const parsed = JSON.parse(raw) as Partial<FirestoreErrorInfo>;
       const inner = String(parsed.error || '').toLowerCase();
       if (inner.includes('permission') || inner.includes('insufficient')) {
-        return 'Não foi possível validar as permissões deste cadastro agora. Verifique se este telefone ou CPF já pertence a outra conta ou tente novamente em instantes.';
+        return 'Não foi possível concluir a validação de permissões agora. Atualize a página ou tente novamente em instantes.';
       }
       if (inner.includes('offline') || inner.includes('unavailable') || inner.includes('network')) {
         return 'Sem conexão estável com o servidor. Verifique sua internet e tente novamente.';
@@ -657,9 +658,15 @@ export async function registerOrUpdateUserProfile(params: {
     deliveryPolicyPickup: policy.allowCounterPickup,
     deliveryPolicyLabel: policy.label.slice(0, 160),
     subscriptionStatus: subStatus,
-    trialEndsAt: resolvedTrialEndsAt,
-    subscriptionEndsAt: resolvedSubscriptionEndsAt,
-    lastPlanPaymentAt: resolvedLastPlanPaymentAt,
+    ...(isNewProfile || resolvedTrialEndsAt > 0 || (existingPubData && 'trialEndsAt' in existingPubData)
+      ? { trialEndsAt: resolvedTrialEndsAt }
+      : {}),
+    ...(isNewProfile || resolvedSubscriptionEndsAt > 0 || (existingPubData && 'subscriptionEndsAt' in existingPubData)
+      ? { subscriptionEndsAt: resolvedSubscriptionEndsAt }
+      : {}),
+    ...(isNewProfile || resolvedLastPlanPaymentAt > 0 || (existingPubData && 'lastPlanPaymentAt' in existingPubData)
+      ? { lastPlanPaymentAt: resolvedLastPlanPaymentAt }
+      : {}),
     authMethod: resolvedAuthMethod,
     showOnlineStatus: resolvedShowOnline,
     showLastSeen: resolvedShowLastSeen,
@@ -4924,16 +4931,24 @@ export async function verifyAndBindCpfForCommercialRole(params: {
   }
 
   // 2. Enforce line-type CPF policy:
-  // - Virtual line (CFI-XXXX-XXXX / authMethod === 'cpf'): strictly 1 virtual line per CPF
-  //   (enforced via cpf_registry/{cpfHash} + singleton cpf_commercial_links/{cpfHash}_virtual).
-  // - Real carrier phone line (authMethod === 'phone' without virtualLine): NO limit per CPF
-  //   (1, 3, or more carrier phone lines can activate commercial roles using the same verified CPF
-  //   via per-account cpf_commercial_links/{cpfHash}_carrier_{uid}).
+  // - Real carrier phone line (verified SMS phone or real non-CFI/ZAP carrier number):
+  //   NO limit per CPF! Always allowed even if the exact same CPF is already validated
+  //   on a Virtual Line account or on multiple other carrier phone accounts.
+  //   Bound independently via per-account cpf_commercial_links/{cpfHash}_carrier_{uid}.
+  // - Virtual line account (no real carrier phone; CFI-XXXX-XXXX / authMethod === 'cpf'):
+  //   Strictly 1 Virtual Line per CPF (enforced via cpf_registry/{cpfHash} +
+  //   singleton cpf_commercial_links/{cpfHash}_virtual).
+  const authCarrierPhone = auth.currentUser?.phoneNumber || '';
+  const paramPhone = (params.phone || '').trim();
+  const isRealCarrierAccount =
+    hasRealCarrierPhoneNumber(authCarrierPhone) ||
+    hasRealCarrierPhoneNumber(paramPhone);
   const cleanVirtualLine = (params.virtualLine || '').trim();
   const isVirtualLineAccount =
-    params.authMethod === 'cpf' ||
-    cleanVirtualLine.length > 0 ||
-    isVirtualLinePrefix(params.phone || '');
+    !isRealCarrierAccount &&
+    (params.authMethod === 'cpf' ||
+      cleanVirtualLine.length > 0 ||
+      isVirtualLinePrefix(paramPhone));
   const lineType: 'virtual' | 'carrier' = isVirtualLineAccount ? 'virtual' : 'carrier';
 
   const virtualLimitMessage =
@@ -5069,7 +5084,7 @@ export async function verifyAndBindCpfForCommercialRole(params: {
     uid: params.uid,
     cpfHash,
     phoneHash: params.phoneHash,
-    virtualLine: params.virtualLine,
+    virtualLine: lineType === 'virtual' ? cleanVirtualLine || undefined : undefined,
   });
 
   return { ok: true, cpfHash };

@@ -177,7 +177,7 @@ export const CommercialTrialModal: React.FC<CommercialTrialModalProps> = ({
                 className="mt-1.5 h-12 w-full rounded-xl border border-slate-300 bg-white px-3.5 font-mono text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:border-[#0E7A34] focus:outline-none focus:ring-2 focus:ring-[#0E7A34]/15"
               />
               <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
-                Obrigatório para os papéis Anuncie e Comissão. Validado via criptografia (SHA-256) e nunca exibido publicamente. Limite de 1 Linha Virtual por CPF e sem limite para linhas reais de operadora no mesmo CPF.
+                Obrigatório para os papéis Anuncie e Comissão. Validado via criptografia (SHA-256) e nunca exibido publicamente. A restrição de CPF vale apenas para Linha Virtual (máx. 1 por CPF); em linhas reais de operadora você pode usar o mesmo CPF em quantas linhas quiser, mesmo que já esteja validado na sua Linha Virtual.
               </p>
             </div>
           ) : (

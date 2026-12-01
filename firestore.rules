@@ -774,11 +774,14 @@ service cloud.firestore {
                 && ('trialEndsAt' in incoming())
                 && incoming().trialEndsAt > request.time.toMillis()
                 && incoming().trialEndsAt <= request.time.toMillis() + 2678400000
-                && !incoming().diff(existing()).affectedKeys().hasAny(['subscriptionEndsAt', 'lastPlanPaymentAt'])) ||
+                && (!('subscriptionEndsAt' in incoming()) || incoming().subscriptionEndsAt == 0)
+                && (!('lastPlanPaymentAt' in incoming()) || incoming().lastPlanPaymentAt == 0)) ||
               // 1b. Automatic expiration sync (never deletes storefront or alters timestamps)
               (incoming().subscriptionStatus == 'expired'
                 && existing().subscriptionStatus in ['trial', 'active', 'expired']
-                && !incoming().diff(existing()).affectedKeys().hasAny(['trialEndsAt', 'subscriptionEndsAt', 'lastPlanPaymentAt'])) ||
+                && (!('trialEndsAt' in incoming().diff(existing()).affectedKeys()) || (!('trialEndsAt' in existing()) && incoming().trialEndsAt == 0))
+                && (!('subscriptionEndsAt' in incoming().diff(existing()).affectedKeys()) || (!('subscriptionEndsAt' in existing()) && incoming().subscriptionEndsAt == 0))
+                && (!('lastPlanPaymentAt' in incoming().diff(existing()).affectedKeys()) || (!('lastPlanPaymentAt' in existing()) && incoming().lastPlanPaymentAt == 0))) ||
               // 1c. Server-verified +30d Asaas renewal commit (bounded to +31d max with live payment timestamp)
               (incoming().subscriptionStatus == 'active'
                 && !('trialEndsAt' in incoming().diff(existing()).affectedKeys())
@@ -1456,13 +1459,14 @@ service cloud.firestore {
     // 11. SHA-256 CPF Commercial Verification Binding:
     // - Virtual line: strictly 1 per CPF via singleton doc {cpfHash}_virtual
     // - Real carrier phone line: unlimited per CPF via per-account doc {cpfHash}_carrier_{uid}
+    //   (NEVER blocked even if the same CPF is already validated on a virtual line or other carrier lines)
     match /cpf_commercial_links/{linkId} {
       allow get: if isSignedIn() && isValidCpfCommercialLinkId(linkId)
         && (
           isAdmin()
           || (resource != null && resource.data.ownerId == request.auth.uid)
           || (resource == null && linkId == (linkId[0:64] + '_virtual'))
-          || (resource == null && linkId == (linkId[0:64] + '_carrier_' + request.auth.uid))
+          || linkId == (linkId[0:64] + '_carrier_' + request.auth.uid)
         );
       allow list: if isAdmin();
       allow create: if isVerified() && isValidCpfCommercialLinkId(linkId)

@@ -3511,10 +3511,10 @@ export default function App() {
         const res = await verifyAndBindCpfForCommercialRole({
           uid: profile.uid,
           cpfRaw: cpfRaw || '',
-          phone: profile.phone,
+          phone: authUser?.phoneNumber || profile.phone,
           phoneHash: profile.phoneHash,
           virtualLine: profile.virtualLine,
-          authMethod: profile.authMethod,
+          authMethod: authUser?.phoneNumber ? 'phone' : profile.authMethod,
         });
         if (!res.ok) {
           throw new Error(
@@ -3599,7 +3599,7 @@ export default function App() {
           : `Painel Comissão "${cleanedName}" ativado! Você já pode conectar seus fornecedores.`
       );
     },
-    [profile, trialPromptRole, persistProfileUpdate, showToast]
+    [authUser, profile, trialPromptRole, persistProfileUpdate, showToast]
   );
 
   const handleSubmitCommercialReview = useCallback(
