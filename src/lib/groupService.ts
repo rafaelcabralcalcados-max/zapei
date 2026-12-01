@@ -3,6 +3,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
   increment,
   onSnapshot,
   query,
@@ -11,6 +12,7 @@ import {
   updateDoc,
   where,
   writeBatch,
+  type DocumentReference,
   type Timestamp,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
@@ -379,6 +381,22 @@ export async function acceptGroupInvite(params: {
     });
     await batch.commit();
   } catch (error) {
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: unknown }).code || '')
+        : '';
+    const msg = error instanceof Error ? error.message.toLowerCase() : String(error || '').toLowerCase();
+    if (code === 'not-found' || msg.includes('no document to update') || msg.includes('not-found')) {
+      try {
+        await updateDoc(doc(db, 'group_invites', inviteId), {
+          status: 'cancelled',
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Ignore cleanup failure for stale invite
+      }
+      throw new Error('Este grupo não existe mais ou foi excluído pelo administrador.');
+    }
     handleFirestoreError(error, OperationType.WRITE, `group_invites/${inviteId}`);
   }
 }
@@ -613,9 +631,73 @@ export async function leaveGroup(params: {
   }
 }
 
+export async function deleteChatGroup(params: {
+  group: ChatGroup;
+  myUid: string;
+}): Promise<void> {
+  const { group, myUid } = params;
+  const canDelete = group.creatorId === myUid || group.adminIds.includes(myUid);
+  if (!canDelete) {
+    throw new Error('Apenas o criador ou um administrador do grupo pode excluí-lo.');
+  }
+
+  try {
+    const preFinalRefs: DocumentReference[] = [];
+
+    // 1. Collect polls & their votes subcollections
+    const pollsSnap = await getDocs(collection(db, 'groups', group.groupId, 'polls'));
+    for (const pollDoc of pollsSnap.docs) {
+      const votesSnap = await getDocs(
+        collection(db, 'groups', group.groupId, 'polls', pollDoc.id, 'votes')
+      );
+      votesSnap.docs.forEach((voteDoc) => preFinalRefs.push(voteDoc.ref));
+      preFinalRefs.push(pollDoc.ref);
+    }
+
+    // 2. Collect all group messages
+    const messagesSnap = await getDocs(collection(db, 'groups', group.groupId, 'messages'));
+    messagesSnap.docs.forEach((msgDoc) => preFinalRefs.push(msgDoc.ref));
+
+    // 3. Collect pending/sent invites created by this admin/creator for this group
+    const myInvitesSnap = await getDocs(
+      query(collection(db, 'group_invites'), where('inviterUid', '==', myUid))
+    );
+    myInvitesSnap.docs.forEach((invDoc) => {
+      if (String(invDoc.data().groupId || '') === group.groupId) {
+        preFinalRefs.push(invDoc.ref);
+      }
+    });
+
+    // 4. Collect all other members first (keep myUid + group doc for the final atomic batch)
+    const membersSnap = await getDocs(collection(db, 'groups', group.groupId, 'members'));
+    membersSnap.docs.forEach((memberDoc) => {
+      if (memberDoc.id !== myUid) {
+        preFinalRefs.push(memberDoc.ref);
+      }
+    });
+
+    const BATCH_LIMIT = 450;
+    for (let i = 0; i < preFinalRefs.length; i += BATCH_LIMIT) {
+      const chunk = preFinalRefs.slice(i, i + BATCH_LIMIT);
+      const batch = writeBatch(db);
+      chunk.forEach((ref) => batch.delete(ref));
+      await batch.commit();
+    }
+
+    // 5. Final atomic batch: delete own member record and the group document together
+    const finalBatch = writeBatch(db);
+    finalBatch.delete(doc(db, 'groups', group.groupId, 'members', myUid));
+    finalBatch.delete(doc(db, 'groups', group.groupId));
+    await finalBatch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `groups/${group.groupId}`);
+  }
+}
+
 export function subscribeGroupMessages(
   groupId: string,
-  callback: (messages: ChatMessage[]) => void
+  callback: (messages: ChatMessage[]) => void,
+  onPermissionError?: () => void
 ): () => void {
   return onSnapshot(
     collection(db, 'groups', groupId, 'messages'),
@@ -663,6 +745,7 @@ export function subscribeGroupMessages(
       if (isFirestorePermissionDenied(error)) {
         console.warn(`Mensagens do grupo (${groupId}) indisponíveis por permissão do Firestore.`);
         callback([]);
+        onPermissionError?.();
         return;
       }
       handleFirestoreError(error, OperationType.LIST, `groups/${groupId}/messages`);
@@ -696,7 +779,7 @@ export async function sendGroupMessage(params: {
   authUser?: User | null;
 }): Promise<string> {
   const { groupId, senderUid } = params;
-  const senderName = (params.senderName || 'Você').trim().slice(0, 80);
+  const senderName = (params.senderName || '').trim().slice(0, 80) || 'Você';
   const cleanText = params.text.trim().slice(0, 1000) || 'Mensagem';
   const messageId =
     params.customMessageId ||
@@ -820,7 +903,7 @@ export async function createGroupPoll(params: {
     throw new Error('Informe uma pergunta e pelo menos 2 opções para a enquete.');
   }
 
-  const creatorName = (params.creatorName || 'Participante').trim().slice(0, 80);
+  const creatorName = (params.creatorName || '').trim().slice(0, 80) || 'Participante';
   const pollId = `poll_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   const messageId = `gmsg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 
@@ -971,7 +1054,7 @@ export async function togglePollVote(params: {
       pollId: poll.pollId,
       groupId: poll.groupId,
       voterUid,
-      voterName: (params.voterName || 'Participante').trim().slice(0, 80),
+      voterName: (params.voterName || '').trim().slice(0, 80) || 'Participante',
       selectedIndices: nextIndices,
       updatedAt: serverTimestamp(),
     });

@@ -225,6 +225,7 @@ import {
 } from './lib/mediaTransitService';
 import {
   createGroupPoll,
+  deleteChatGroup,
   deleteGroupMessagesForAll,
   isGroupChatId,
   leaveGroup,
@@ -498,6 +499,8 @@ export default function App() {
   const [showGroupInfoModal, setShowGroupInfoModal] = useState(false);
   const [leaveGroupConfirmTarget, setLeaveGroupConfirmTarget] = useState<ChatGroup | null>(null);
   const [leavingGroupBusy, setLeavingGroupBusy] = useState(false);
+  const [deleteGroupConfirmTarget, setDeleteGroupConfirmTarget] = useState<ChatGroup | null>(null);
+  const [deletingGroupBusy, setDeletingGroupBusy] = useState(false);
 
   // WhatsApp-style Chat Organization, Selection Mode & Privacy State
   const [chatPrefs, setChatPrefs] = useState<UserChatPreferences>(() => ({
@@ -1558,16 +1561,32 @@ export default function App() {
     seenActiveMsgIdsRef.current.clear();
     activeChatHydratedRef.current = false;
     activeChatOpenedAtRef.current = Date.now();
+    let hadGroup = false;
     const unsubDetails = subscribeGroupDetails(selectedGroupId, (grp) => {
       setActiveGroup(grp);
-      if (grp && !grp.memberIds.includes(authUser.uid)) {
+      if (grp) {
+        hadGroup = true;
+        if (!grp.memberIds.includes(authUser.uid)) {
+          setSelectedGroupId(null);
+          setShowGroupInfoModal(false);
+          setLeaveGroupConfirmTarget(null);
+          setDeleteGroupConfirmTarget(null);
+          showToast('Você não participa mais deste grupo.');
+        }
+      } else if (hadGroup) {
         setSelectedGroupId(null);
         setShowGroupInfoModal(false);
-        showToast('Você não participa mais deste grupo.');
+        setLeaveGroupConfirmTarget(null);
+        setDeleteGroupConfirmTarget(null);
+        showToast('Este grupo foi excluído.');
       }
     });
     const unsubMembers = subscribeGroupMembers(selectedGroupId, setActiveGroupMembers);
-    const unsubMsgs = subscribeGroupMessages(selectedGroupId, setActiveGroupMessages);
+    const unsubMsgs = subscribeGroupMessages(selectedGroupId, setActiveGroupMessages, () => {
+      showToast(
+        'Atualize e publique o arquivo firestore.rules no Console do Firebase para liberar a leitura das mensagens do grupo.'
+      );
+    });
     const unsubPolls = subscribeGroupPolls(selectedGroupId, setActiveGroupPollsById);
     return () => {
       unsubDetails();
@@ -3494,6 +3513,11 @@ export default function App() {
   useSystemBackHandler(
     Boolean(leaveGroupConfirmTarget),
     () => setLeaveGroupConfirmTarget(null),
+    BACK_PRIORITY.MODAL + 1
+  );
+  useSystemBackHandler(
+    Boolean(deleteGroupConfirmTarget),
+    () => setDeleteGroupConfirmTarget(null),
     BACK_PRIORITY.MODAL + 1
   );
   useSystemBackHandler(
@@ -6995,18 +7019,25 @@ export default function App() {
                       isAdmin: activeGroup.adminIds.includes(profile.uid),
                       onOpenGroupInfo: () => setShowGroupInfoModal(true),
                       onCreatePoll: async ({ question, options, allowMultiple }) => {
-                        await createGroupPoll({
-                          groupId: activeGroup.groupId,
-                          creatorUid: profile.uid,
-                          creatorName: profile.name,
-                          creatorAvatarUrl: profile.avatarUrl,
-                          question,
-                          options,
-                          allowMultiple,
-                          authUser,
-                        });
+                        try {
+                          await createGroupPoll({
+                            groupId: activeGroup.groupId,
+                            creatorUid: profile.uid,
+                            creatorName: profile.name,
+                            creatorAvatarUrl: profile.avatarUrl,
+                            question,
+                            options,
+                            allowMultiple,
+                            authUser,
+                          });
+                        } catch (err) {
+                          throw new Error(
+                            formatUserFacingFirestoreError(err, 'Não foi possível criar a enquete.')
+                          );
+                        }
                       },
                       onLeaveGroup: () => setLeaveGroupConfirmTarget(activeGroup),
+                      onDeleteGroup: () => setDeleteGroupConfirmTarget(activeGroup),
                     }}
                     onSendText={async (text) => {
                       if (!isOnline) {
@@ -7016,69 +7047,93 @@ export default function App() {
                         text.startsWith('» ') && text.includes('\n')
                           ? text.slice(text.indexOf('\n') + 1).trim() || text
                           : text;
-                      await sendGroupMessage({
-                        groupId: activeGroup.groupId,
-                        senderUid: profile.uid,
-                        senderName: profile.name,
-                        senderAvatarUrl: profile.avatarUrl,
-                        type: 'text',
-                        text,
-                        pushPreviewText: cleanPushPreview,
-                        authUser,
-                      });
+                      try {
+                        await sendGroupMessage({
+                          groupId: activeGroup.groupId,
+                          senderUid: profile.uid,
+                          senderName: profile.name,
+                          senderAvatarUrl: profile.avatarUrl,
+                          type: 'text',
+                          text,
+                          pushPreviewText: cleanPushPreview,
+                          authUser,
+                        });
+                      } catch (err) {
+                        throw new Error(
+                          formatUserFacingFirestoreError(err, 'Não foi possível enviar a mensagem no grupo.')
+                        );
+                      }
                     }}
                     onSendAudio={async (audioBlob, audioDuration, replyCaption) => {
                       if (!isOnline) {
                         throw new Error('Conecte-se à internet para enviar áudios no grupo.');
                       }
-                      await sendGroupMediaWithTransitBridge({
-                        groupId: activeGroup.groupId,
-                        groupName: activeGroup.name,
-                        myUid: profile.uid,
-                        myName: profile.name,
-                        myAvatarUrl: profile.avatarUrl,
-                        mediaType: 'audio',
-                        blob: audioBlob,
-                        durationLabel: audioDuration,
-                        caption: replyCaption || undefined,
-                        authUser,
-                      });
+                      try {
+                        await sendGroupMediaWithTransitBridge({
+                          groupId: activeGroup.groupId,
+                          groupName: activeGroup.name,
+                          myUid: profile.uid,
+                          myName: profile.name,
+                          myAvatarUrl: profile.avatarUrl,
+                          mediaType: 'audio',
+                          blob: audioBlob,
+                          durationLabel: audioDuration,
+                          caption: replyCaption || undefined,
+                          authUser,
+                        });
+                      } catch (err) {
+                        throw new Error(
+                          formatUserFacingFirestoreError(err, 'Não foi possível enviar o áudio no grupo.')
+                        );
+                      }
                     }}
                     onSendImage={async (imageBlob, caption) => {
                       if (!isOnline) {
                         throw new Error('Conecte-se à internet para enviar imagens no grupo.');
                       }
-                      await sendGroupMediaWithTransitBridge({
-                        groupId: activeGroup.groupId,
-                        groupName: activeGroup.name,
-                        myUid: profile.uid,
-                        myName: profile.name,
-                        myAvatarUrl: profile.avatarUrl,
-                        mediaType: 'image',
-                        blob: imageBlob,
-                        caption: caption || 'Foto',
-                        authUser,
-                      });
+                      try {
+                        await sendGroupMediaWithTransitBridge({
+                          groupId: activeGroup.groupId,
+                          groupName: activeGroup.name,
+                          myUid: profile.uid,
+                          myName: profile.name,
+                          myAvatarUrl: profile.avatarUrl,
+                          mediaType: 'image',
+                          blob: imageBlob,
+                          caption: caption || 'Foto',
+                          authUser,
+                        });
+                      } catch (err) {
+                        throw new Error(
+                          formatUserFacingFirestoreError(err, 'Não foi possível enviar a imagem no grupo.')
+                        );
+                      }
                     }}
                     onSendVideo={async (videoBlob, videoDuration, caption) => {
                       if (!isOnline) {
                         throw new Error('Conecte-se à internet para enviar vídeos no grupo.');
                       }
-                      const res = await sendGroupMediaWithTransitBridge({
-                        groupId: activeGroup.groupId,
-                        groupName: activeGroup.name,
-                        myUid: profile.uid,
-                        myName: profile.name,
-                        myAvatarUrl: profile.avatarUrl,
-                        mediaType: 'video',
-                        blob: videoBlob,
-                        durationLabel: videoDuration || undefined,
-                        caption: caption || undefined,
-                        authUser,
-                      });
-                      if (res.localOnlyLargeVideo) {
-                        showToast(
-                          `Vídeo grande (${formatBytesPtBr(videoBlob.size)}) salvo neste aparelho em qualidade original.`
+                      try {
+                        const res = await sendGroupMediaWithTransitBridge({
+                          groupId: activeGroup.groupId,
+                          groupName: activeGroup.name,
+                          myUid: profile.uid,
+                          myName: profile.name,
+                          myAvatarUrl: profile.avatarUrl,
+                          mediaType: 'video',
+                          blob: videoBlob,
+                          durationLabel: videoDuration || undefined,
+                          caption: caption || undefined,
+                          authUser,
+                        });
+                        if (res.localOnlyLargeVideo) {
+                          showToast(
+                            `Vídeo grande (${formatBytesPtBr(videoBlob.size)}) salvo neste aparelho em qualidade original.`
+                          );
+                        }
+                      } catch (err) {
+                        throw new Error(
+                          formatUserFacingFirestoreError(err, 'Não foi possível enviar o vídeo no grupo.')
                         );
                       }
                     }}
@@ -7087,18 +7142,24 @@ export default function App() {
                         throw new Error('Conecte-se à internet para enviar arquivos no grupo.');
                       }
                       const cleanName = (fileName || 'Documento.pdf').trim().slice(0, 120);
-                      await sendGroupMediaWithTransitBridge({
-                        groupId: activeGroup.groupId,
-                        groupName: activeGroup.name,
-                        myUid: profile.uid,
-                        myName: profile.name,
-                        myAvatarUrl: profile.avatarUrl,
-                        mediaType: 'image',
-                        blob: pdfBlob,
-                        fileName: cleanName,
-                        caption: cleanName,
-                        authUser,
-                      });
+                      try {
+                        await sendGroupMediaWithTransitBridge({
+                          groupId: activeGroup.groupId,
+                          groupName: activeGroup.name,
+                          myUid: profile.uid,
+                          myName: profile.name,
+                          myAvatarUrl: profile.avatarUrl,
+                          mediaType: 'image',
+                          blob: pdfBlob,
+                          fileName: cleanName,
+                          caption: cleanName,
+                          authUser,
+                        });
+                      } catch (err) {
+                        throw new Error(
+                          formatUserFacingFirestoreError(err, 'Não foi possível enviar o arquivo no grupo.')
+                        );
+                      }
                     }}
                     onForwardMessage={async (target, msg) => {
                       const targetIsGroup = isGroupChatId(target.uid);
@@ -9411,6 +9472,19 @@ export default function App() {
         onLeftGroup={(groupId) => {
           if (selectedGroupId === groupId) setSelectedGroupId(null);
         }}
+        onDeletedGroup={(groupId) => {
+          if (selectedGroupId === groupId) setSelectedGroupId(null);
+          setDeleteGroupConfirmTarget(null);
+          setLeaveGroupConfirmTarget(null);
+          void getLocalMediaByChat(groupId)
+            .then((mediaItems) => {
+              if (mediaItems.length > 0) {
+                return deleteLocalMediaItems(mediaItems.map((m) => m.messageId));
+              }
+              return 0;
+            })
+            .catch(() => {});
+        }}
         onNotify={showToast}
       />
 
@@ -9457,6 +9531,63 @@ export default function App() {
                 className="min-h-[44px] rounded-xl bg-rose-600 px-4 text-sm font-bold text-white hover:bg-rose-700 disabled:opacity-50"
               >
                 {leavingGroupBusy ? 'Saindo...' : 'Sair do grupo'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deleteGroupConfirmTarget && (
+        <div className="fixed inset-0 z-[90] flex items-end justify-center bg-black/50 p-0 sm:items-center sm:p-4">
+          <div className="w-full max-w-sm rounded-t-2xl bg-white p-5 shadow-2xl sm:rounded-2xl">
+            <div className="flex items-center gap-2.5 text-red-700">
+              <Trash2 className="h-5 w-5 shrink-0" />
+              <h3 className="text-base font-bold text-slate-900">Excluir grupo para todos</h3>
+            </div>
+            <p className="mt-2.5 text-sm text-slate-600">
+              Tem certeza que deseja excluir permanentemente o grupo{' '}
+              <strong>{deleteGroupConfirmTarget.name}</strong>? Todas as mensagens, enquetes e
+              participantes serão removidos e esta ação não pode ser desfeita.
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={deletingGroupBusy}
+                onClick={() => setDeleteGroupConfirmTarget(null)}
+                className="min-h-[44px] rounded-xl border border-slate-200 px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={deletingGroupBusy}
+                onClick={async () => {
+                  const target = deleteGroupConfirmTarget;
+                  if (!target || deletingGroupBusy) return;
+                  setDeletingGroupBusy(true);
+                  try {
+                    await deleteChatGroup({ group: target, myUid: profile.uid });
+                    setDeleteGroupConfirmTarget(null);
+                    setShowGroupInfoModal(false);
+                    if (selectedGroupId === target.groupId) {
+                      setSelectedGroupId(null);
+                    }
+                    const mediaItems = await getLocalMediaByChat(target.groupId).catch(() => []);
+                    if (mediaItems.length > 0) {
+                      await deleteLocalMediaItems(mediaItems.map((m) => m.messageId)).catch(() => {});
+                    }
+                    showToast(`Grupo "${target.name}" excluído permanentemente.`);
+                  } catch (err) {
+                    showToast(
+                      formatUserFacingFirestoreError(err, 'Não foi possível excluir o grupo agora.')
+                    );
+                  } finally {
+                    setDeletingGroupBusy(false);
+                  }
+                }}
+                className="min-h-[44px] rounded-xl bg-red-700 px-4 text-sm font-bold text-white hover:bg-red-800 disabled:opacity-50"
+              >
+                {deletingGroupBusy ? 'Excluindo...' : 'Excluir grupo'}
               </button>
             </div>
           </div>

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bell,
   BellOff,
@@ -10,6 +10,7 @@ import {
   Pin,
   Search,
   ShieldCheck,
+  Trash2,
   UserCheck,
   UserMinus,
   UserPlus,
@@ -23,6 +24,7 @@ import {
   cancelGroupInvite,
   createChatGroup,
   declineGroupInvite,
+  deleteChatGroup,
   GROUP_AVATAR_COLORS,
   inviteUsersToGroup,
   leaveGroup,
@@ -592,6 +594,7 @@ interface GroupInfoModalProps {
   contacts: Contact[];
   directoryUsers: PublicDirectoryUser[];
   onLeftGroup: (groupId: string) => void;
+  onDeletedGroup?: (groupId: string) => void;
   onNotify?: (msg: string) => void;
 }
 
@@ -607,6 +610,7 @@ export const GroupInfoModal: React.FC<GroupInfoModalProps> = ({
   contacts,
   directoryUsers,
   onLeftGroup,
+  onDeletedGroup,
   onNotify,
 }) => {
   const [editingInfo, setEditingInfo] = useState(false);
@@ -619,8 +623,18 @@ export const GroupInfoModal: React.FC<GroupInfoModalProps> = ({
   const [inviteSearch, setInviteSearch] = useState('');
   const [selectedInviteUids, setSelectedInviteUids] = useState<string[]>([]);
   const [confirmLeave, setConfirmLeave] = useState(false);
+  const [confirmDeleteGroup, setConfirmDeleteGroup] = useState(false);
   const [confirmRemoveUid, setConfirmRemoveUid] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setConfirmLeave(false);
+    setConfirmDeleteGroup(false);
+    setConfirmRemoveUid(null);
+    setEditingInfo(false);
+    setEditingNotice(false);
+    setShowInvitePicker(false);
+  }, [open, group?.groupId]);
 
   const memberUidSet = useMemo(
     () => new Set(group?.memberIds || []),
@@ -644,6 +658,7 @@ export const GroupInfoModal: React.FC<GroupInfoModalProps> = ({
   if (!open || !group) return null;
 
   const isAdmin = group.adminIds.includes(myUid);
+  const canDeleteGroup = isAdmin || group.creatorId === myUid;
   const isSoleAdmin = isAdmin && group.adminIds.length === 1 && group.memberIds.length > 1;
 
   const handleSaveInfo = async () => {
@@ -762,6 +777,22 @@ export const GroupInfoModal: React.FC<GroupInfoModalProps> = ({
       onNotify?.(`Você saiu do grupo "${group.name}".`);
     } catch {
       onNotify?.('Não foi possível sair do grupo agora.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteGroup = async () => {
+    if (busy || !canDeleteGroup) return;
+    setBusy(true);
+    try {
+      await deleteChatGroup({ group, myUid });
+      setConfirmDeleteGroup(false);
+      onDeletedGroup?.(group.groupId);
+      onClose();
+      onNotify?.(`Grupo "${group.name}" excluído para todos.`);
+    } catch (err) {
+      onNotify?.(formatGroupActionError(err, 'Não foi possível excluir o grupo agora.'));
     } finally {
       setBusy(false);
     }
@@ -1145,8 +1176,8 @@ export const GroupInfoModal: React.FC<GroupInfoModalProps> = ({
             </div>
           </div>
 
-          {/* Leave Group */}
-          <div className="border-t border-slate-100 pt-3">
+          {/* Leave & Delete Group */}
+          <div className="space-y-2.5 border-t border-slate-100 pt-3">
             {confirmLeave ? (
               <div className="rounded-2xl border border-rose-200 bg-rose-50 p-3.5 space-y-2.5">
                 <p className="text-xs font-semibold text-rose-900">
@@ -1157,6 +1188,7 @@ export const GroupInfoModal: React.FC<GroupInfoModalProps> = ({
                 <div className="flex justify-end gap-2">
                   <button
                     type="button"
+                    disabled={busy}
                     onClick={() => setConfirmLeave(false)}
                     className="min-h-[40px] rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700"
                   >
@@ -1175,12 +1207,58 @@ export const GroupInfoModal: React.FC<GroupInfoModalProps> = ({
             ) : (
               <button
                 type="button"
-                onClick={() => setConfirmLeave(true)}
+                disabled={busy}
+                onClick={() => {
+                  setConfirmDeleteGroup(false);
+                  setConfirmLeave(true);
+                }}
                 className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl border border-rose-200 bg-rose-50/70 text-sm font-bold text-rose-700 transition hover:bg-rose-100"
               >
                 <LogOut className="h-4 w-4" />
                 <span>Sair do grupo</span>
               </button>
+            )}
+
+            {canDeleteGroup && (
+              confirmDeleteGroup ? (
+                <div className="rounded-2xl border border-red-300 bg-red-50 p-3.5 space-y-2.5">
+                  <p className="text-xs font-semibold text-red-950">
+                    Excluir o grupo "{group.name}" permanentemente para todos? Todas as mensagens,
+                    enquetes e participantes serão removidos e essa ação não pode ser desfeita.
+                  </p>
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setConfirmDeleteGroup(false)}
+                      className="min-h-[40px] rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleDeleteGroup()}
+                      className="min-h-[40px] rounded-xl bg-red-700 px-4 text-xs font-bold text-white hover:bg-red-800 disabled:opacity-50"
+                    >
+                      {busy ? 'Excluindo...' : 'Excluir para todos'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setConfirmLeave(false);
+                    setConfirmDeleteGroup(true);
+                  }}
+                  className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl border border-red-300 bg-red-50 text-sm font-bold text-red-800 transition hover:bg-red-100"
+                >
+                  <Trash2 className="h-4 w-4" />
+                  <span>Excluir grupo para todos</span>
+                </button>
+              )
             )}
           </div>
         </div>

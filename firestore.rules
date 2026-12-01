@@ -744,6 +744,12 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)).data.role == 'admin';
     }
 
+    function canManageGroupDeletion(groupId) {
+      return isGroupAdmin(groupId)
+        || (isGroupMember(groupId)
+          && get(/databases/$(database)/documents/groups/$(groupId)).data.creatorId == request.auth.uid);
+    }
+
     function isValidGroup(data, groupId) {
       return data.keys().hasAll([
           'groupId', 'name', 'description', 'avatarColor',
@@ -1854,7 +1860,9 @@ service cloud.firestore {
             && (incoming().memberIds.size() == 0 || incoming().adminIds.size() >= 1)
             && !existsAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)))
         );
-      allow delete: if false;
+      allow delete: if isVerified() && isValidId(groupId)
+        && (isGroupAdmin(groupId)
+          || (existing().creatorId == request.auth.uid && request.auth.uid in existing().memberIds));
 
       match /members/{memberUid} {
         allow get: if isSignedIn() && isValidId(groupId) && isValidId(memberUid)
@@ -1893,11 +1901,12 @@ service cloud.firestore {
               && (memberUid in getAfter(/databases/$(database)/documents/groups/$(groupId)).data.adminIds))
           );
         allow delete: if isVerified() && isValidId(groupId) && isValidId(memberUid)
-          && (memberUid == request.auth.uid || isGroupAdmin(groupId));
+          && (memberUid == request.auth.uid || canManageGroupDeletion(groupId));
       }
 
       match /messages/{messageId} {
-        allow get, list: if isSignedIn() && isValidId(groupId) && isValidId(messageId) && isGroupMember(groupId);
+        allow get: if isSignedIn() && isValidId(groupId) && isValidId(messageId) && isGroupMember(groupId);
+        allow list: if isSignedIn() && isValidId(groupId) && isGroupMember(groupId);
         allow create: if isVerified() && isValidId(groupId) && isValidId(messageId)
           && isGroupMember(groupId)
           && isValidGroupMessage(incoming(), groupId)
@@ -1915,11 +1924,13 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'text', 'mediaUrl', 'mediaTransitPath', 'mediaDelivered', 'deletedForAll', 'deletedAtMs'
           ]);
-        allow delete: if false;
+        allow delete: if isVerified() && isValidId(groupId) && isValidId(messageId)
+          && canManageGroupDeletion(groupId);
       }
 
       match /polls/{pollId} {
-        allow get, list: if isSignedIn() && isValidId(groupId) && isValidId(pollId) && isGroupMember(groupId);
+        allow get: if isSignedIn() && isValidId(groupId) && isValidId(pollId) && isGroupMember(groupId);
+        allow list: if isSignedIn() && isValidId(groupId) && isGroupMember(groupId);
         allow create: if isVerified() && isValidId(groupId) && isValidId(pollId)
           && isGroupMember(groupId)
           && isValidGroupPoll(incoming(), groupId, pollId)
@@ -1937,10 +1948,12 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['closed', 'updatedAt']);
-        allow delete: if false;
+        allow delete: if isVerified() && isValidId(groupId) && isValidId(pollId)
+          && canManageGroupDeletion(groupId);
 
         match /votes/{voterUid} {
-          allow get, list: if isSignedIn() && isValidId(groupId) && isValidId(pollId) && isValidId(voterUid) && isGroupMember(groupId);
+          allow get: if isSignedIn() && isValidId(groupId) && isValidId(pollId) && isValidId(voterUid) && isGroupMember(groupId);
+          allow list: if isSignedIn() && isValidId(groupId) && isValidId(pollId) && isGroupMember(groupId);
           allow create, update: if isVerified() && isValidId(groupId) && isValidId(pollId) && isValidId(voterUid)
             && voterUid == request.auth.uid
             && isGroupMember(groupId)
@@ -1948,9 +1961,10 @@ service cloud.firestore {
             && get(/databases/$(database)/documents/groups/$(groupId)/polls/$(pollId)).data.closed == false
             && incoming().updatedAt == request.time;
           allow delete: if isVerified() && isValidId(groupId) && isValidId(pollId) && isValidId(voterUid)
-            && voterUid == request.auth.uid
-            && isGroupMember(groupId)
-            && get(/databases/$(database)/documents/groups/$(groupId)/polls/$(pollId)).data.closed == false;
+            && (canManageGroupDeletion(groupId)
+              || (voterUid == request.auth.uid
+                && isGroupMember(groupId)
+                && get(/databases/$(database)/documents/groups/$(groupId)/polls/$(pollId)).data.closed == false));
         }
       }
     }
@@ -2004,7 +2018,10 @@ service cloud.firestore {
               'pinnedNoticeText', 'inviterUid', 'inviterName', 'status', 'updatedAt'
             ]))
         );
-      allow delete: if false;
+      allow delete: if isVerified() && isValidId(inviteId)
+        && (existing().inviterUid == request.auth.uid
+          || existing().inviteeUid == request.auth.uid
+          || canManageGroupDeletion(existing().groupId));
     }
   }
 }

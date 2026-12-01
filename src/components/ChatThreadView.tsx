@@ -227,6 +227,7 @@ export interface GroupThreadContext {
     allowMultiple: boolean;
   }) => Promise<void>;
   onLeaveGroup?: () => void;
+  onDeleteGroup?: () => void;
 }
 
 interface ChatThreadViewProps {
@@ -2522,6 +2523,9 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     setSending(true);
     try {
       await onSendText(payload);
+    } catch (err) {
+      setDraft((current) => current || trimmed);
+      notify(err instanceof Error ? err.message : 'Não foi possível enviar a mensagem.');
     } finally {
       setSending(false);
     }
@@ -2538,6 +2542,8 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     setSending(true);
     try {
       await onSendText(payload);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Não foi possível enviar a localização.');
     } finally {
       setSending(false);
     }
@@ -2554,6 +2560,8 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     setSending(true);
     try {
       await onSendText(payload);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Não foi possível enviar a referência.');
     } finally {
       setSending(false);
     }
@@ -2575,6 +2583,8 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
             : formatted;
         await onSendText(payload);
       }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Não foi possível enviar o contato.');
     } finally {
       setSending(false);
     }
@@ -2952,6 +2962,8 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       } else {
         await onSendImage(docBlob, fileName);
       }
+    } catch (err) {
+      setMediaError(err instanceof Error ? err.message : 'Erro ao enviar arquivo.');
     } finally {
       setOptimisticAudios((prev) => prev.filter((m) => m.id !== tempId));
       window.setTimeout(() => {
@@ -4108,6 +4120,21 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                         <span>Sair do grupo</span>
                       </button>
                     )}
+                    {groupInfo &&
+                      (groupInfo.isAdmin || groupInfo.group.creatorId === myUid) &&
+                      groupInfo.onDeleteGroup && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowHeaderMenu(false);
+                            groupInfo.onDeleteGroup?.();
+                          }}
+                          className="flex min-h-[44px] w-full items-center gap-3 border-t border-slate-100 px-4 py-2.5 text-left text-sm font-bold text-red-700 hover:bg-red-50"
+                        >
+                          <Trash2 className="h-4 w-4 shrink-0" />
+                          <span>Excluir grupo</span>
+                        </button>
+                      )}
                     {!groupInfo && onToggleBlockPeer && (
                       <button
                         type="button"
