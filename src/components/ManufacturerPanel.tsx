@@ -76,6 +76,7 @@ import { CategoryIcon } from '../lib/categoryIcons';
 import {
   computeResellerPrice,
   formatBRL,
+  formatCanonicalGradeString,
   getTotalPairsFromGrade,
   parseGradeString,
   runImageModerationFilter,
@@ -484,6 +485,7 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
   const [prodImageNames, setProdImageNames] = useState<string[]>([]);
   const [uploadingPhotos, setUploadingPhotos] = useState(false);
   const [moderationWarning, setModerationWarning] = useState('');
+  const [customGradeText, setCustomGradeText] = useState('');
   const [favLabel, setFavLabel] = useState('');
   const [editingProductId, setEditingProductId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -531,7 +533,7 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
   const sizePalette = useMemo<string[]>(() => {
     if (usesFootwearSizes) {
       if (isBabySelection) {
-        return ['13', '14', '15', '16', '17', '18', '19', '20', '21', '22'];
+        return ['13', '14', '15', '16', '17', '18', '19', '20', '21', '22', '23', '24', '25', '26'];
       }
       if (prodAudience === 'Infantil') {
         return ['20', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31', '32', '33'];
@@ -563,6 +565,7 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
   }, [prodGradeRaw]);
 
   const updateSizeChipQty = (size: string, delta: number) => {
+    setCustomGradeText('');
     const nextMap: Record<string, number> = { ...gradeCountMap };
     const nextVal = Math.max(0, (nextMap[size] || 0) + delta);
     if (nextVal === 0) {
@@ -589,11 +592,45 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
 
   const applySizedPreset = (raw: string, asPack: boolean, unit: ProductUnitType) => {
     const sum = getTotalPairsFromGrade(raw);
+    setCustomGradeText('');
     setSellAsPack(asPack);
     setProdUnitType(unit);
     setProdGradeRaw(raw);
     setProdQtyPerPack(String(asPack ? Math.max(1, sum) : 1));
     if (!asPack) setPriceEntryMode('pack');
+  };
+
+  const handleApplyCustomGrade = () => {
+    setModerationWarning('');
+    const trimmed = customGradeText.trim();
+    if (!trimmed) {
+      setModerationWarning('Digite sua grade antes de aplicar (ex: 20/21-2, 22/23-5 24/25-5).');
+      return;
+    }
+    const parsed = parseGradeString(trimmed);
+    const canonical = formatCanonicalGradeString(parsed);
+    const total = parsed.reduce((sum, item) => sum + item.pairs, 0);
+    if (parsed.length === 0 || total <= 0 || !canonical) {
+      setModerationWarning(
+        'Formato de grade inválido. Use numeração e quantidade, ex: 20/21-2, 22/23-5 24/25-5.'
+      );
+      return;
+    }
+    if (canonical.length > 200) {
+      setModerationWarning(
+        'A grade digitada ultrapassou o limite máximo de 200 caracteres. Reduza a quantidade de itens.'
+      );
+      return;
+    }
+    applySizedPreset(canonical, total > 1, usesFootwearSizes ? 'par' : 'unidade');
+    const unitLabel = usesFootwearSizes
+      ? total === 1
+        ? 'par'
+        : 'pares'
+      : total === 1
+        ? 'peça'
+        : 'peças';
+    setFeedback(`Grade personalizada aplicada (${total} ${unitLabel}).`);
   };
 
   const handleCategoryChange = (nextCategory: ProductCategory) => {
@@ -606,6 +643,7 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
     setProdSubcategory(firstSub);
     setProdAudience(def.audienceOptions?.[0] ?? '');
     setSpecValues({});
+    setCustomGradeText('');
     setModerationWarning('');
     setPriceEntryMode('pack');
 
@@ -639,6 +677,7 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
 
   const handleSubcategoryChange = (nextSub: string) => {
     setProdSubcategory(nextSub);
+    setCustomGradeText('');
     if (!prodCategory) return;
     const def = getCategoryDefinition(prodCategory);
     const nextIsBaby = nextSub.toLowerCase().includes('baby');
@@ -674,6 +713,7 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
 
   const handleAudienceChange = (nextAudience: string) => {
     setProdAudience(nextAudience);
+    setCustomGradeText('');
     if (usesFootwearSizes && sellAsPack) {
       if (nextAudience === 'Baby') {
         setProdGradeRaw('14:2, 15:2, 16:2, 17:2, 18:2, 19:2');
@@ -792,6 +832,7 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
     const existingImgs = resolveProductImages(product);
     setProdImageUrls(existingImgs);
     setProdImageNames(existingImgs.map((_, idx) => `Foto ${idx + 1} atual`));
+    setCustomGradeText('');
     setModerationWarning('');
     setFeedback('');
 
@@ -817,6 +858,7 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
     setSpecValues({});
     setProdImageUrls([]);
     setProdImageNames([]);
+    setCustomGradeText('');
     setModerationWarning('');
   };
 
@@ -1029,21 +1071,50 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
       return;
     }
 
+    let resolvedCustomGrade: string | null = null;
+    let resolvedCustomTotal: number | null = null;
+    if (!isSingleAsset && (usesFootwearSizes || usesApparelSizes) && customGradeText.trim()) {
+      const parsedCustom = parseGradeString(customGradeText.trim());
+      const canonicalCustom = formatCanonicalGradeString(parsedCustom);
+      const totalCustom = parsedCustom.reduce((sum, item) => sum + item.pairs, 0);
+      if (parsedCustom.length === 0 || totalCustom <= 0 || !canonicalCustom) {
+        setModerationWarning(
+          'Formato da grade digitada inválido. Use numeração e quantidade, ex: 20/21-2, 22/23-5 24/25-5.'
+        );
+        return;
+      }
+      if (canonicalCustom.length > 200) {
+        setModerationWarning(
+          'A grade digitada ultrapassou o limite máximo de 200 caracteres. Reduza a quantidade de itens.'
+        );
+        return;
+      }
+      resolvedCustomGrade = canonicalCustom;
+      resolvedCustomTotal = totalCustom;
+    }
+
     const finalUnitType: ProductUnitType = isSingleAsset
       ? 'unidade'
       : usesFootwearSizes
         ? 'par'
-        : sellAsPack
+        : sellAsPack || (resolvedCustomTotal ?? 0) > 1
           ? prodUnitType
           : 'unidade';
-    const finalQtyPerPack = isSingleAsset || !sellAsPack ? 1 : effectiveQtyPerPack;
+    const finalQtyPerPack =
+      isSingleAsset
+        ? 1
+        : resolvedCustomTotal !== null
+          ? resolvedCustomTotal
+          : !sellAsPack
+            ? 1
+            : effectiveQtyPerPack;
 
     let finalGradeRaw = 'Único:1';
     if (!isSingleAsset) {
       if (usesFootwearSizes || usesApparelSizes) {
-        const cleaned = prodGradeRaw.trim();
+        const cleaned = resolvedCustomGrade ?? prodGradeRaw.trim();
         if (cleaned && parseGradeString(cleaned).length > 0) {
-          finalGradeRaw = cleaned;
+          finalGradeRaw = formatCanonicalGradeString(parseGradeString(cleaned)) || cleaned;
         } else {
           finalGradeRaw = `Único:${finalQtyPerPack}`;
         }
@@ -1053,7 +1124,7 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
     }
 
     const parsedGrade = parseGradeString(finalGradeRaw);
-    if (!isSingleAsset && sellAsPack && (usesFootwearSizes || usesApparelSizes) && parsedGrade.length === 0) {
+    if (!isSingleAsset && (sellAsPack || resolvedCustomGrade) && (usesFootwearSizes || usesApparelSizes) && parsedGrade.length === 0) {
       setModerationWarning('Selecione ao menos um tamanho ou numeração com quantidade maior que zero.');
       return;
     }
@@ -1776,11 +1847,29 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                               <button
                                 type="button"
                                 onClick={() =>
+                                  applySizedPreset('20:1, 21:2, 22:2, 23:2, 24:2, 25:2, 26:1', true, 'par')
+                                }
+                                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#0E7A34] hover:text-[#0E7A34]"
+                              >
+                                Baby 20–26 (12 pares)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
                                   applySizedPreset('13/14:3, 15/16:3, 17/18:3, 19/20:3', true, 'par')
                                 }
                                 className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#0E7A34] hover:text-[#0E7A34]"
                               >
                                 Baby Duplo 13/14–19/20 (12 pares)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  applySizedPreset('20/21:2, 22/23:5, 24/25:5', true, 'par')
+                                }
+                                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#0E7A34] hover:text-[#0E7A34]"
+                              >
+                                Baby Duplo 20/21–24/25 (12 pares)
                               </button>
                             </>
                           ) : prodAudience === 'Infantil' ? (
@@ -1918,6 +2007,7 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                         <button
                           type="button"
                           onClick={() => {
+                            setCustomGradeText('');
                             setProdGradeRaw('Único:1');
                             if (sellAsPack) setProdQtyPerPack('1');
                           }}
@@ -1971,6 +2061,48 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                             );
                           })}
                         </div>
+                      </div>
+
+                      {/* Custom Grade Input (supports rules like 20/21-2, 22/23-5 24/25-5) */}
+                      <div className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-1.5">
+                        <label
+                          htmlFor="custom-grade-input"
+                          className="block text-[11px] font-bold text-[#0D2B3E]"
+                        >
+                          Ou digite sua própria grade
+                        </label>
+                        <div className="flex gap-1.5">
+                          <input
+                            id="custom-grade-input"
+                            type="text"
+                            value={customGradeText}
+                            onChange={(e) => setCustomGradeText(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleApplyCustomGrade();
+                              }
+                            }}
+                            placeholder={
+                              usesFootwearSizes
+                                ? 'Ex: 20/21-2, 22/23-5 24/25-5'
+                                : 'Ex: P-2, M-4 G-4, GG-2'
+                            }
+                            className="h-9 flex-1 rounded-lg border border-slate-200 px-2.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-[#0E7A34] focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleApplyCustomGrade}
+                            className="inline-flex h-9 shrink-0 items-center justify-center rounded-lg bg-[#0D2B3E] px-3 text-xs font-bold text-white transition hover:bg-[#133B54]"
+                          >
+                            Aplicar
+                          </button>
+                        </div>
+                        <p className="text-[11px] text-slate-500">
+                          {usesFootwearSizes
+                            ? 'Regra: número-quantidade separados por vírgula ou espaço (ex: 20/21-2, 22/23-5 24/25-5).'
+                            : 'Regra: tamanho-quantidade separados por vírgula ou espaço (ex: RN-2, P-3 M-3).'}
+                        </p>
                       </div>
 
                       {/* Optional Favorite Grades & Direct Grade Preview */}

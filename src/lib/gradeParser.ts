@@ -1,28 +1,75 @@
 import type { CategoryMargin, FavoriteGrade, GradeItem } from '../types/zapei';
 
 /**
- * Parses a comma-separated size grade string such as:
- * "34:1, 35:2, 36:3, 37:3, 38:2, 39:1"
- * or "26/27:3, 28/29:3, 30/31:3, 32/33:3"
+ * Parses a grade string in canonical ("20/21:2, 22/23:5, 24/25:5")
+ * or flexible user-typed rule syntax ("20/21-2, 22/23-5 24/25-5", "34-1 35-2", "P-2 M-4")
  * into structured visual grid items. Never shown raw to public buyers.
  */
 export function parseGradeString(raw: string): GradeItem[] {
   if (!raw || !raw.trim()) return [];
-  const segments = raw
-    .split(',')
+  const chunks = raw
+    .split(/[,;\n]+/)
     .map((part) => part.trim())
     .filter(Boolean);
 
   const items: GradeItem[] = [];
-  for (const segment of segments) {
-    const [sizeRaw, pairsRaw] = segment.split(':').map((s) => s.trim());
-    if (!sizeRaw) continue;
-    const pairs = Number.parseInt(pairsRaw ?? '1', 10);
-    if (!Number.isNaN(pairs) && pairs > 0) {
-      items.push({ size: sizeRaw, pairs });
+  const indexBySize = new Map<string, number>();
+
+  const pushItem = (sizeRaw: string, pairs: number) => {
+    const cleanSize = sizeRaw.trim();
+    if (!cleanSize || !Number.isFinite(pairs) || pairs <= 0) return;
+    const existingIdx = indexBySize.get(cleanSize);
+    if (existingIdx !== undefined) {
+      items[existingIdx] = {
+        size: cleanSize,
+        pairs: items[existingIdx].pairs + pairs,
+      };
+    } else {
+      indexBySize.set(cleanSize, items.length);
+      items.push({ size: cleanSize, pairs });
     }
+  };
+
+  const pairRegex = /([^\s:=][^:=]*?)\s*(?::|-|–|—|=)\s*(\d+)(?=\s|$)/g;
+
+  for (const chunk of chunks) {
+    pairRegex.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    let matchedCount = 0;
+    let consumedUntil = 0;
+
+    while ((match = pairRegex.exec(chunk)) !== null) {
+      matchedCount += 1;
+      consumedUntil = match.index + match[0].length;
+      const sizeRaw = match[1]?.trim() ?? '';
+      const pairs = Number.parseInt(match[2] ?? '', 10);
+      if (sizeRaw && !Number.isNaN(pairs) && pairs > 0) {
+        pushItem(sizeRaw, pairs);
+      }
+    }
+
+    // Fallback for bare tokens without separators (e.g., "Único" or "34, 35")
+    if (
+      matchedCount === 0 &&
+      !chunk.includes(':') &&
+      !chunk.includes('=') &&
+      !/[-–—]/.test(chunk)
+    ) {
+      pushItem(chunk, 1);
+      continue;
+    }
+
+    // Check if there was trailing unmatched text in the chunk with another bare token? No, keep strict on malformed pairs.
+    void consumedUntil;
   }
   return items;
+}
+
+export function formatCanonicalGradeString(items: GradeItem[]): string {
+  return items
+    .filter((item) => item.size.trim().length > 0 && Number.isFinite(item.pairs) && item.pairs > 0)
+    .map((item) => `${item.size.trim()}:${Math.round(item.pairs)}`)
+    .join(', ');
 }
 
 export function getTotalPairsFromGrade(raw: string): number {
@@ -90,6 +137,11 @@ export const DEFAULT_FAVORITE_GRADES: FavoriteGrade[] = [
     id: 'fav-baby-cal-12',
     label: 'Calçados Baby 14–19 (12 pares)',
     raw: '14:2, 15:2, 16:2, 17:2, 18:2, 19:2',
+  },
+  {
+    id: 'fav-baby-duplo-20-25',
+    label: 'Baby Duplo 20/21–24/25 (12 pares)',
+    raw: '20/21:2, 22/23:5, 24/25:5',
   },
   {
     id: 'fav-baby-roupa-8',
