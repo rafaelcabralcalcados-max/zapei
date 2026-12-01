@@ -77,19 +77,84 @@ export async function getBackgroundPushStatus(): Promise<BackgroundPushStatus> {
 
 const IOS_PUSH_REGEN_KEY = 'chatfi_push_regen_v3';
 
-async function postSubscriptionToServer(
+let cachedActiveChatToken: { uid: string; token: string; expiresAtMs: number } | null = null;
+
+function decodeJwtExpMs(token: string): number {
+  try {
+    const parts = token.split('.');
+    if (parts.length < 2) return 0;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    const payload = JSON.parse(window.atob(padded)) as { exp?: unknown };
+    return typeof payload.exp === 'number' && Number.isFinite(payload.exp)
+      ? payload.exp * 1000
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+async function getValidPushIdToken(authUser: User, forceRefresh = false): Promise<string> {
+  const token = await authUser.getIdToken(forceRefresh);
+  const expiresAtMs = decodeJwtExpMs(token);
+  if (!forceRefresh && expiresAtMs > 0 && expiresAtMs <= Date.now() + 60_000) {
+    const fresh = await authUser.getIdToken(true);
+    cachedActiveChatToken = {
+      uid: authUser.uid,
+      token: fresh,
+      expiresAtMs: decodeJwtExpMs(fresh),
+    };
+    return fresh;
+  }
+  cachedActiveChatToken = {
+    uid: authUser.uid,
+    token,
+    expiresAtMs,
+  };
+  return token;
+}
+
+async function fetchPushWithAuth(
   authUser: User,
-  subscription: PushSubscription
-): Promise<{ ok: boolean; staleEndpoint?: boolean }> {
-  const token = await authUser.getIdToken();
-  const res = await fetch('/api/push/subscribe', {
+  url: string,
+  body: string,
+  options?: { keepalive?: boolean }
+): Promise<Response> {
+  const token = await getValidPushIdToken(authUser, false);
+  const res = await fetch(url, {
     method: 'POST',
+    ...(options?.keepalive ? { keepalive: true } : {}),
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
     },
-    body: JSON.stringify({ subscription: subscription.toJSON() }),
+    body,
   });
+  if (res.status !== 401) {
+    return res;
+  }
+  cachedActiveChatToken = null;
+  const freshToken = await getValidPushIdToken(authUser, true);
+  return fetch(url, {
+    method: 'POST',
+    ...(options?.keepalive ? { keepalive: true } : {}),
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${freshToken}`,
+    },
+    body,
+  });
+}
+
+async function postSubscriptionToServer(
+  authUser: User,
+  subscription: PushSubscription
+): Promise<{ ok: boolean; staleEndpoint?: boolean }> {
+  const res = await fetchPushWithAuth(
+    authUser,
+    '/api/push/subscribe',
+    JSON.stringify({ subscription: subscription.toJSON() })
+  );
   if (!res.ok) return { ok: false };
   try {
     const data = (await res.json()) as { ok?: boolean; staleEndpoint?: boolean };
@@ -316,15 +381,7 @@ function sanitizeHttpsAvatarHint(url?: string): string | undefined {
  */
 export async function invalidateServerPushAvatarCache(authUser: User): Promise<void> {
   try {
-    const token = await authUser.getIdToken();
-    await fetch('/api/push/avatar-refresh', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: '{}',
-    });
+    await fetchPushWithAuth(authUser, '/api/push/avatar-refresh', '{}');
   } catch {
     // Non-blocking
   }
@@ -356,15 +413,11 @@ export async function triggerRemoteCallPush(
   };
 
   const attempt = async (): Promise<{ ok: boolean; sent: number }> => {
-    const token = await authUser.getIdToken();
-    const res = await fetch('/api/push/notify-call', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify(bodyPayload),
-    });
+    const res = await fetchPushWithAuth(
+      authUser,
+      '/api/push/notify-call',
+      JSON.stringify(bodyPayload)
+    );
     if (!res.ok) return { ok: false, sent: 0 };
     const data = (await res.json()) as { ok?: boolean; sent?: number };
     return { ok: Boolean(data.ok), sent: Number(data.sent ?? 0) };
@@ -409,15 +462,11 @@ export async function triggerRemoteMessagePush(
   };
 
   const attempt = async (): Promise<boolean> => {
-    const token = await authUser.getIdToken();
-    const res = await fetch('/api/push/notify-message', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify(bodyPayload),
-    });
+    const res = await fetchPushWithAuth(
+      authUser,
+      '/api/push/notify-message',
+      JSON.stringify(bodyPayload)
+    );
     return res.ok;
   };
 
@@ -436,8 +485,6 @@ export async function triggerRemoteMessagePush(
     }
   }
 }
-
-let cachedActiveChatToken: { uid: string; token: string } | null = null;
 
 /**
  * Keeps both the Service Worker and server informed of which conversation is actively open
@@ -481,28 +528,31 @@ export async function syncActiveChatPresence(
   // 2. Inform server (with keepalive so backgrounding/closing flushes reliably on iOS & Android)
   if (!authUser) return;
 
-  const postWithToken = (token: string) =>
-    fetch('/api/push/active-chat', {
+  const payloadBody = JSON.stringify({ peerId: effectivePeerId });
+
+  // When clearing presence (hiding/leaving chat), fire immediately using the cached token ONLY
+  // if it is guaranteed not expired (at least 60s remaining) so iOS Safari flushes before suspend
+  // without ever sending an expired JWT to the server.
+  if (
+    !effectivePeerId &&
+    cachedActiveChatToken &&
+    cachedActiveChatToken.uid === authUser.uid &&
+    cachedActiveChatToken.expiresAtMs > Date.now() + 60_000
+  ) {
+    void fetch('/api/push/active-chat', {
       method: 'POST',
       keepalive: true,
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
+        Authorization: `Bearer ${cachedActiveChatToken.token}`,
       },
-      body: JSON.stringify({ peerId: effectivePeerId }),
+      body: payloadBody,
     }).catch(() => {});
-
-  // When clearing presence (hiding/leaving chat), fire immediately using the cached token
-  // so iOS Safari doesn't suspend the PWA before an async getIdToken() resolves.
-  if (!effectivePeerId && cachedActiveChatToken && cachedActiveChatToken.uid === authUser.uid) {
-    void postWithToken(cachedActiveChatToken.token);
     return;
   }
 
   try {
-    const token = await authUser.getIdToken();
-    cachedActiveChatToken = { uid: authUser.uid, token };
-    await postWithToken(token);
+    await fetchPushWithAuth(authUser, '/api/push/active-chat', payloadBody, { keepalive: true });
   } catch {
     // Non-fatal
   }

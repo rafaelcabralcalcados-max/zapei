@@ -129,10 +129,16 @@ export async function fetchServerChatPrefs(
   authUser: User
 ): Promise<UserChatPreferences | null> {
   try {
-    const token = await authUser.getIdToken();
-    const res = await fetch('/api/chats/preferences', {
+    let token = await authUser.getIdToken();
+    let res = await fetch('/api/chats/preferences', {
       headers: { Authorization: `Bearer ${token}` },
     });
+    if (res.status === 401) {
+      token = await authUser.getIdToken(true);
+      res = await fetch('/api/chats/preferences', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    }
     if (!res.ok) return null;
     const data = (await res.json()) as { ok?: boolean; prefs?: unknown };
     if (!data?.ok || !data.prefs) return null;
@@ -147,15 +153,27 @@ export async function saveServerChatPrefs(
   prefs: UserChatPreferences
 ): Promise<void> {
   try {
-    const token = await authUser.getIdToken();
-    await fetch('/api/chats/preferences', {
+    const payload = JSON.stringify({ prefs });
+    let token = await authUser.getIdToken();
+    const res = await fetch('/api/chats/preferences', {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify({ prefs }),
+      body: payload,
     });
+    if (res.status === 401) {
+      token = await authUser.getIdToken(true);
+      await fetch('/api/chats/preferences', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: payload,
+      });
+    }
   } catch {
     // Local cache preserves preferences immediately; next sync will update server
   }

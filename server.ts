@@ -544,6 +544,14 @@ async function requireFirebaseAuth(
     req.idToken = idToken;
     next();
   } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    if (code === 'auth/id-token-expired') {
+      res.status(401).json({ error: 'Sessão expirada.', code: 'auth/id-token-expired' });
+      return;
+    }
     console.error('[push] Auth token verify failed:', err instanceof Error ? err.message : err);
     res.status(401).json({ error: 'Sessão inválida ou expirada.' });
   }

@@ -4309,8 +4309,14 @@ export default function App() {
       await respondToResellerConnection(connection.id, decision);
 
       const factoryLabel = profile.factoryName || profile.name;
+      const dirSeller = directoryUsers.find((u) => u.uid === connection.resellerId);
+      const contactSeller = contacts.find((c) => c.matchedUid === connection.resellerId);
       const resellerLabel =
-        connection.resellerStorefrontName || connection.resellerName || 'Vendedor';
+        dirSeller?.displayName ||
+        contactSeller?.name ||
+        connection.resellerName ||
+        connection.resellerStorefrontName ||
+        'Vendedor';
 
       void checkPeerReachability(connection.resellerId, authUserRef.current, true).then((reach) => {
         if (!reach.reachable) return;
@@ -4333,7 +4339,7 @@ export default function App() {
           : `Autorização de "${resellerLabel}" recusada/revogada.`
       );
     },
-    [profile, showToast]
+    [profile, directoryUsers, contacts, showToast]
   );
 
   // Derived lists & WhatsApp-style unified search
@@ -7208,6 +7214,8 @@ export default function App() {
               orders={effectiveOrders}
               payments={effectivePayments}
               connections={connections}
+              directoryUsers={directoryUsers}
+              contacts={contacts}
               receivedReviews={receivedReviews}
               onRespondResellerRequest={handleRespondResellerRequest}
               onSavePolicy={async (factoryName, factoryPolicy: MinimumDeliveryPolicy) => {

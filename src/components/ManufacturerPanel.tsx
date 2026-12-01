@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import type {
   CommercialReview,
+  Contact,
   DualPaymentRecord,
   FactoryConnection,
   FavoriteGrade,
@@ -44,6 +45,10 @@ import type {
   SubOrder,
   UserProfile,
 } from '../types/zapei';
+import {
+  fetchPublicUserStorefront,
+  type PublicDirectoryUser,
+} from '../lib/firebase';
 import { BACK_PRIORITY, useSystemBackHandler } from '../lib/backNavigation';
 import { evaluateSubscriptionCycle, formatPlanDatePtBr } from '../lib/subscriptionPlanUtils';
 import {
@@ -107,6 +112,8 @@ interface ManufacturerPanelProps {
   orders?: MixedOrder[];
   payments: DualPaymentRecord[];
   connections?: FactoryConnection[];
+  directoryUsers?: PublicDirectoryUser[];
+  contacts?: Contact[];
   receivedReviews?: CommercialReview[];
   onRespondResellerRequest?: (
     connection: FactoryConnection,
@@ -189,6 +196,8 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
   orders = [],
   payments,
   connections = [],
+  directoryUsers = [],
+  contacts = [],
   receivedReviews = [],
   onRespondResellerRequest,
   onSavePolicy,
@@ -233,10 +242,153 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
     BACK_PRIORITY.DRAWER
   );
 
+  const [fetchedResellers, setFetchedResellers] = useState<
+    Record<
+      string,
+      {
+        displayName: string;
+        storefrontName: string;
+        avatarUrl?: string;
+        virtualLine?: string;
+      }
+    >
+  >({});
+  const fetchedResellerIdsRef = useRef<Set<string>>(new Set());
+
   const factoryConnections = useMemo(
     () => connections.filter((c) => c.factoryId === profile.uid),
     [connections, profile.uid]
   );
+
+  useEffect(() => {
+    const missingIds = Array.from(
+      new Set(
+        factoryConnections
+          .map((c) => c.resellerId)
+          .filter(
+            (uid) =>
+              Boolean(uid) &&
+              !fetchedResellerIdsRef.current.has(uid) &&
+              !directoryUsers.some((u) => u.uid === uid && Boolean(u.displayName?.trim()))
+          )
+      )
+    );
+    if (missingIds.length === 0) return;
+
+    let cancelled = false;
+    missingIds.forEach((uid) => fetchedResellerIdsRef.current.add(uid));
+
+    void Promise.all(
+      missingIds.map(async (uid) => {
+        const info = await fetchPublicUserStorefront(uid);
+        return info ? { uid, info } : null;
+      })
+    ).then((results) => {
+      if (cancelled) return;
+      const updates: Record<
+        string,
+        {
+          displayName: string;
+          storefrontName: string;
+          avatarUrl?: string;
+          virtualLine?: string;
+        }
+      > = {};
+      results.forEach((item) => {
+        if (!item) return;
+        updates[item.uid] = {
+          displayName: item.info.displayName,
+          storefrontName: item.info.storefrontName,
+          avatarUrl: item.info.avatarUrl,
+          virtualLine: item.info.virtualLine,
+        };
+      });
+      if (Object.keys(updates).length > 0) {
+        setFetchedResellers((prev) => ({ ...prev, ...updates }));
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [factoryConnections, directoryUsers]);
+
+  const resolveResellerIdentity = (conn: FactoryConnection) => {
+    const cleanNonGeneric = (value?: string | null): string => {
+      const trimmed = (value || '').trim();
+      if (!trimmed) return '';
+      const lower = trimmed.toLowerCase();
+      if (
+        lower === 'vendedor chatfi' ||
+        lower === 'usuário chatfi' ||
+        lower === 'usuario chatfi' ||
+        lower === 'vendedor'
+      ) {
+        return '';
+      }
+      return trimmed;
+    };
+
+    const dirUser = directoryUsers.find((u) => u.uid === conn.resellerId);
+    const contactMatch = contacts.find((c) => c.matchedUid === conn.resellerId);
+    const fetched = fetchedResellers[conn.resellerId];
+
+    const personName =
+      cleanNonGeneric(dirUser?.displayName) ||
+      cleanNonGeneric(fetched?.displayName) ||
+      cleanNonGeneric(contactMatch?.name) ||
+      cleanNonGeneric(conn.resellerName);
+
+    const storefrontName =
+      cleanNonGeneric(dirUser?.storefrontName) ||
+      cleanNonGeneric(fetched?.storefrontName) ||
+      cleanNonGeneric(contactMatch?.storefrontName) ||
+      cleanNonGeneric(conn.resellerStorefrontName);
+
+    const contactAlias =
+      cleanNonGeneric(contactMatch?.name) &&
+      cleanNonGeneric(contactMatch?.name).toLowerCase() !== personName.toLowerCase()
+        ? cleanNonGeneric(contactMatch?.name)
+        : '';
+
+    const primaryName =
+      personName ||
+      storefrontName ||
+      `Vendedor #${conn.resellerId.slice(0, 6).toUpperCase()}`;
+
+    const secondaryStorefront =
+      storefrontName && storefrontName.toLowerCase() !== primaryName.toLowerCase()
+        ? storefrontName
+        : '';
+
+    const contactIdentifier =
+      (contactMatch?.phone || '').trim() ||
+      (dirUser?.virtualLine || fetched?.virtualLine || '').trim();
+
+    const avatarUrl = dirUser?.avatarUrl || fetched?.avatarUrl;
+    const avatarBg = dirUser?.avatarColor || contactMatch?.avatarBg || '#0E7A34';
+    const initials =
+      dirUser?.initials ||
+      primaryName
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 2)
+        .map((w) => w[0]?.toUpperCase() || '')
+        .join('') ||
+      'VC';
+
+    return {
+      primaryName,
+      personName,
+      secondaryStorefront,
+      contactAlias,
+      contactIdentifier,
+      avatarUrl,
+      avatarBg,
+      initials,
+    };
+  };
+
   const pendingResellers = useMemo(
     () => factoryConnections.filter((c) => c.approvalStatus === 'pending'),
     [factoryConnections]
@@ -259,7 +411,7 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
     setFeedback('');
     try {
       await onRespondResellerRequest(conn, decision);
-      const label = conn.resellerStorefrontName || conn.resellerName || 'Vendedor';
+      const label = resolveResellerIdentity(conn).primaryName;
       setFeedback(
         decision === 'approved'
           ? `Vendedor "${label}" aprovado! Os produtos da sua fábrica já estão liberados para a vitrine dele.`
@@ -3263,30 +3415,55 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
               <div className="mt-4 space-y-3">
                 {pendingResellers.map((conn) => {
                   const busy = respondingConnId === conn.id;
+                  const seller = resolveResellerIdentity(conn);
                   return (
                     <div
                       key={conn.id}
                       className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50/50 p-4 sm:flex-row sm:items-center sm:justify-between"
                     >
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <h3 className="text-sm font-bold text-slate-900">
-                            {conn.resellerStorefrontName || conn.resellerName || 'Vendedor ChatFi'}
-                          </h3>
-                          <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
-                            Pendente
-                          </span>
-                        </div>
-                        {conn.resellerName &&
-                          conn.resellerStorefrontName &&
-                          conn.resellerName !== conn.resellerStorefrontName && (
-                            <p className="text-xs text-slate-600">
-                              Responsável: {conn.resellerName}
+                      <div className="flex items-start gap-3">
+                        {seller.avatarUrl ? (
+                          <img
+                            src={seller.avatarUrl}
+                            alt={seller.primaryName}
+                            className="h-10 w-10 shrink-0 rounded-full object-cover border border-amber-200"
+                          />
+                        ) : (
+                          <div
+                            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
+                            style={{ backgroundColor: seller.avatarBg }}
+                          >
+                            {seller.initials}
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-sm font-bold text-slate-900 break-words">
+                              {seller.primaryName}
+                            </h3>
+                            <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                              Pendente
+                            </span>
+                          </div>
+                          {seller.secondaryStorefront && (
+                            <p className="text-xs font-medium text-slate-700">
+                              Vitrine: {seller.secondaryStorefront}
                             </p>
                           )}
-                        <p className="mt-0.5 text-[11px] text-slate-500">
-                          Solicitou autorização para vender o catálogo da sua fábrica acima do seu preço de fábrica.
-                        </p>
+                          {seller.contactAlias && (
+                            <p className="text-[11px] text-slate-600">
+                              Na sua agenda: {seller.contactAlias}
+                            </p>
+                          )}
+                          {seller.contactIdentifier && (
+                            <p className="text-[11px] font-medium text-slate-500">
+                              {seller.contactIdentifier}
+                            </p>
+                          )}
+                          <p className="mt-0.5 text-[11px] text-slate-500">
+                            Solicitou autorização para vender o catálogo da sua fábrica acima do seu preço de fábrica.
+                          </p>
+                        </div>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
                         <button
@@ -3332,35 +3509,59 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
               <div className="mt-4 space-y-2.5">
                 {approvedResellers.map((conn) => {
                   const busy = respondingConnId === conn.id || unlinkingConnId === conn.id;
-                  const resellerDisplayName =
-                    conn.resellerStorefrontName || conn.resellerName || 'Vendedor ChatFi';
+                  const seller = resolveResellerIdentity(conn);
+                  const resellerDisplayName = seller.primaryName;
                   return (
                     <div
                       key={conn.id}
                       className="space-y-2.5 rounded-xl border border-emerald-200 bg-emerald-50/30 p-4"
                     >
                       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                        <div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h3 className="text-sm font-bold text-slate-900">
-                              {resellerDisplayName}
-                            </h3>
-                            <span className="rounded-md bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-[#0E7A34]">
-                              Aprovado
-                            </span>
-                            {conn.paused && (
-                              <span className="rounded-md bg-orange-100 px-2 py-0.5 text-[10px] font-bold text-orange-800">
-                                Pausado pelo vendedor
+                        <div className="flex items-start gap-3">
+                          {seller.avatarUrl ? (
+                            <img
+                              src={seller.avatarUrl}
+                              alt={resellerDisplayName}
+                              className="h-10 w-10 shrink-0 rounded-full object-cover border border-emerald-200"
+                            />
+                          ) : (
+                            <div
+                              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
+                              style={{ backgroundColor: seller.avatarBg }}
+                            >
+                              {seller.initials}
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h3 className="text-sm font-bold text-slate-900 break-words">
+                                {resellerDisplayName}
+                              </h3>
+                              <span className="rounded-md bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-[#0E7A34]">
+                                Aprovado
                               </span>
-                            )}
-                          </div>
-                          {conn.resellerName &&
-                            conn.resellerStorefrontName &&
-                            conn.resellerName !== conn.resellerStorefrontName && (
-                              <p className="text-xs text-slate-600">
-                                Responsável: {conn.resellerName}
+                              {conn.paused && (
+                                <span className="rounded-md bg-orange-100 px-2 py-0.5 text-[10px] font-bold text-orange-800">
+                                  Pausado pelo vendedor
+                                </span>
+                              )}
+                            </div>
+                            {seller.secondaryStorefront && (
+                              <p className="text-xs font-medium text-slate-700">
+                                Vitrine: {seller.secondaryStorefront}
                               </p>
                             )}
+                            {seller.contactAlias && (
+                              <p className="text-[11px] text-slate-600">
+                                Na sua agenda: {seller.contactAlias}
+                              </p>
+                            )}
+                            {seller.contactIdentifier && (
+                              <p className="text-[11px] font-medium text-slate-500">
+                                {seller.contactIdentifier}
+                              </p>
+                            )}
+                          </div>
                         </div>
                         <button
                           type="button"
@@ -3368,7 +3569,7 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                           onClick={() =>
                             setConfirmUnlinkConnId((prev) => (prev === conn.id ? null : conn.id))
                           }
-                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                          className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                         >
                           <Unlink className="h-3.5 w-3.5" />
                           {busy ? 'Desvinculando...' : 'Desvincular Vendedor'}
@@ -3437,21 +3638,47 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
               <div className="mt-3 space-y-2.5">
                 {rejectedResellers.map((conn) => {
                   const busy = respondingConnId === conn.id || unlinkingConnId === conn.id;
-                  const resellerDisplayName =
-                    conn.resellerStorefrontName || conn.resellerName || 'Vendedor ChatFi';
+                  const seller = resolveResellerIdentity(conn);
+                  const resellerDisplayName = seller.primaryName;
                   return (
                     <div
                       key={conn.id}
                       className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 sm:flex-row sm:items-center sm:justify-between"
                     >
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <h3 className="text-sm font-semibold text-slate-800">
-                            {resellerDisplayName}
-                          </h3>
-                          <span className="rounded-md bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-700">
-                            Recusado
-                          </span>
+                      <div className="flex items-start gap-3">
+                        {seller.avatarUrl ? (
+                          <img
+                            src={seller.avatarUrl}
+                            alt={resellerDisplayName}
+                            className="h-9 w-9 shrink-0 rounded-full object-cover border border-slate-200"
+                          />
+                        ) : (
+                          <div
+                            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
+                            style={{ backgroundColor: seller.avatarBg }}
+                          >
+                            {seller.initials}
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-sm font-semibold text-slate-800 break-words">
+                              {resellerDisplayName}
+                            </h3>
+                            <span className="rounded-md bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-700">
+                              Recusado
+                            </span>
+                          </div>
+                          {seller.secondaryStorefront && (
+                            <p className="text-xs text-slate-600">
+                              Vitrine: {seller.secondaryStorefront}
+                            </p>
+                          )}
+                          {seller.contactIdentifier && (
+                            <p className="text-[11px] text-slate-500">
+                              {seller.contactIdentifier}
+                            </p>
+                          )}
                         </div>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
