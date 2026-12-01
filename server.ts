@@ -754,7 +754,9 @@ function isSafeHttpsAvatarUrl(value: unknown): value is string {
 function parseAvatarDataUrl(
   dataUrl: string
 ): { buffer: Buffer; contentType: string } | null {
-  const match = dataUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i);
+  const match = dataUrl.match(
+    /^data:(image\/(?:jpeg|jpg|png|webp|gif))(?:;[^,]+)*;base64,([A-Za-z0-9+/=\s]+)$/i
+  );
   if (!match) return null;
   const rawMime = match[1].toLowerCase();
   const contentType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
@@ -831,6 +833,41 @@ function loadPushAvatarEntryFromDisk(uid: string): CachedPushAvatar | null {
   }
 }
 
+async function fetchAvatarUrlFromFirestoreDoc(
+  collection: 'users' | 'public_directory',
+  uid: string,
+  bearerToken: string
+): Promise<{ ok: boolean; avatarUrl: string }> {
+  const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseProjectId
+  )}/databases/${encodeURIComponent(
+    firebaseDatabaseId
+  )}/documents/${collection}/${encodeURIComponent(uid)}?mask.fieldPaths=avatarUrl`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1800);
+  try {
+    const res = await fetch(docUrl, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${bearerToken}` },
+      signal: controller.signal,
+    });
+    if (!res.ok) return { ok: false, avatarUrl: '' };
+    const docData = (await res.json()) as {
+      fields?: {
+        avatarUrl?: { stringValue?: string };
+      };
+    };
+    return {
+      ok: true,
+      avatarUrl: (docData.fields?.avatarUrl?.stringValue || '').trim(),
+    };
+  } catch {
+    return { ok: false, avatarUrl: '' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function resolveSenderAvatarForPush(
   uid: string,
   bearerToken: string,
@@ -860,32 +897,17 @@ async function resolveSenderAvatarForPush(
   let fetchedSuccessfully = false;
 
   if (firebaseProjectId && bearerToken) {
-    const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-      firebaseProjectId
-    )}/databases/${encodeURIComponent(
-      firebaseDatabaseId
-    )}/documents/users_public/${encodeURIComponent(uid)}`;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1800);
-    try {
-      const res = await fetch(docUrl, {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${bearerToken}` },
-        signal: controller.signal,
-      });
-      if (res.ok) {
+    const primaryRes = await fetchAvatarUrlFromFirestoreDoc('users', uid, bearerToken);
+    if (primaryRes.ok) {
+      fetchedSuccessfully = true;
+      avatarUrl = primaryRes.avatarUrl;
+    }
+    if (!avatarUrl) {
+      const dirRes = await fetchAvatarUrlFromFirestoreDoc('public_directory', uid, bearerToken);
+      if (dirRes.ok) {
         fetchedSuccessfully = true;
-        const docData = (await res.json()) as {
-          fields?: {
-            avatarUrl?: { stringValue?: string };
-          };
-        };
-        avatarUrl = (docData.fields?.avatarUrl?.stringValue || '').trim();
+        if (dirRes.avatarUrl) avatarUrl = dirRes.avatarUrl;
       }
-    } catch {
-      // Non-fatal: fall back to cached photo on disk if available, else ChatFi icon in SW
-    } finally {
-      clearTimeout(timer);
     }
   }
 

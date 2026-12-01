@@ -97,6 +97,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
 export interface SendTransitMediaParams {
   myUid: string;
   myName: string;
+  myAvatarUrl?: string;
   recipientId: string;
   recipientName: string;
   mediaType: CachedMediaType;
@@ -122,6 +123,7 @@ export async function sendMediaWithTransitBridge(
   const {
     myUid,
     myName,
+    myAvatarUrl,
     recipientId,
     recipientName,
     mediaType,
@@ -375,12 +377,12 @@ export async function sendMediaWithTransitBridge(
     ? `PDF: ${cleanCaptionForPush || fileName?.trim() || 'Documento.pdf'}`
     : mediaType === 'image'
       ? cleanCaptionForPush && cleanCaptionForPush !== 'Foto'
-        ? `Foto: ${cleanCaptionForPush}`
-        : 'Enviou uma foto'
+        ? cleanCaptionForPush
+        : 'Foto'
       : mediaType === 'video'
         ? cleanCaptionForPush && !cleanCaptionForPush.startsWith('Vídeo')
-          ? `Vídeo: ${cleanCaptionForPush}`
-          : 'Enviou um vídeo'
+          ? cleanCaptionForPush
+          : 'Vídeo'
         : `Áudio (${durationLabel || '0:00'})`;
 
   await sendRealChatMessage({
@@ -406,6 +408,7 @@ export async function sendMediaWithTransitBridge(
     void triggerRemoteMessagePush(activePushUser, {
       recipientId,
       senderName: myName,
+      senderAvatarUrl: myAvatarUrl,
       previewText: pushPreviewText,
       messageType: mediaType,
     });

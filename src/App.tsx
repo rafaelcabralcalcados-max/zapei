@@ -1769,11 +1769,17 @@ export default function App() {
               .replace(/\s*[:·—-]\s*chatfi\s*$/i, '')
               .trim() || 'Nova mensagem';
           const rawPreview = isLockedThread ? 'Nova mensagem recebida' : newestIncoming.lastMessage;
-          const cleanPreview =
-            rawPreview
-              .replace(/^\s*(?:from|de|via)\s+chatfi\s*[:·—-]?\s*/i, '')
-              .replace(/\s*(?:[-—·|]\s*)?(?:from|de|via)\s+chatfi\s*$/i, '')
-              .trim() || 'Nova mensagem';
+          let cleanPreview = rawPreview
+            .replace(/^\s*(?:from|de|via)\s+chatfi\s*[:·—-]?\s*/i, '')
+            .replace(/\s*(?:[-—·|]\s*)?(?:from|de|via)\s+chatfi\s*$/i, '')
+            .trim();
+          if (
+            senderName &&
+            cleanPreview.toLowerCase().startsWith(`${senderName.toLowerCase()}:`)
+          ) {
+            cleanPreview = cleanPreview.slice(senderName.length + 1).trim();
+          }
+          cleanPreview = cleanPreview || 'Nova mensagem';
           showIncomingMsgBanner({
             senderId: newestIncoming.otherUid,
             senderName,
@@ -3262,6 +3268,7 @@ export default function App() {
                 {
                   senderId: profile.uid,
                   senderName: profile.name,
+                  senderAvatarUrl: profile.avatarUrl,
                   recipientId: target.uid,
                   recipientName: target.name,
                   type: resolvedOfflineType,
@@ -3279,9 +3286,7 @@ export default function App() {
                       ? `Áudio (${item.durationLabel || '0:00'})`
                       : isPdfItem
                         ? `PDF: ${item.name || 'Documento.pdf'}`
-                        : caption
-                          ? `Foto: ${caption}`
-                          : 'Enviou uma foto',
+                        : caption || 'Foto',
                   pushMessageType: resolvedOfflineType,
                 },
                 authUser
@@ -3298,6 +3303,7 @@ export default function App() {
             await sendMediaWithTransitBridge({
               myUid: profile.uid,
               myName: profile.name,
+              myAvatarUrl: profile.avatarUrl,
               recipientId: target.uid,
               recipientName: target.name,
               mediaType: resolvedOnlineType,
@@ -3331,6 +3337,7 @@ export default function App() {
             {
               senderId: profile.uid,
               senderName: profile.name,
+              senderAvatarUrl: profile.avatarUrl,
               recipientId: target.uid,
               recipientName: target.name,
               type: 'text',
@@ -6450,6 +6457,7 @@ export default function App() {
                         {
                           senderId: profile.uid,
                           senderName: profile.name,
+                          senderAvatarUrl: profile.avatarUrl,
                           recipientId: selectedPeer.uid,
                           recipientName: selectedPeer.name,
                           type: 'text',
@@ -6473,6 +6481,7 @@ export default function App() {
                             {
                               senderId: profile.uid,
                               senderName: profile.name,
+                              senderAvatarUrl: profile.avatarUrl,
                               recipientId: selectedPeer.uid,
                               recipientName: selectedPeer.name,
                               type: 'audio',
@@ -6492,6 +6501,7 @@ export default function App() {
                       await sendMediaWithTransitBridge({
                         myUid: profile.uid,
                         myName: profile.name,
+                        myAvatarUrl: profile.avatarUrl,
                         recipientId: selectedPeer.uid,
                         recipientName: selectedPeer.name,
                         mediaType: 'audio',
@@ -6510,12 +6520,13 @@ export default function App() {
                             {
                               senderId: profile.uid,
                               senderName: profile.name,
+                              senderAvatarUrl: profile.avatarUrl,
                               recipientId: selectedPeer.uid,
                               recipientName: selectedPeer.name,
                               type: 'image',
                               text: caption || 'Foto',
                               mediaUrl: dataUrl,
-                              pushPreviewText: caption ? `Foto: ${caption}` : 'Enviou uma foto',
+                              pushPreviewText: caption || 'Foto',
                               pushMessageType: 'image',
                             },
                             authUser
@@ -6528,6 +6539,7 @@ export default function App() {
                       await sendMediaWithTransitBridge({
                         myUid: profile.uid,
                         myName: profile.name,
+                        myAvatarUrl: profile.avatarUrl,
                         recipientId: selectedPeer.uid,
                         recipientName: selectedPeer.name,
                         mediaType: 'image',
@@ -6544,6 +6556,7 @@ export default function App() {
                       const res = await sendMediaWithTransitBridge({
                         myUid: profile.uid,
                         myName: profile.name,
+                        myAvatarUrl: profile.avatarUrl,
                         recipientId: selectedPeer.uid,
                         recipientName: selectedPeer.name,
                         mediaType: 'video',
@@ -6577,6 +6590,7 @@ export default function App() {
                             {
                               senderId: profile.uid,
                               senderName: profile.name,
+                              senderAvatarUrl: profile.avatarUrl,
                               recipientId: selectedPeer.uid,
                               recipientName: selectedPeer.name,
                               type: 'image',
@@ -6600,6 +6614,7 @@ export default function App() {
                       await sendMediaWithTransitBridge({
                         myUid: profile.uid,
                         myName: profile.name,
+                        myAvatarUrl: profile.avatarUrl,
                         recipientId: selectedPeer.uid,
                         recipientName: selectedPeer.name,
                         mediaType: 'image',
@@ -6628,6 +6643,7 @@ export default function App() {
                         const fwdRes = await sendMediaWithTransitBridge({
                           myUid: profile.uid,
                           myName: profile.name,
+                          myAvatarUrl: profile.avatarUrl,
                           recipientId: target.uid,
                           recipientName: target.name,
                           mediaType: msg.type,
@@ -6659,6 +6675,7 @@ export default function App() {
                         {
                           senderId: profile.uid,
                           senderName: profile.name,
+                          senderAvatarUrl: profile.avatarUrl,
                           recipientId: target.uid,
                           recipientName: target.name,
                           type: 'text',

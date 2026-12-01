@@ -24,6 +24,7 @@ export interface ZapeiMessagePacket {
   chatId: string;
   senderId: string;
   senderName: string;
+  senderAvatarUrl?: string;
   recipientId: string;
   recipientName: string;
   type: ChatMessage['type'];
@@ -292,6 +293,7 @@ const cloudFirebaseAdapter: MessageTransportAdapter = {
       void triggerRemoteMessagePush(authUser, {
         recipientId: packet.recipientId,
         senderName: packet.senderName,
+        senderAvatarUrl: packet.senderAvatarUrl,
         previewText: packet.pushPreviewText || packet.text,
         messageType:
           packet.pushMessageType ||
@@ -397,6 +399,7 @@ export function subscribeOutbox(listener: OutboxListener): () => void {
 export interface SendTransportMessageInput {
   senderId: string;
   senderName: string;
+  senderAvatarUrl?: string;
   recipientId: string;
   recipientName: string;
   type: ChatMessage['type'];
@@ -424,11 +427,18 @@ export async function sendOrQueueMessage(
 
   const now = Date.now();
   const chatId = getDeterministicChatId(input.senderId, input.recipientId);
+  const safeHttpsAvatar =
+    typeof input.senderAvatarUrl === 'string' &&
+    input.senderAvatarUrl.trim().startsWith('https://') &&
+    input.senderAvatarUrl.trim().length <= 1000
+      ? input.senderAvatarUrl.trim()
+      : undefined;
   const packet: ZapeiMessagePacket = {
     id: `m_${now}_${Math.random().toString(36).slice(2, 7)}`,
     chatId,
     senderId: input.senderId,
     senderName: input.senderName,
+    ...(safeHttpsAvatar ? { senderAvatarUrl: safeHttpsAvatar } : {}),
     recipientId: input.recipientId,
     recipientName: input.recipientName,
     type: input.type,
