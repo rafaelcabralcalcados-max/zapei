@@ -52,6 +52,8 @@ interface SettingsViewProps {
   onOpenHelp?: () => void;
   onOpenCommercialAppeal?: () => void;
   onDeleteOwnStorefront?: (confirmText: string) => Promise<void>;
+  ownStorefrontItemCount?: number;
+  onOpenOwnStorefront?: () => void;
   openTicketCount?: number;
   onNotify?: (message: string) => void;
   onSignOut: () => Promise<void>;
@@ -74,6 +76,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onOpenHelp,
   onOpenCommercialAppeal,
   onDeleteOwnStorefront,
+  ownStorefrontItemCount = 0,
+  onOpenOwnStorefront,
   openTicketCount = 0,
   onNotify,
   onSignOut,
@@ -638,11 +642,47 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         )}
 
-        <StorefrontProtectionCard
-          profile={profile}
-          onDeleteOwnStorefront={onDeleteOwnStorefront}
-          compact
-        />
+        {profile.hasStorefront &&
+          !profile.commercialBanned &&
+          profile.subscriptionStatus !== 'expired' &&
+          ownStorefrontItemCount > 0 && (
+            <div className="space-y-3 pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5">
+                <div className="flex min-w-0 items-center gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#0E7A34] text-white">
+                    <Store className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-bold text-slate-900">
+                      {profile.commercialMode === 'manufacturer'
+                        ? profile.factoryName || profile.storefrontName || 'Minha Vitrine'
+                        : profile.storefrontName || 'Minha Vitrine'}
+                    </p>
+                    <p className="text-xs text-emerald-800">
+                      Vitrine ativa · {ownStorefrontItemCount}{' '}
+                      {ownStorefrontItemCount === 1 ? 'anúncio publicado' : 'anúncios publicados'}
+                    </p>
+                  </div>
+                </div>
+                {onOpenOwnStorefront && (
+                  <button
+                    type="button"
+                    onClick={onOpenOwnStorefront}
+                    className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[#0E7A34] px-3.5 text-xs font-bold text-white hover:bg-[#0B5D27]"
+                  >
+                    <Store className="h-3.5 w-3.5" />
+                    Abrir Vitrine
+                  </button>
+                )}
+              </div>
+
+              <StorefrontProtectionCard
+                profile={profile}
+                onDeleteOwnStorefront={onDeleteOwnStorefront}
+                compact
+              />
+            </div>
+          )}
       </section>
 
       {/* Connected Devices (Primary Session + Remote Disconnect) */}

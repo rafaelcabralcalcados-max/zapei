@@ -126,9 +126,11 @@ import {
   updateUserPresencePrivacy,
   verifyAndBindCpfForCommercialRole,
   verifyCpfAccountForDeviceTakeover,
+  deleteRealProduct,
   fetchAdminUserPrivateContacts,
   type PublicDirectoryUser,
 } from './lib/firebase';
+import { buildStorefrontItemCountMap } from './lib/storefrontVisibility';
 import {
   DEFAULT_STATUS_MESSAGE,
   getContactPresenceDisplay,
@@ -2452,6 +2454,45 @@ export default function App() {
     return map;
   }, [effectiveDirectoryUsers]);
 
+  const storefrontItemCountByUid = useMemo(() => {
+    const users: Array<{
+      uid: string;
+      role?: 'normal' | 'reseller' | 'manufacturer';
+      commercialMode?: 'buyer' | 'reseller' | 'manufacturer';
+    }> = effectiveDirectoryUsers.map((u) => ({
+      uid: u.uid,
+      role: u.role,
+    }));
+    if (profile) {
+      users.push({
+        uid: profile.uid,
+        commercialMode: profile.commercialMode,
+      });
+    }
+    return buildStorefrontItemCountMap({
+      products,
+      connections,
+      users,
+    });
+  }, [effectiveDirectoryUsers, profile, products, connections]);
+
+  const ownStorefrontItemCount = useMemo(
+    () => (profile ? storefrontItemCountByUid.get(profile.uid) ?? 0 : 0),
+    [profile, storefrontItemCountByUid]
+  );
+
+  const hasLiveStorefront = useCallback(
+    (
+      uid: string | undefined,
+      rawHasStorefront: boolean | undefined,
+      commercialBanned?: boolean
+    ): boolean => {
+      if (!uid || !rawHasStorefront || commercialBanned) return false;
+      return (storefrontItemCountByUid.get(uid) ?? 0) > 0;
+    },
+    [storefrontItemCountByUid]
+  );
+
   const openContactDetailsForUid = useCallback(
     (peerUid: string, fallbackName?: string) => {
       if (!profile) return;
@@ -2491,8 +2532,10 @@ export default function App() {
           contactMatch?.role ||
           (dir?.commercialBanned ? 'normal' : dir?.role) ||
           'normal',
-        hasStorefront: Boolean(
-          (contactMatch?.hasStorefront || dir?.hasStorefront) && !dir?.commercialBanned
+        hasStorefront: hasLiveStorefront(
+          peerUid,
+          Boolean(contactMatch?.hasStorefront || dir?.hasStorefront),
+          dir?.commercialBanned
         ),
         storefrontName: contactMatch?.storefrontName || dir?.storefrontName,
         deliveryPolicyLabel: contactMatch?.deliveryPolicyLabel || dir?.deliveryPolicyLabel,
@@ -6214,7 +6257,11 @@ export default function App() {
                                   {isPinned && (
                                     <Pin className="h-3.5 w-3.5 text-slate-400" />
                                   )}
-                                  {(matchedContact?.hasStorefront || dir?.hasStorefront) && (
+                                  {hasLiveStorefront(
+                                    thread.otherUid,
+                                    Boolean(matchedContact?.hasStorefront || dir?.hasStorefront),
+                                    dir?.commercialBanned
+                                  ) && (
                                     <Store className="h-4 w-4 text-[#0E7A34]" />
                                   )}
                                   {isUnread && (
@@ -6367,7 +6414,14 @@ export default function App() {
                     myAvatarUrl={profile.avatarUrl}
                     myInitials={getInitials(profile.name)}
                     myAvatarBg={profile.avatarBg || '#0E7A34'}
-                    peer={selectedPeer}
+                    peer={{
+                      ...selectedPeer,
+                      hasStorefront: hasLiveStorefront(
+                        selectedPeer.uid,
+                        selectedPeer.hasStorefront,
+                        directoryByUid.get(selectedPeer.uid)?.commercialBanned
+                      ),
+                    }}
                     peerPresence={directoryByUid.get(selectedPeer.uid) ?? null}
                     peerActivity={
                       selectedPeer &&
@@ -6785,7 +6839,13 @@ export default function App() {
                     onInspectOrder={() => {
                       if (profile.commercialMode !== 'buyer') {
                         setActiveTab('commercial');
-                      } else if (selectedPeer.hasStorefront) {
+                      } else if (
+                        hasLiveStorefront(
+                          selectedPeer.uid,
+                          selectedPeer.hasStorefront,
+                          directoryByUid.get(selectedPeer.uid)?.commercialBanned
+                        )
+                      ) {
                         void openStorefrontByUid(selectedPeer.uid, 'orders');
                       }
                     }}
@@ -6919,6 +6979,7 @@ export default function App() {
               directoryUsers={effectiveDirectoryUsers}
               products={products}
               connections={connections}
+              storefrontItemCountByUid={storefrontItemCountByUid}
               onPreviewAvatar={setAvatarPreview}
               onLookupPhone={lookupRegisteredUserByPhone}
               onOpenConversationPeerChat={(peer) => {
@@ -7186,6 +7247,10 @@ export default function App() {
               onUpdateStock={(productId, stockBoxes, isSoldOutToday) =>
                 updateRealProductStock(productId, stockBoxes, isSoldOutToday)
               }
+              onDeleteProduct={async (productId) => {
+                await deleteRealProduct(productId);
+                showToast('Anúncio excluído da sua vitrine.');
+              }}
               onConfirmConference={handleConfirmConference}
               onDispatchSubOrder={async (
                 sub,
@@ -7557,6 +7622,8 @@ export default function App() {
                   'Sua vitrine foi excluída por confirmação do proprietário. Sua conta pessoal e conversas continuam preservadas.'
                 );
               }}
+              ownStorefrontItemCount={ownStorefrontItemCount}
+              onOpenOwnStorefront={() => void openStorefrontByUid(profile.uid)}
               openTicketCount={
                 supportTickets.filter((t) => t.status !== 'Resolvido').length
               }
@@ -7653,6 +7720,36 @@ export default function App() {
           }}
           onSubmitReview={handleSubmitCommercialReview}
           onSubmitDeliveryReport={handleSubmitDeliveryReport}
+          onDeleteOwnListing={
+            activeStorefrontOwner.uid === profile.uid
+              ? async (listing) => {
+                  if (activeStorefrontOwner.commercialMode === 'manufacturer') {
+                    await deleteRealProduct(listing.product.id);
+                    showToast(`Anúncio "${listing.product.name}" excluído da sua vitrine.`);
+                  } else if (activeStorefrontOwner.commercialMode === 'reseller') {
+                    const matchingConn = connections.find(
+                      (c) =>
+                        c.resellerId === profile.uid &&
+                        c.factoryId === listing.product.factoryId &&
+                        c.approvalStatus === 'approved'
+                    );
+                    if (matchingConn) {
+                      const nextRejected = Array.from(
+                        new Set([...matchingConn.rejectedProductIds, listing.product.id])
+                      );
+                      const nextApproved = matchingConn.approvedProductIds.filter(
+                        (id) => id !== listing.product.id
+                      );
+                      await updateRealConnection(matchingConn.id, {
+                        rejectedProductIds: nextRejected,
+                        approvedProductIds: nextApproved,
+                      });
+                      showToast(`Anúncio "${listing.product.name}" excluído da sua vitrine.`);
+                    }
+                  }
+                }
+              : undefined
+          }
           onOpenHelp={(ctx) => openHelpCenter(ctx)}
           onCheckoutMixedOrder={async ({
             ownerUid,
@@ -7906,9 +8003,19 @@ export default function App() {
       )}
 
       {/* Dados do contato ("Mostrar contato") */}
-      {contactModalTarget && (
+      {contactModalTarget && (() => {
+        const contactHasVisibleStorefront = hasLiveStorefront(
+          contactModalTarget.uid,
+          contactModalTarget.hasStorefront,
+          directoryByUid.get(contactModalTarget.uid)?.commercialBanned
+        );
+        const liveContactTarget = {
+          ...contactModalTarget,
+          hasStorefront: contactHasVisibleStorefront,
+        };
+        return (
         <ContactInfoModal
-          target={contactModalTarget}
+          target={liveContactTarget}
           isFavorite={chatPrefs.favoriteChatIds.includes(contactModalTarget.chatId)}
           isMuted={chatPrefs.mutedChatIds.includes(contactModalTarget.chatId)}
           isLocked={chatPrefs.lockedChatIds.includes(contactModalTarget.chatId)}
@@ -7917,7 +8024,7 @@ export default function App() {
           onClose={() => setContactModalTarget(null)}
           onPreviewAvatar={setAvatarPreview}
           onOpenChat={() => {
-            const t = contactModalTarget;
+            const t = liveContactTarget;
             setContactModalTarget(null);
             void openChatWithPeer({
               uid: t.uid,
@@ -7950,7 +8057,7 @@ export default function App() {
             );
           }}
           onOpenStorefront={
-            contactModalTarget.hasStorefront
+            contactHasVisibleStorefront
               ? () => {
                   const uid = contactModalTarget.uid;
                   setContactModalTarget(null);
@@ -8031,7 +8138,8 @@ export default function App() {
             });
           }}
         />
-      )}
+        );
+      })()}
 
       {/* Adicionar atalho para conversa */}
       {shortcutModalTarget && (

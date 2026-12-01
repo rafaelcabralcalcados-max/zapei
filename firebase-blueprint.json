@@ -497,15 +497,18 @@
     },
     "CpfCommercialLink": {
       "title": "CpfCommercialLink",
-      "description": "SHA-256 CPF binding for Manufacturer and Reseller role verification across accounts.",
+      "description": "SHA-256 CPF commercial verification binding enforcing strictly 1 virtual line per CPF ({cpfHash}_virtual) and unlimited real carrier phone lines per CPF ({cpfHash}_carrier_{uid}).",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "cpfHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "lineType": { "type": "string", "enum": ["virtual", "carrier"] },
         "virtualLine": { "type": "string", "maxLength": 24 },
         "authMethod": { "type": "string", "enum": ["phone", "cpf"] },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["ownerId", "createdAt"]
+      "required": ["ownerId", "cpfHash", "lineType", "createdAt", "updatedAt"]
     },
     "CommercialIdentityHashes": {
       "title": "CommercialIdentityHashes",
@@ -691,9 +694,9 @@
       "schema": { "$ref": "#/entities/SupportTicket" },
       "description": "In-app help and support tickets submitted by ChatFi users."
     },
-    "/cpf_commercial_links/{cpfHash}": {
+    "/cpf_commercial_links/{linkId}": {
       "schema": { "$ref": "#/entities/CpfCommercialLink" },
-      "description": "SHA-256 CPF binding preventing multi-account commercial role evasion."
+      "description": "SHA-256 CPF commercial verification binding enforcing strictly 1 virtual line per CPF ({cpfHash}_virtual) and unlimited real carrier lines per CPF ({cpfHash}_carrier_{uid})."
     },
     "/commercial_identity_hashes/{userId}": {
       "schema": { "$ref": "#/entities/CommercialIdentityHashes" },

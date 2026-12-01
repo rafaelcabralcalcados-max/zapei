@@ -1448,7 +1448,9 @@ export const PhoneOnboardingModal: React.FC<PhoneOnboardingModalProps> = ({
                             ? 'Verificando CPF...'
                             : cpfLookupStatus === 'new'
                               ? 'Primeiro acesso detectado — preencha os dados para criar sua conta e entrar direto neste aparelho.'
-                              : 'Conta já cadastrada — digite sua senha para entrar.'}
+                              : cpfSubMode === 'register'
+                                ? 'Este CPF já possui 1 Linha Virtual ativa no ChatFi (limite de 1 Linha Virtual por CPF). Entre na sua conta existente ou use uma linha real de operadora.'
+                                : 'Conta já cadastrada — digite sua senha para entrar.'}
                         </p>
                       )}
                     </div>

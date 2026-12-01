@@ -2600,6 +2600,14 @@ export async function updateRealProductStock(
   }
 }
 
+export async function deleteRealProduct(productId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'products', productId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `products/${productId}`);
+  }
+}
+
 export function subscribeConnections(
   uid: string,
   callback: (connections: FactoryConnection[]) => void
@@ -3648,7 +3656,7 @@ export async function registerAccountWithCpf(params: {
   if (existingSnap.exists()) {
     throw new CpfAuthError(
       'cpf-already-exists',
-      'Este CPF já possui uma conta e Linha Virtual ativa no ChatFi.'
+      'Este CPF já possui 1 Linha Virtual vinculada/ativa no ChatFi. Só é permitida 1 Linha Virtual por CPF — entre na sua conta existente ou use uma linha real de operadora.'
     );
   }
 
@@ -3690,7 +3698,7 @@ export async function registerAccountWithCpf(params: {
       if (txSnap.exists()) {
         throw new CpfAuthError(
           'cpf-already-exists',
-          'Este CPF já possui uma conta e Linha Virtual ativa no ChatFi.'
+          'Este CPF já possui 1 Linha Virtual vinculada/ativa no ChatFi. Só é permitida 1 Linha Virtual por CPF — entre na sua conta existente ou use uma linha real de operadora.'
         );
       }
       tx.set(cpfRef, {
@@ -3709,6 +3717,12 @@ export async function registerAccountWithCpf(params: {
     }
     if (txErr instanceof CpfAuthError) {
       throw txErr;
+    }
+    if (getErrorCodeString(txErr) === 'permission-denied') {
+      throw new CpfAuthError(
+        'cpf-already-exists',
+        'Este CPF já possui 1 Linha Virtual vinculada/ativa no ChatFi. Só é permitida 1 Linha Virtual por CPF — entre na sua conta existente ou use uma linha real de operadora.'
+      );
     }
     throw new CpfAuthError(
       'cpf-transaction-failed',
@@ -4909,62 +4923,107 @@ export async function verifyAndBindCpfForCommercialRole(params: {
     };
   }
 
-  // 2. Ensure CPF is not bound to a different UID in cpf_registry or cpf_commercial_links
-  try {
-    const regRef = doc(db, 'cpf_registry', cpfHash);
-    const regSnap = await getDocFromServer(regRef).catch(() => getDoc(regRef));
-    if (regSnap.exists() && String(regSnap.data()?.ownerId || '') !== params.uid) {
-      return {
-        ok: false,
-        message:
-          'Este CPF já está vinculado a outra conta no ChatFi. Para operar como Anunciante/Fabricante ou Vendedor, utilize a conta titular do CPF.',
-      };
+  // 2. Enforce line-type CPF policy:
+  // - Virtual line (CFI-XXXX-XXXX / authMethod === 'cpf'): strictly 1 virtual line per CPF
+  //   (enforced via cpf_registry/{cpfHash} + singleton cpf_commercial_links/{cpfHash}_virtual).
+  // - Real carrier phone line (authMethod === 'phone' without virtualLine): NO limit per CPF
+  //   (1, 3, or more carrier phone lines can activate commercial roles using the same verified CPF
+  //   via per-account cpf_commercial_links/{cpfHash}_carrier_{uid}).
+  const cleanVirtualLine = (params.virtualLine || '').trim();
+  const isVirtualLineAccount =
+    params.authMethod === 'cpf' ||
+    cleanVirtualLine.length > 0 ||
+    isVirtualLinePrefix(params.phone || '');
+  const lineType: 'virtual' | 'carrier' = isVirtualLineAccount ? 'virtual' : 'carrier';
+
+  const virtualLimitMessage =
+    'Este CPF já possui 1 Linha Virtual vinculada/ativa no ChatFi. Só é permitida 1 Linha Virtual por CPF. Para ativar novas contas comerciais com este mesmo CPF, utilize linhas reais de operadora.';
+
+  if (lineType === 'virtual') {
+    try {
+      const regRef = doc(db, 'cpf_registry', cpfHash);
+      const regSnap = await getDocFromServer(regRef).catch(() => getDoc(regRef));
+      if (regSnap.exists() && String(regSnap.data()?.ownerId || '') !== params.uid) {
+        return {
+          ok: false,
+          message: virtualLimitMessage,
+        };
+      }
+    } catch {
+      // Firestore rules on cpf_commercial_links/{cpfHash}_virtual also enforce this check server-side
     }
-  } catch {
-    // ignore read error
   }
 
-  const linkRef = doc(db, 'cpf_commercial_links', cpfHash);
+  const linkId =
+    lineType === 'virtual'
+      ? `${cpfHash}_virtual`
+      : `${cpfHash}_carrier_${params.uid}`;
+  const linkRef = doc(db, 'cpf_commercial_links', linkId);
+
   try {
-    let linkSnap = await getDoc(linkRef).catch(() => null);
-    if (!linkSnap?.exists()) {
-      linkSnap = await getDocFromServer(linkRef).catch(() => linkSnap);
+    let linkSnap: Awaited<ReturnType<typeof getDoc>> | null = null;
+    try {
+      linkSnap = await getDoc(linkRef);
+      if (!linkSnap.exists()) {
+        linkSnap = await getDocFromServer(linkRef).catch(() => linkSnap);
+      }
+    } catch (readErr) {
+      if (lineType === 'virtual' && getErrorCodeString(readErr) === 'permission-denied') {
+        return {
+          ok: false,
+          message: virtualLimitMessage,
+        };
+      }
+      throw readErr;
     }
 
     if (linkSnap?.exists()) {
-      const ownerId = String(linkSnap.data()?.ownerId || '');
+      const linkData = linkSnap.data() as Record<string, unknown> | undefined;
+      const ownerId = String(linkData?.ownerId || '');
       if (ownerId && ownerId !== params.uid) {
         return {
           ok: false,
           message:
-            'Este CPF já foi validado para atuação comercial em outra conta ChatFi.',
+            lineType === 'virtual'
+              ? virtualLimitMessage
+              : 'Não foi possível validar o CPF para esta linha no momento. Tente novamente.',
         };
       }
+      const updatePayload: Record<string, unknown> = {
+        authMethod: lineType === 'virtual' ? 'cpf' : 'phone',
+        updatedAt: serverTimestamp(),
+      };
+      if (lineType === 'virtual' && cleanVirtualLine) {
+        updatePayload.virtualLine = cleanVirtualLine.slice(0, 24);
+      }
+      await updateDoc(linkRef, updatePayload).catch((updateErr) => {
+        console.warn('Non-fatal cpf_commercial_links update warning:', updateErr);
+      });
     } else {
       const linkPayload: Record<string, unknown> = {
         ownerId: params.uid,
-        authMethod: params.authMethod ?? 'phone',
+        cpfHash,
+        lineType,
+        authMethod: lineType === 'virtual' ? 'cpf' : 'phone',
         createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
       };
-      if (params.virtualLine) {
-        linkPayload.virtualLine = params.virtualLine.slice(0, 24);
+      if (lineType === 'virtual' && cleanVirtualLine) {
+        linkPayload.virtualLine = cleanVirtualLine.slice(0, 24);
       }
       try {
         await setDoc(linkRef, linkPayload);
       } catch (setErr) {
         if (getErrorCodeString(setErr) === 'permission-denied') {
+          if (lineType === 'virtual') {
+            return {
+              ok: false,
+              message: virtualLimitMessage,
+            };
+          }
           const serverSnap = await getDocFromServer(linkRef).catch(() => null);
-          if (serverSnap?.exists()) {
-            const ownerId = String(serverSnap.data()?.ownerId || '');
-            if (ownerId === params.uid) {
-              // Already bound to this same user on server (cache miss)
-            } else {
-              return {
-                ok: false,
-                message:
-                  'Este CPF já foi validado para atuação comercial em outra conta ChatFi.',
-              };
-            }
+          if (serverSnap?.exists() && String(serverSnap.data()?.ownerId || '') === params.uid) {
+            // Already bound for this carrier line account on server (cache miss)
           } else {
             throw setErr;
           }
@@ -4979,7 +5038,9 @@ export async function verifyAndBindCpfForCommercialRole(params: {
       return {
         ok: false,
         message:
-          'Não foi possível vincular este CPF no momento. Verifique se ele já pertence a outra conta ou tente novamente.',
+          lineType === 'virtual'
+            ? virtualLimitMessage
+            : 'Não foi possível validar o CPF para o modo comercial no momento. Tente novamente em instantes.',
       };
     }
     throw error;

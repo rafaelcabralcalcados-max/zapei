@@ -20,6 +20,7 @@ import {
   RefreshCw,
   Settings2,
   Star,
+  Trash2,
   Truck,
   Unlink,
   Upload,
@@ -150,6 +151,7 @@ interface ManufacturerPanelProps {
     }
   ) => Promise<void>;
   onUpdateStock: (productId: string, stockBoxes: number, isSoldOutToday: boolean) => Promise<void>;
+  onDeleteProduct?: (productId: string) => Promise<void>;
   onConfirmConference: (
     subOrder: SubOrder,
     decisions: Record<string, 'available' | 'unavailable'>
@@ -196,6 +198,7 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
   onCreateProduct,
   onUpdateProduct,
   onUpdateStock,
+  onDeleteProduct,
   onConfirmConference,
   onDispatchSubOrder,
   onExtendCarrierDeadline,
@@ -208,6 +211,8 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<FactoryTab>('catalog');
   const [feedback, setFeedback] = useState('');
+  const [confirmDeleteProductId, setConfirmDeleteProductId] = useState<string | null>(null);
+  const [deletingProductId, setDeletingProductId] = useState<string | null>(null);
   const [respondingConnId, setRespondingConnId] = useState<string | null>(null);
   const [confirmUnlinkConnId, setConfirmUnlinkConnId] = useState<string | null>(null);
   const [unlinkingConnId, setUnlinkingConnId] = useState<string | null>(null);
@@ -2271,6 +2276,57 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                             >
                               {product.isSoldOutToday ? 'Reativar Hoje' : 'Esgotado Hoje'}
                             </button>
+
+                            {onDeleteProduct && (
+                              confirmDeleteProductId === product.id ? (
+                                <div className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2 py-1">
+                                  <button
+                                    type="button"
+                                    disabled={deletingProductId === product.id}
+                                    onClick={async () => {
+                                      setDeletingProductId(product.id);
+                                      try {
+                                        await onDeleteProduct(product.id);
+                                        if (editingProductId === product.id) {
+                                          setEditingProductId(null);
+                                        }
+                                        setConfirmDeleteProductId(null);
+                                        setFeedback(`Anúncio "${product.name}" excluído da sua vitrine.`);
+                                      } catch (err) {
+                                        setFeedback(
+                                          err instanceof Error
+                                            ? err.message
+                                            : 'Não foi possível excluir este anúncio agora.'
+                                        );
+                                      } finally {
+                                        setDeletingProductId(null);
+                                      }
+                                    }}
+                                    className="inline-flex min-h-[28px] items-center gap-1 rounded-md bg-red-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-red-700 disabled:opacity-50"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                    {deletingProductId === product.id ? 'Excluindo...' : 'Confirmar'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={deletingProductId === product.id}
+                                    onClick={() => setConfirmDeleteProductId(null)}
+                                    className="min-h-[28px] rounded-md px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-white"
+                                  >
+                                    Cancelar
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteProductId(product.id)}
+                                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-red-200 bg-red-50/70 px-3 py-1.5 text-xs font-semibold text-red-700 transition hover:bg-red-100"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                  Excluir
+                                </button>
+                              )
+                            )}
                           </div>
                         </div>
                       </div>

@@ -120,6 +120,7 @@ interface ContactsViewProps {
   ) => Promise<void>;
   onBrowseStorefronts?: () => void;
   onPreviewAvatar?: (target: AvatarPreviewTarget) => void;
+  storefrontItemCountByUid?: Map<string, number>;
 }
 
 function formatBatchImportFeedback(res: BatchImportOutcome): {
@@ -199,6 +200,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
   onStartDirectFoundCall,
   onBrowseStorefronts,
   onPreviewAvatar,
+  storefrontItemCountByUid,
 }) => {
   const vcfInputRef = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState('');
@@ -430,7 +432,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
         map.set(user.uid, items);
       } else if (user.role === 'reseller') {
         const activeConns = connections.filter(
-          (c) => c.resellerId === user.uid && !c.paused
+          (c) => c.resellerId === user.uid && c.approvalStatus === 'approved' && !c.paused
         );
         const items: Product[] = [];
         for (const conn of activeConns) {
@@ -480,6 +482,7 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
     for (const user of directoryUsers) {
       if (!user.hasStorefront || user.commercialBanned || user.uid === currentUserUid) continue;
       const items = storefrontCatalogByUid.get(user.uid) ?? [];
+      if (items.length === 0) continue;
       const catSet = new Set<MainCategoryId>();
       for (const p of items) {
         catSet.add(normalizeProductCategory(p.category));
@@ -1252,7 +1255,13 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
             {onZapeiContacts.map((contact) => {
               const dir = contact.matchedUid ? directoryByUid.get(contact.matchedUid) : undefined;
               const photoUrl = dir?.avatarUrl;
-              const activeStorefront = Boolean(contact.hasStorefront && !dir?.commercialBanned);
+              const liveItemCount = contact.matchedUid
+                ? (storefrontItemCountByUid?.get(contact.matchedUid) ??
+                  (storefrontCatalogByUid.get(contact.matchedUid)?.length ?? 0))
+                : 0;
+              const activeStorefront = Boolean(
+                contact.hasStorefront && !dir?.commercialBanned && liveItemCount > 0
+              );
               const presence = getContactPresenceDisplay(dir, {
                 fallback:
                   (activeStorefront ? contact.storefrontName : undefined) || contact.phone,
@@ -1393,7 +1402,12 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
             {unlistedConversationPeers.map((peer) => {
               const dir = directoryByUid.get(peer.uid);
               const photoUrl = peer.avatarUrl || dir?.avatarUrl;
-              const activeStorefront = Boolean(peer.hasStorefront && !dir?.commercialBanned);
+              const liveItemCount =
+                storefrontItemCountByUid?.get(peer.uid) ??
+                (storefrontCatalogByUid.get(peer.uid)?.length ?? 0);
+              const activeStorefront = Boolean(
+                peer.hasStorefront && !dir?.commercialBanned && liveItemCount > 0
+              );
               const presence = getContactPresenceDisplay(dir, {
                 fallback:
                   (activeStorefront ? peer.storefrontName : undefined) ||

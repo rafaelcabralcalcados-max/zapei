@@ -610,14 +610,24 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidCpfCommercialLinkId(linkId) {
+      return linkId is string
+        && linkId.size() >= 72
+        && linkId.size() <= 201
+        && linkId.matches('^[a-f0-9]{64}_(virtual|carrier_[a-zA-Z0-9_\\-]+)$');
+    }
+
     function isValidCpfCommercialLink(data) {
-      return data.keys().hasAll(['ownerId', 'createdAt'])
-        && data.keys().hasOnly(['ownerId', 'virtualLine', 'authMethod', 'createdAt'])
+      return data.keys().hasAll(['ownerId', 'cpfHash', 'lineType', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'cpfHash', 'lineType', 'virtualLine', 'authMethod', 'createdAt', 'updatedAt'])
         && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
+        && isValidSha256(data.cpfHash)
+        && data.lineType in ['virtual', 'carrier']
         && (!('virtualLine' in data) || (data.virtualLine is string && data.virtualLine.size() <= 24))
         && (!('authMethod' in data) || data.authMethod in ['phone', 'cpf'])
-        && data.createdAt is timestamp;
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     function isValidCommercialIdentityHashes(data) {
@@ -925,14 +935,18 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 2c. LGPD-Safe SHA-256 CPF Registry (1 Virtual Line per CPF; exact-match GET only, zero list scraping)
+    // 2c. LGPD-Safe SHA-256 CPF Registry (Strictly 1 Virtual Line per CPF; exact-match GET only, zero list scraping)
     match /cpf_registry/{cpfHash} {
       allow get: if isValidSha256(cpfHash);
       allow list: if false;
       allow create: if isVerified() && isValidSha256(cpfHash)
         && isValidCpfRegistry(incoming())
         && incoming().ownerId == request.auth.uid
-        && incoming().createdAt == request.time;
+        && incoming().createdAt == request.time
+        && (
+          !exists(/databases/$(database)/documents/cpf_commercial_links/$(cpfHash + '_virtual'))
+          || get(/databases/$(database)/documents/cpf_commercial_links/$(cpfHash + '_virtual')).data.ownerId == request.auth.uid
+        );
       allow update: if false;
       allow delete: if false;
     }
@@ -1439,15 +1453,53 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 11. SHA-256 CPF Commercial Verification Binding (Exact-match GET only, no listing)
-    match /cpf_commercial_links/{cpfHash} {
-      allow get: if isSignedIn() && isValidSha256(cpfHash);
-      allow list: if false;
-      allow create: if isVerified() && isValidSha256(cpfHash)
+    // 11. SHA-256 CPF Commercial Verification Binding:
+    // - Virtual line: strictly 1 per CPF via singleton doc {cpfHash}_virtual
+    // - Real carrier phone line: unlimited per CPF via per-account doc {cpfHash}_carrier_{uid}
+    match /cpf_commercial_links/{linkId} {
+      allow get: if isSignedIn() && isValidCpfCommercialLinkId(linkId)
+        && (
+          isAdmin()
+          || (resource != null && resource.data.ownerId == request.auth.uid)
+          || (resource == null && linkId == (linkId[0:64] + '_virtual'))
+          || (resource == null && linkId == (linkId[0:64] + '_carrier_' + request.auth.uid))
+        );
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidCpfCommercialLinkId(linkId)
         && isValidCpfCommercialLink(incoming())
         && incoming().ownerId == request.auth.uid
-        && incoming().createdAt == request.time;
-      allow update, delete: if false;
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().lineType == 'virtual'
+            && linkId == (incoming().cpfHash + '_virtual')
+            && (
+              !exists(/databases/$(database)/documents/cpf_registry/$(incoming().cpfHash))
+              || get(/databases/$(database)/documents/cpf_registry/$(incoming().cpfHash)).data.ownerId == request.auth.uid
+            ))
+          || (incoming().lineType == 'carrier'
+            && incoming().authMethod == 'phone'
+            && !('virtualLine' in incoming())
+            && linkId == (incoming().cpfHash + '_carrier_' + request.auth.uid))
+        );
+      allow update: if isVerified() && isValidCpfCommercialLinkId(linkId)
+        && isValidCpfCommercialLink(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().cpfHash == existing().cpfHash
+        && incoming().lineType == existing().lineType
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().lineType == 'virtual'
+            && linkId == (existing().cpfHash + '_virtual'))
+          || (existing().lineType == 'carrier'
+            && incoming().authMethod == 'phone'
+            && !('virtualLine' in incoming())
+            && linkId == (existing().cpfHash + '_carrier_' + request.auth.uid))
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly(['virtualLine', 'authMethod', 'updatedAt']);
+      allow delete: if false;
     }
 
     // 12. Non-PII SHA-256 Identity Hashes (Cross-identifier ban lookup by Admin / Owner)
