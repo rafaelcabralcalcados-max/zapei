@@ -10,6 +10,7 @@ import * as webpush from 'web-push';
 import type { PushSubscription as WebPushSubscription } from 'web-push';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
+import { GoogleGenAI } from '@google/genai';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   buildAsaasSplitEntries,
@@ -1005,6 +1006,149 @@ async function startServer(): Promise<void> {
     pushAvatarCache.delete(uid);
     deletePushAvatarFromDisk(uid);
     res.json({ ok: true });
+  });
+
+  // 1a-3. Server-side AI sticker generation ("Criar figurinha" -> Texto -> Imagem)
+  const stickerRateWindowByUid = new Map<string, number[]>();
+  const STICKER_STYLE_PROMPTS: Record<string, string> = {
+    '3d': 'cute glossy 3D vinyl sticker illustration with expressive features',
+    cartoon: 'vibrant vector cartoon messaging sticker with bold clean outlines',
+    minimal: 'clean modern flat minimalist sticker icon illustration',
+  };
+
+  app.post('/api/stickers/generate', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    const uid = req.verifiedUid!;
+    const rawPrompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
+    const rawStyle = typeof req.body?.style === 'string' ? req.body.style.trim().toLowerCase() : '3d';
+
+    if (rawPrompt.length < 2 || rawPrompt.length > 260) {
+      res.status(400).json({
+        error: 'Digite entre 2 e 260 caracteres para descrever a figurinha.',
+        code: 'INVALID_PROMPT',
+      });
+      return;
+    }
+
+    const nowMs = Date.now();
+    const recent = (stickerRateWindowByUid.get(uid) || []).filter((ts) => nowMs - ts < 60_000);
+    if (recent.length >= 12) {
+      res.status(429).json({
+        error: 'Muitas figurinhas geradas em seguida. Aguarde alguns segundos e tente novamente.',
+        code: 'RATE_LIMITED',
+      });
+      return;
+    }
+    recent.push(nowMs);
+    stickerRateWindowByUid.set(uid, recent);
+
+    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      res.status(503).json({
+        error:
+          'A geração de figurinhas por IA está indisponível no momento porque nenhuma chave GEMINI_API_KEY com faturamento ativo foi configurada em Settings > Secrets.',
+        code: 'API_KEY_MISSING',
+      });
+      return;
+    }
+
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build',
+          },
+        },
+      });
+
+      const styleDesc = STICKER_STYLE_PROMPTS[rawStyle] || STICKER_STYLE_PROMPTS['3d'];
+      const fullPrompt =
+        `Create one expressive chat messaging sticker illustration of: "${rawPrompt}". ` +
+        `Art style: ${styleDesc}. ` +
+        `Centered single subject on a plain pure white background, clean die-cut white sticker border feel, vivid colors, crisp silhouette, no text watermarks or frames.`;
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-3.1-flash-lite-image',
+        contents: {
+          parts: [{ text: fullPrompt }],
+        },
+        config: {
+          imageConfig: {
+            aspectRatio: '1:1',
+          },
+        },
+      });
+
+      const candidate = response.candidates?.[0];
+      const finishReason = String(candidate?.finishReason || '').toUpperCase();
+      const blockReason = String(response.promptFeedback?.blockReason || '').toUpperCase();
+
+      if (
+        blockReason ||
+        finishReason === 'SAFETY' ||
+        finishReason === 'IMAGE_SAFETY' ||
+        finishReason === 'PROHIBITED_CONTENT'
+      ) {
+        res.status(422).json({
+          error:
+            'A geração dessa figurinha foi bloqueada pelas diretrizes de segurança. Tente descrever outra ideia.',
+          code: 'GENERATION_BLOCKED',
+        });
+        return;
+      }
+
+      let base64Data = '';
+      let mimeType = 'image/png';
+      for (const part of candidate?.content?.parts ?? []) {
+        if (part.inlineData?.data) {
+          base64Data = part.inlineData.data;
+          mimeType = part.inlineData.mimeType || 'image/png';
+          break;
+        }
+      }
+
+      if (!base64Data) {
+        res.status(422).json({
+          error:
+            'A IA não retornou uma imagem para essa descrição. Tente detalhar um pouco mais o que deseja na figurinha.',
+          code: 'EMPTY_IMAGE_RESULT',
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        imageDataUrl: `data:${mimeType};base64,${base64Data}`,
+        mimeType,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const upper = msg.toUpperCase();
+      console.error('[stickers/generate] Gemini error:', msg);
+
+      if (upper.includes('PERMISSION_DENIED') || upper.includes('API_KEY_INVALID') || upper.includes('403')) {
+        res.status(403).json({
+          error:
+            'A chave do Gemini configurada foi recusada ou não tem permissão para gerar imagens. Verifique em Settings > Secrets.',
+          code: 'PERMISSION_DENIED',
+        });
+        return;
+      }
+
+      if (upper.includes('RESOURCE_EXHAUSTED') || upper.includes('429') || upper.includes('QUOTA') || upper.includes('BILLING')) {
+        res.status(429).json({
+          error:
+            'Cota de geração por IA esgotada ou modelo exige chave com faturamento ativo em Settings > Secrets.',
+          code: 'QUOTA_EXCEEDED',
+        });
+        return;
+      }
+
+      res.status(502).json({
+        error: 'Não foi possível gerar a figurinha com IA agora. Tente novamente em instantes.',
+        code: 'GENERATION_FAILED',
+      });
+    }
   });
 
   // 1b. Non-sensitive push service health check (helps verify Render backend & VAPID env setup)

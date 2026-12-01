@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -43,6 +43,7 @@ import {
   Send,
   Share2,
   Star,
+  Sticker,
   Store,
   Trash2,
   User as UserIcon,
@@ -56,6 +57,7 @@ import { formatBRL } from '../lib/gradeParser';
 import { getDeterministicChatId } from '../lib/firebase';
 import {
   formatBytesPtBr,
+  getLocalMedia,
   getLocalMediaObjectUrlsForChat,
   subscribeLocalMediaChanges,
 } from '../lib/localMediaCache';
@@ -73,6 +75,7 @@ import {
   subscribeMediaDownloadMode,
 } from '../lib/mediaDownloadPrefs';
 import {
+  dataUrlToBlob,
   extractVideoDurationLabel,
   shareRealZapeiInvite,
 } from '../lib/phoneUtils';
@@ -105,11 +108,27 @@ import {
   parseContactMessage,
   type SharedContactPayload,
 } from '../lib/contactMessage';
+import {
+  computeBlobFingerprint,
+  listSavedStickers,
+  markSavedStickerUsed,
+  removeSavedSticker,
+  renderStarterStickerBlob,
+  saveStickerFromBlob,
+  subscribeSavedStickers,
+  type SavedStickerRecord,
+  type StarterStickerDef,
+} from '../lib/stickerCollection';
 import type { AvatarPreviewTarget } from './AvatarLightboxModal';
 import { ContactShareModal, type SavedChatFiContactOption } from './ContactShareModal';
 import { LocationPickerModal, LocationViewerModal } from './LocationPickerModal';
 import { PdfViewerCanvas, renderPdfToPrintHtml } from './PdfViewerCanvas';
 import { StarRatingBadge } from './StarRatingBadge';
+import { StickerPickerDrawer } from './StickerPickerDrawer';
+
+const LazyStickerCreatorModal = React.lazy(() =>
+  import('./StickerCreatorModal').then((m) => ({ default: m.StickerCreatorModal }))
+);
 
 const PT_BR_WEEKDAYS = [
   'Domingo',
@@ -277,6 +296,18 @@ function isGenericFileMessage(
   return /\.(docx?|xlsx?|pptx?|txt|csv|zip|rar|7z|xml|json|odt|ods)$/i.test(textName);
 }
 
+function isStickerMessage(msg: Pick<ChatMessage, 'type' | 'text'>): boolean {
+  if (msg.type !== 'image') return false;
+  const raw = msg.text || '';
+  if (raw.startsWith('» ')) {
+    const firstBreak = raw.indexOf('\n');
+    if (firstBreak !== -1) {
+      return raw.slice(firstBreak + 1).trim() === 'Figurinha';
+    }
+  }
+  return raw.trim() === 'Figurinha';
+}
+
 function getExtensionFromMime(mime: string, fallback: string): string {
   const lower = mime.toLowerCase();
   if (lower.includes('pdf')) return 'pdf';
@@ -409,6 +440,7 @@ function getReplySnippet(msg: ChatMessage): string {
     return `📎 ${cleanBody || 'Arquivo'}`.slice(0, 72);
   }
   if (msg.type === 'image') {
+    if (isStickerMessage(msg)) return '💟 Figurinha';
     const cleanCaption = cleanBody && cleanBody !== 'Foto' ? ` — ${cleanBody}` : '';
     return `📷 Foto${cleanCaption}`.slice(0, 72);
   }
@@ -865,6 +897,13 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   const [isTypingActive, setIsTypingActive] = useState(false);
   const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [showCameraMenu, setShowCameraMenu] = useState(false);
+  const [showStickerPicker, setShowStickerPicker] = useState(false);
+  const [showStickerCreator, setShowStickerCreator] = useState(false);
+  const [sendingSticker, setSendingSticker] = useState(false);
+  const [savedStickers, setSavedStickers] = useState<SavedStickerRecord[]>([]);
+  const [savingStickerMsgIds, setSavingStickerMsgIds] = useState<Record<string, boolean>>({});
+  const [msgFingerprintById, setMsgFingerprintById] = useState<Record<string, string>>({});
+  const msgFingerprintRequestedRef = useRef<Set<string>>(new Set());
   const [showLocationPicker, setShowLocationPicker] = useState(false);
   const [showContactPicker, setShowContactPicker] = useState(false);
   const [savingContactMsgIds, setSavingContactMsgIds] = useState<Set<string>>(() => new Set());
@@ -1133,6 +1172,8 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     clearTypingIndicator();
     setShowAttachMenu(false);
     setShowCameraMenu(false);
+    setShowStickerPicker(false);
+    setShowStickerCreator(false);
     setNativeVideoCaptureActive(false);
   }, [peer.uid, clearTypingIndicator]);
 
@@ -1280,6 +1321,8 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     setReplyingTo(null);
     setShowAttachMenu(false);
     setShowCameraMenu(false);
+    setShowStickerPicker(false);
+    setShowStickerCreator(false);
     setShowLocationPicker(false);
     setShowContactPicker(false);
     setViewingLocation(null);
@@ -1472,6 +1515,75 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     }
     return undefined;
   };
+
+  // Sync user's saved favorite stickers across conversations & tabs (100% local IndexedDB)
+  useEffect(() => {
+    let cancelled = false;
+    const refreshStickers = () => {
+      void listSavedStickers().then((rows) => {
+        if (!cancelled) setSavedStickers(rows);
+      });
+    };
+    refreshStickers();
+    const unsubscribe = subscribeSavedStickers(refreshStickers);
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
+
+  const savedStickerFingerprints = useMemo(
+    () => new Set(savedStickers.map((stk) => stk.fingerprint)),
+    [savedStickers]
+  );
+
+  // Lazily fingerprint ready sticker bubbles so "Salva nos favoritos" badge stays accurate across conversations
+  useEffect(() => {
+    let cancelled = false;
+    const readyStickers = renderedMessages.filter(
+      (m) =>
+        !m.deletedForAll &&
+        isStickerMessage(m) &&
+        Boolean(
+          resolvedMedia[m.id]?.status === 'ready' ||
+            (m.senderId === myUid && m.deliveryStatus === 'sending' && m.mediaUrl?.startsWith('blob:'))
+        ) &&
+        !msgFingerprintById[m.id] &&
+        !msgFingerprintRequestedRef.current.has(m.id)
+    );
+    if (readyStickers.length === 0) return undefined;
+
+    for (const msg of readyStickers) {
+      msgFingerprintRequestedRef.current.add(msg.id);
+      void (async () => {
+        try {
+          const cached = await getLocalMedia(msg.id);
+          let blob: Blob | null = cached?.blob || null;
+          if (!blob) {
+            const url = resolvedMedia[msg.id]?.url || msg.mediaUrl;
+            if (url?.startsWith('data:')) {
+              blob = dataUrlToBlob(url);
+            } else if (url) {
+              const res = await fetch(url);
+              blob = await res.blob();
+            }
+          }
+          if (!blob || blob.size === 0 || cancelled) return;
+          const fp = await computeBlobFingerprint(blob);
+          if (cancelled) return;
+          setMsgFingerprintById((prev) =>
+            prev[msg.id] === fp ? prev : { ...prev, [msg.id]: fp }
+          );
+        } catch {
+          msgFingerprintRequestedRef.current.delete(msg.id);
+        }
+      })();
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [renderedMessages, resolvedMedia, msgFingerprintById, myUid]);
 
   const handleDownloadOnDemand = useCallback(
     async (
@@ -2419,6 +2531,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     setMediaError('');
     setShowAttachMenu(false);
     setShowCameraMenu(false);
+    setShowStickerPicker(false);
     isStoppingRecordingRef.current = false;
     try {
       const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
@@ -3198,6 +3311,16 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     BACK_PRIORITY.DRAWER
   );
   useSystemBackHandler(
+    showStickerPicker,
+    () => setShowStickerPicker(false),
+    BACK_PRIORITY.DRAWER
+  );
+  useSystemBackHandler(
+    showStickerCreator,
+    () => setShowStickerCreator(false),
+    BACK_PRIORITY.MODAL
+  );
+  useSystemBackHandler(
     Boolean(pendingPhoto),
     closePendingPhoto,
     BACK_PRIORITY.MODAL
@@ -3293,6 +3416,143 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
           // Ignore revoke error
         }
       }, 2000);
+    }
+  };
+
+  const getStickerBlobFromMessage = async (msg: ChatMessage): Promise<Blob | null> => {
+    const cached = await getLocalMedia(msg.id);
+    if (cached?.blob && cached.blob.size > 0) return cached.blob;
+    const resolvedUrl = getResolvedMediaUrl(msg);
+    if (!resolvedUrl) return null;
+    if (resolvedUrl.startsWith('data:')) {
+      return dataUrlToBlob(resolvedUrl);
+    }
+    const res = await fetch(resolvedUrl);
+    return await res.blob();
+  };
+
+  const handleSaveStickerMessage = async (msg: ChatMessage) => {
+    if (savingStickerMsgIds[msg.id]) return;
+    const knownFp = msgFingerprintById[msg.id];
+    if (knownFp && savedStickerFingerprints.has(knownFp)) {
+      notify('Essa figurinha já está salva nos seus favoritos!');
+      return;
+    }
+
+    setSavingStickerMsgIds((prev) => ({ ...prev, [msg.id]: true }));
+    try {
+      const blob = await getStickerBlobFromMessage(msg);
+      if (!blob || blob.size === 0) {
+        notify('Baixe a figurinha primeiro para salvar nos favoritos.');
+        return;
+      }
+      const { record, alreadyExisted } = await saveStickerFromBlob({
+        blob,
+        label: 'Figurinha',
+        sourcePeerName: msg.senderId === myUid ? myName : peer.name,
+      });
+      setMsgFingerprintById((prev) => ({ ...prev, [msg.id]: record.fingerprint }));
+      notify(
+        alreadyExisted
+          ? 'Essa figurinha já está nos seus favoritos!'
+          : 'Figurinha salva nos seus favoritos!'
+      );
+    } catch {
+      notify('Não foi possível salvar a figurinha agora.');
+    } finally {
+      setSavingStickerMsgIds((prev) => {
+        const next = { ...prev };
+        delete next[msg.id];
+        return next;
+      });
+    }
+  };
+
+  const handleRemoveSavedStickerFromMessage = async (msg: ChatMessage) => {
+    let fp = msgFingerprintById[msg.id];
+    if (!fp) {
+      try {
+        const blob = await getStickerBlobFromMessage(msg);
+        if (blob) {
+          fp = await computeBlobFingerprint(blob);
+        }
+      } catch {
+        // ignore
+      }
+    }
+    const matched = fp ? savedStickers.find((stk) => stk.fingerprint === fp) : undefined;
+    if (!matched) {
+      notify('Figurinha não encontrada nos favoritos.');
+      return;
+    }
+    await removeSavedSticker(matched.id);
+    notify('Figurinha removida dos favoritos.');
+  };
+
+  const handleSendStickerBlob = async (
+    blob: Blob,
+    savedStickerId?: string
+  ) => {
+    if (sendingSticker || !blob || blob.size === 0) return;
+    setSendingSticker(true);
+    setMediaError('');
+    const finalCaption = formatQuotePrefix('Figurinha');
+    if (replyingTo) setReplyingTo(null);
+
+    const previewUrl = URL.createObjectURL(blob);
+    const tempId = `opt_stk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const nowTime = new Date().toLocaleTimeString('pt-BR', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    const optimisticSticker: ChatMessage = {
+      id: tempId,
+      chatId: activeChatId,
+      senderId: myUid,
+      senderName: myName,
+      type: 'image',
+      text: finalCaption,
+      mediaUrl: previewUrl,
+      mediaSizeBytes: blob.size,
+      mediaMimeType: blob.type || 'image/webp',
+      mediaDelivered: false,
+      deliveryStatus: 'sending',
+      timestamp: nowTime,
+      createdAtMs: Date.now(),
+    };
+    setOptimisticAudios((prev) => [...prev, optimisticSticker]);
+    window.requestAnimationFrame(() => scrollToBottom('smooth'));
+
+    try {
+      await onSendImage(blob, finalCaption);
+      if (savedStickerId) {
+        void markSavedStickerUsed(savedStickerId);
+      }
+    } catch (err) {
+      setMediaError(err instanceof Error ? err.message : 'Erro ao enviar figurinha.');
+    } finally {
+      setSendingSticker(false);
+      setOptimisticAudios((prev) => prev.filter((m) => m.id !== tempId));
+      window.setTimeout(() => {
+        try {
+          URL.revokeObjectURL(previewUrl);
+        } catch {
+          // Ignore revoke error
+        }
+      }, 2000);
+    }
+  };
+
+  const handleSendSavedSticker = async (stk: SavedStickerRecord) => {
+    await handleSendStickerBlob(stk.blob, stk.id);
+  };
+
+  const handleSendStarterSticker = async (starter: StarterStickerDef) => {
+    try {
+      const blob = await renderStarterStickerBlob(starter.id);
+      await handleSendStickerBlob(blob);
+    } catch {
+      notify('Não foi possível preparar essa figurinha agora.');
     }
   };
 
@@ -3769,10 +4029,12 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
             const cleanBodyText = parsedQuote ? parsedQuote.body : msg.text;
             const resolvedState = resolvedMedia[msg.id];
             const resolvedUrl = getResolvedMediaUrl(msg);
+            const isStickerMsg = !msg.deletedForAll && isStickerMessage(msg);
             const hasRealCaption =
               (msg.type === 'image' || msg.type === 'video') &&
               Boolean(cleanBodyText) &&
               cleanBodyText.trim() !== 'Foto' &&
+              cleanBodyText.trim() !== 'Figurinha' &&
               cleanBodyText.trim() !== 'Vídeo' &&
               !cleanBodyText.trim().startsWith('Vídeo (') &&
               !/^[\w-]+\.(jpe?g|png|webp|heic|gif|mp4|mov|webm)$/i.test(cleanBodyText.trim());
@@ -3802,16 +4064,20 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                         ? `Áudio${msg.audioDuration ? ` (${msg.audioDuration})` : ''}`
                         : kindLabel === 'Vídeo'
                           ? `Vídeo${msg.videoDuration ? ` (${msg.videoDuration})` : ''}`
-                          : 'Foto';
+                          : kindLabel === 'Figurinha'
+                            ? 'Figurinha'
+                            : 'Foto';
 
                 const KindIcon =
                   kindLabel === 'Áudio'
                     ? Mic
                     : kindLabel === 'Vídeo'
                       ? Film
-                      : kindLabel === 'Foto'
-                        ? ImageIcon
-                        : FileText;
+                      : kindLabel === 'Figurinha'
+                        ? Sticker
+                        : kindLabel === 'Foto'
+                          ? ImageIcon
+                          : FileText;
 
                 return (
                   <div
@@ -4044,6 +4310,12 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
 
             const isSelected = selectionMode && selectedMsgIds.has(msg.id);
             const isDeletedForAll = Boolean(msg.deletedForAll);
+            const isStickerReady = isStickerMsg && Boolean(resolvedUrl);
+            const msgFingerprint = msgFingerprintById[msg.id];
+            const isStickerSaved = Boolean(
+              msgFingerprint && savedStickerFingerprints.has(msgFingerprint)
+            );
+            const isSavingThisSticker = Boolean(savingStickerMsgIds[msg.id]);
 
             return (
               <React.Fragment key={msg.id}>
@@ -4113,15 +4385,21 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                   className={`relative max-w-[86%] min-w-0 overflow-hidden break-words rounded-2xl transition-all sm:max-w-[70%] ${
                     selectionMode ? 'pointer-events-none' : ''
                   } ${
-                    !isDeletedForAll && (msg.type === 'image' || msg.type === 'video')
-                      ? 'p-1.5'
-                      : 'px-3.5 py-2.5'
-                  } ${
-                    isMine
-                      ? 'rounded-br-sm bg-gradient-to-br from-[#0F8238] to-[#0B632A] text-white shadow-[0_2px_8px_rgba(11,99,42,0.22)]'
-                      : isAudioListened && !isDeletedForAll
-                        ? 'rounded-bl-sm border border-sky-200/95 bg-sky-50/95 text-slate-800 shadow-[0_1px_4px_rgba(2,132,199,0.10)]'
-                        : 'rounded-bl-sm border border-slate-200/80 bg-white text-slate-800 shadow-[0_1px_4px_rgba(15,23,42,0.07)]'
+                    isStickerReady && !parsedQuote
+                      ? 'bg-transparent p-0.5 shadow-none'
+                      : !isDeletedForAll && (msg.type === 'image' || msg.type === 'video')
+                        ? `p-1.5 ${
+                            isMine
+                              ? 'rounded-br-sm bg-gradient-to-br from-[#0F8238] to-[#0B632A] text-white shadow-[0_2px_8px_rgba(11,99,42,0.22)]'
+                              : 'rounded-bl-sm border border-slate-200/80 bg-white text-slate-800 shadow-[0_1px_4px_rgba(15,23,42,0.07)]'
+                          }`
+                        : `px-3.5 py-2.5 ${
+                            isMine
+                              ? 'rounded-br-sm bg-gradient-to-br from-[#0F8238] to-[#0B632A] text-white shadow-[0_2px_8px_rgba(11,99,42,0.22)]'
+                              : isAudioListened && !isDeletedForAll
+                                ? 'rounded-bl-sm border border-sky-200/95 bg-sky-50/95 text-slate-800 shadow-[0_1px_4px_rgba(2,132,199,0.10)]'
+                                : 'rounded-bl-sm border border-slate-200/80 bg-white text-slate-800 shadow-[0_1px_4px_rgba(15,23,42,0.07)]'
+                          }`
                   } ${
                     isJumpHighlighted
                       ? 'ring-2 ring-[#0E7A34] ring-offset-2 ring-offset-transparent shadow-lg'
@@ -4416,6 +4694,66 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                             </button>
                           )}
                         </div>
+                      )}
+                    </div>
+                  ) : msg.type === 'image' && isStickerMsg ? (
+                    <div className="flex flex-col items-center gap-1.5">
+                      {resolvedUrl ? (
+                        <button
+                          type="button"
+                          onClick={() => setLightboxMsg(msg)}
+                          className="relative block overflow-hidden rounded-xl transition active:scale-95"
+                          aria-label="Visualizar figurinha"
+                        >
+                          <img
+                            src={resolvedUrl}
+                            alt="Figurinha"
+                            loading="lazy"
+                            decoding="async"
+                            className="h-36 w-36 object-contain drop-shadow-sm sm:h-40 sm:w-40"
+                          />
+                          {msg.deliveryStatus === 'sending' && (
+                            <div className="pointer-events-none absolute bottom-1.5 left-1.5 inline-flex items-center gap-1 rounded-full bg-black/65 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-xs">
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                              <span>Enviando...</span>
+                            </div>
+                          )}
+                        </button>
+                      ) : (
+                        <div className="pr-7">{mediaStatusPlaceholder('Figurinha', 'open_image')}</div>
+                      )}
+
+                      {resolvedUrl && !isMine && (
+                        <button
+                          type="button"
+                          disabled={isSavingThisSticker}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleSaveStickerMessage(msg);
+                          }}
+                          className={`inline-flex min-h-[34px] items-center justify-center gap-1.5 rounded-xl border px-3 py-1 text-[11px] font-bold shadow-xs transition active:scale-95 disabled:opacity-60 ${
+                            isStickerSaved
+                              ? 'border-emerald-300 bg-emerald-50 text-[#0E7A34] hover:bg-emerald-100'
+                              : 'border-slate-200/90 bg-white/95 text-slate-800 hover:bg-white'
+                          }`}
+                        >
+                          {isSavingThisSticker ? (
+                            <>
+                              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0E7A34]" />
+                              <span>Salvando...</span>
+                            </>
+                          ) : isStickerSaved ? (
+                            <>
+                              <Check className="h-3.5 w-3.5 text-[#0E7A34]" />
+                              <span>Salva nos favoritos</span>
+                            </>
+                          ) : (
+                            <>
+                              <Star className="h-3.5 w-3.5 text-[#0E7A34]" />
+                              <span>Salvar figurinha</span>
+                            </>
+                          )}
+                        </button>
                       )}
                     </div>
                   ) : msg.type === 'image' ? (
@@ -4994,13 +5332,15 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
 
                   <div
                     className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${
-                      msg.type === 'image' || msg.type === 'video' ? 'px-1.5 pb-0.5' : ''
-                    } ${
-                      isMine
-                        ? 'text-emerald-100/85'
-                        : isAudioListened
-                          ? 'text-sky-700/80'
-                          : 'text-slate-400'
+                      isStickerReady && !parsedQuote
+                        ? 'ml-auto w-fit rounded-full bg-black/55 px-2 py-0.5 text-white/95'
+                        : `${msg.type === 'image' || msg.type === 'video' ? 'px-1.5 pb-0.5' : ''} ${
+                            isMine
+                              ? 'text-emerald-100/85'
+                              : isAudioListened
+                                ? 'text-sky-700/80'
+                                : 'text-slate-400'
+                          }`
                     }`}
                   >
                     {msg.viaMesh && (
@@ -5100,6 +5440,37 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
             <X className="h-4 w-4" />
           </button>
         </div>
+      )}
+
+      {/* Sticker Picker Drawer — mounted ONLY when opened to save memory and battery */}
+      {showStickerPicker && !recording && !isPeerBlocked && (
+        <StickerPickerDrawer
+          open
+          savedStickers={savedStickers}
+          sending={sendingSticker || sending}
+          onClose={() => setShowStickerPicker(false)}
+          onSendSavedSticker={handleSendSavedSticker}
+          onSendStarterSticker={handleSendStarterSticker}
+          onRemoveSavedSticker={async (id) => {
+            await removeSavedSticker(id);
+            notify('Figurinha removida dos favoritos.');
+          }}
+          onOpenStickerCreator={() => setShowStickerCreator(true)}
+        />
+      )}
+
+      {/* Lazy-Loaded AI & Local Sticker Creator Modal (loaded only when opened) */}
+      {showStickerCreator && (
+        <Suspense fallback={null}>
+          <LazyStickerCreatorModal
+            onClose={() => setShowStickerCreator(false)}
+            onShareSticker={async (blob, savedStickerId) => {
+              await handleSendStickerBlob(blob, savedStickerId);
+              setShowStickerPicker(false);
+            }}
+            onNotify={notify}
+          />
+        </Suspense>
       )}
 
       {/* "+" Attachment Options Sheet (Arquivo, Imagem, Vídeo, Localização) */}
@@ -5352,6 +5723,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
               type="button"
               onClick={() => {
                 setShowCameraMenu(false);
+                setShowStickerPicker(false);
                 setShowAttachMenu((v) => !v);
               }}
               disabled={sending}
@@ -5370,6 +5742,25 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
               />
             </button>
 
+            <button
+              type="button"
+              onClick={() => {
+                setShowAttachMenu(false);
+                setShowCameraMenu(false);
+                setShowStickerPicker((v) => !v);
+              }}
+              disabled={sending}
+              title="Figurinhas salvas e pacote ChatFi"
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition active:scale-95 sm:h-11 sm:w-11 ${
+                showStickerPicker
+                  ? 'bg-[#0E7A34] text-white shadow-sm'
+                  : 'bg-slate-100 text-slate-700 hover:bg-emerald-50 hover:text-[#0E7A34]'
+              }`}
+              aria-label="Abrir figurinhas"
+            >
+              <Sticker className="h-5 w-5" />
+            </button>
+
             <input
               ref={composerInputRef}
               type="text"
@@ -5386,6 +5777,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
               onFocus={() => {
                 setShowAttachMenu(false);
                 setShowCameraMenu(false);
+                setShowStickerPicker(false);
               }}
               onBlur={() => clearTypingIndicator()}
               placeholder="Mensagem"
@@ -5396,6 +5788,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
               type="button"
               onClick={() => {
                 setShowAttachMenu(false);
+                setShowStickerPicker(false);
                 setShowCameraMenu((v) => !v);
               }}
               disabled={sending}
@@ -5673,10 +6066,17 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
         </div>
       )}
 
-      {/* Full-Screen WhatsApp-Style Photo Viewer (Save + Share + Forward) */}
+      {/* Full-Screen WhatsApp-Style Photo & Sticker Viewer (Save + Favorites + Share + Forward) */}
       {lightboxMsg &&
         !isPdfMessage(lightboxMsg, resolvedMedia[lightboxMsg.id]?.mimeType) &&
-        getResolvedMediaUrl(lightboxMsg) && (
+        getResolvedMediaUrl(lightboxMsg) && (() => {
+          const isLightboxSticker = isStickerMessage(lightboxMsg);
+          const lightboxFp = msgFingerprintById[lightboxMsg.id];
+          const isLightboxStickerSaved = Boolean(
+            lightboxFp && savedStickerFingerprints.has(lightboxFp)
+          );
+          const isLightboxSavingSticker = Boolean(savingStickerMsgIds[lightboxMsg.id]);
+          return (
         <div className="fixed inset-0 z-50 flex h-[100dvh] w-full flex-col bg-black text-white">
           {/* Viewer Top Bar */}
           <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-black px-3 pb-3 header-pt-safe sm:px-5">
@@ -5685,13 +6085,17 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                 type="button"
                 onClick={() => setLightboxMsg(null)}
                 className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20"
-                aria-label="Fechar foto"
+                aria-label="Fechar visualização"
               >
                 <ArrowLeft className="h-5 w-5" />
               </button>
               <div className="min-w-0">
                 <p className="truncate text-sm font-bold">
-                  {lightboxMsg.senderId === myUid ? myName || 'Você' : peer.name}
+                  {isLightboxSticker
+                    ? `Figurinha · ${lightboxMsg.senderId === myUid ? myName || 'Você' : peer.name}`
+                    : lightboxMsg.senderId === myUid
+                      ? myName || 'Você'
+                      : peer.name}
                 </p>
                 <p className="text-[11px] text-white/70">
                   {typeof lightboxMsg.createdAtMs === 'number'
@@ -5708,7 +6112,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                   void handleSaveMedia(getResolvedMediaUrl(lightboxMsg), 'image')
                 }
                 disabled={mediaBusy}
-                title="Salvar foto"
+                title={isLightboxSticker ? 'Baixar imagem da figurinha' : 'Salvar foto'}
                 className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20"
               >
                 <Download className="h-5 w-5" />
@@ -5719,13 +6123,15 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                   void handleShareMedia(
                     getResolvedMediaUrl(lightboxMsg),
                     'image',
-                    lightboxMsg.text && lightboxMsg.text !== 'Foto'
+                    lightboxMsg.text &&
+                      lightboxMsg.text !== 'Foto' &&
+                      lightboxMsg.text !== 'Figurinha'
                       ? lightboxMsg.text
                       : undefined
                   )
                 }
                 disabled={mediaBusy}
-                title="Compartilhar foto"
+                title={isLightboxSticker ? 'Compartilhar figurinha' : 'Compartilhar foto'}
                 className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20"
               >
                 <Share2 className="h-5 w-5" />
@@ -5734,7 +6140,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                 <button
                   type="button"
                   onClick={() => handleOpenForward(lightboxMsg)}
-                  title="Encaminhar foto"
+                  title={isLightboxSticker ? 'Encaminhar figurinha' : 'Encaminhar foto'}
                   className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20"
                 >
                   <Forward className="h-5 w-5" />
@@ -5743,12 +6149,16 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
             </div>
           </div>
 
-          {/* Center Photo Canvas */}
+          {/* Center Photo / Sticker Canvas */}
           <div className="flex min-h-0 flex-1 items-center justify-center p-2 sm:p-6">
             <img
               src={getResolvedMediaUrl(lightboxMsg)}
-              alt={lightboxMsg.text || 'Visualização da foto'}
-              className="max-h-full max-w-full object-contain"
+              alt={isLightboxSticker ? 'Visualização da figurinha' : lightboxMsg.text || 'Visualização da foto'}
+              className={
+                isLightboxSticker
+                  ? 'max-h-[300px] max-w-[300px] object-contain drop-shadow-xl'
+                  : 'max-h-full max-w-full object-contain'
+              }
             />
           </div>
 
@@ -5756,30 +6166,63 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
           <div className="shrink-0 border-t border-white/10 bg-black px-4 pt-3 pb-safe">
             {lightboxMsg.text &&
               lightboxMsg.text.trim() !== 'Foto' &&
+              lightboxMsg.text.trim() !== 'Figurinha' &&
               !/^[\w-]+\.(jpe?g|png|webp|heic|gif)$/i.test(lightboxMsg.text.trim()) && (
                 <p className="mb-3 text-center text-sm text-white/95">
                   {lightboxMsg.text}
                 </p>
               )}
             <div className="mx-auto grid max-w-md grid-cols-3 gap-2">
-              <button
-                type="button"
-                onClick={() =>
-                  void handleSaveMedia(getResolvedMediaUrl(lightboxMsg), 'image')
-                }
-                disabled={mediaBusy}
-                className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-white/15 px-3 py-2 text-xs font-semibold text-white transition hover:bg-white/25 active:scale-95"
-              >
-                <Download className="h-4 w-4 shrink-0" />
-                <span>Salvar</span>
-              </button>
+              {isLightboxSticker ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isLightboxStickerSaved) {
+                      void handleRemoveSavedStickerFromMessage(lightboxMsg);
+                    } else {
+                      void handleSaveStickerMessage(lightboxMsg);
+                    }
+                  }}
+                  disabled={isLightboxSavingSticker}
+                  className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-semibold transition active:scale-95 ${
+                    isLightboxStickerSaved
+                      ? 'bg-emerald-500/25 text-emerald-200 ring-1 ring-emerald-400/50 hover:bg-emerald-500/35'
+                      : 'bg-[#0E7A34] text-white hover:bg-[#0B5D27]'
+                  }`}
+                >
+                  {isLightboxSavingSticker ? (
+                    <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                  ) : isLightboxStickerSaved ? (
+                    <Check className="h-4 w-4 shrink-0" />
+                  ) : (
+                    <Star className="h-4 w-4 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {isLightboxStickerSaved ? 'Salva · Remover' : 'Salvar figurinha'}
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleSaveMedia(getResolvedMediaUrl(lightboxMsg), 'image')
+                  }
+                  disabled={mediaBusy}
+                  className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-white/15 px-3 py-2 text-xs font-semibold text-white transition hover:bg-white/25 active:scale-95"
+                >
+                  <Download className="h-4 w-4 shrink-0" />
+                  <span>Salvar</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() =>
                   void handleShareMedia(
                     getResolvedMediaUrl(lightboxMsg),
                     'image',
-                    lightboxMsg.text && lightboxMsg.text !== 'Foto'
+                    lightboxMsg.text &&
+                      lightboxMsg.text !== 'Foto' &&
+                      lightboxMsg.text !== 'Figurinha'
                       ? lightboxMsg.text
                       : undefined
                   )
@@ -5805,7 +6248,8 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
             </div>
           </div>
         </div>
-      )}
+          );
+        })()}
 
       {/* Full-Screen PDF Attachment Viewer (Visualizar + Imprimir + Salvar + Compartilhar) */}
       {pdfViewerMsg && getResolvedMediaUrl(pdfViewerMsg) && (
@@ -6041,7 +6485,66 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
 
               {!actionSheetMsg.deletedForAll &&
                 actionSheetMsg.type === 'image' &&
+                isStickerMessage(actionSheetMsg) &&
+                getResolvedMediaUrl(actionSheetMsg) && (() => {
+                  const fp = msgFingerprintById[actionSheetMsg.id];
+                  const alreadySaved = Boolean(fp && savedStickerFingerprints.has(fp));
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const targetMsg = actionSheetMsg;
+                          setActionSheetMsg(null);
+                          if (alreadySaved) {
+                            void handleRemoveSavedStickerFromMessage(targetMsg);
+                          } else {
+                            void handleSaveStickerMessage(targetMsg);
+                          }
+                        }}
+                        className="flex w-full items-center gap-3 px-4 py-3.5 text-left text-sm font-semibold text-slate-800 hover:bg-slate-50"
+                      >
+                        <Star
+                          className={`h-4 w-4 text-[#0E7A34] ${alreadySaved ? 'fill-[#0E7A34]' : ''}`}
+                        />
+                        <span>
+                          {alreadySaved
+                            ? 'Remover figurinha dos favoritos'
+                            : 'Salvar figurinha nos favoritos'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const url = getResolvedMediaUrl(actionSheetMsg);
+                          setActionSheetMsg(null);
+                          void handleSaveMedia(url, 'image', 'chatfi-figurinha');
+                        }}
+                        className="flex w-full items-center gap-3 px-4 py-3.5 text-left text-sm font-semibold text-slate-800 hover:bg-slate-50"
+                      >
+                        <Download className="h-4 w-4 text-[#0E7A34]" />
+                        <span>Baixar figurinha no aparelho</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const url = getResolvedMediaUrl(actionSheetMsg);
+                          setActionSheetMsg(null);
+                          void handleShareMedia(url, 'image');
+                        }}
+                        className="flex w-full items-center gap-3 px-4 py-3.5 text-left text-sm font-semibold text-slate-800 hover:bg-slate-50"
+                      >
+                        <Share2 className="h-4 w-4 text-[#0E7A34]" />
+                        <span>Compartilhar figurinha</span>
+                      </button>
+                    </>
+                  );
+                })()}
+
+              {!actionSheetMsg.deletedForAll &&
+                actionSheetMsg.type === 'image' &&
                 !isPdfMessage(actionSheetMsg, resolvedMedia[actionSheetMsg.id]?.mimeType) &&
+                !isStickerMessage(actionSheetMsg) &&
                 getResolvedMediaUrl(actionSheetMsg) && (
                 <>
                   <button
