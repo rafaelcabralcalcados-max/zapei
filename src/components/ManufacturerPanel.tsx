@@ -511,8 +511,11 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
   const showAudienceSelector = useMemo(
     () =>
       Boolean(currentCatDef?.audienceOptions?.length) &&
-      (usesFootwearSizes || usesApparelSizes),
-    [currentCatDef, usesFootwearSizes, usesApparelSizes]
+      !(
+        currentCatDef?.behavior === 'footwear_box' &&
+        Boolean(prodSubcategory && currentCatDef.nonSizedSubcategories?.includes(prodSubcategory))
+      ),
+    [currentCatDef, prodSubcategory]
   );
 
   const effectiveQtyPerPack = useMemo(() => {
@@ -521,8 +524,15 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
     return Number.isFinite(n) && n >= 1 ? Math.min(10000, n) : 1;
   }, [currentCatDef, isSingleAsset, sellAsPack, prodQtyPerPack]);
 
+  const isBabySubcategory = prodSubcategory.toLowerCase().includes('baby');
+  const isBabySelection = prodAudience === 'Baby' || isBabySubcategory;
+  const isInfantilSelection = !isBabySelection && (prodAudience === 'Infantil' || prodSubcategory === 'Infantil');
+
   const sizePalette = useMemo<string[]>(() => {
     if (usesFootwearSizes) {
+      if (isBabySelection) {
+        return ['13', '14', '15', '16', '17', '18', '19', '20', '21', '22'];
+      }
       if (prodAudience === 'Infantil') {
         return ['20', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31', '32', '33'];
       }
@@ -532,13 +542,16 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
       return ['34', '35', '36', '37', '38', '39', '40', '41', '42', '43', '44'];
     }
     if (usesApparelSizes) {
-      if (prodAudience === 'Infantil' || prodSubcategory === 'Infantil') {
+      if (isBabySelection) {
+        return ['RN', 'P (0-3m)', 'M (3-6m)', 'G (6-9m)', 'GG (9-12m)', '1 ano', '2 anos', '3 anos'];
+      }
+      if (isInfantilSelection) {
         return ['RN', '1 ano', '2 anos', '4 anos', '6 anos', '8 anos', '10 anos', '12 anos', '14 anos'];
       }
       return ['PP', 'P', 'M', 'G', 'GG', 'XG', 'G1', 'G2'];
     }
     return [];
-  }, [usesFootwearSizes, usesApparelSizes, prodAudience, prodSubcategory]);
+  }, [usesFootwearSizes, usesApparelSizes, prodAudience, isBabySelection, isInfantilSelection]);
 
   const gradeCountMap = useMemo<Record<string, number>>(() => {
     const map: Record<string, number> = {};
@@ -628,6 +641,7 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
     setProdSubcategory(nextSub);
     if (!prodCategory) return;
     const def = getCategoryDefinition(prodCategory);
+    const nextIsBaby = nextSub.toLowerCase().includes('baby');
     if (def.behavior === 'footwear_box' && def.nonSizedSubcategories?.includes(nextSub)) {
       setProdAudience('');
       setSellAsPack(false);
@@ -635,8 +649,19 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
       setProdQtyPerPack('1');
       setProdGradeRaw('Único:1');
     } else if (def.behavior === 'footwear_box' && !usesFootwearSizes) {
-      setProdAudience(def.audienceOptions?.[0] ?? 'Adulto');
+      setProdAudience(nextIsBaby ? 'Baby' : def.audienceOptions?.[0] ?? 'Adulto');
       setProdUnitType('par');
+    }
+    if (nextIsBaby && def.audienceOptions?.includes('Baby')) {
+      setProdAudience('Baby');
+      if (def.behavior === 'footwear_box' && sellAsPack) {
+        setProdGradeRaw('14:2, 15:2, 16:2, 17:2, 18:2, 19:2');
+        setProdQtyPerPack('12');
+      } else if (def.behavior === 'apparel_flexible' && sellAsPack) {
+        setProdGradeRaw('RN:1, P (0-3m):2, M (3-6m):2, G (6-9m):2, GG (9-12m):1');
+        setProdQtyPerPack('8');
+      }
+      return;
     }
     if (def.behavior === 'apparel_flexible' && nextSub === 'Infantil') {
       setProdAudience('Infantil');
@@ -650,7 +675,10 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
   const handleAudienceChange = (nextAudience: string) => {
     setProdAudience(nextAudience);
     if (usesFootwearSizes && sellAsPack) {
-      if (nextAudience === 'Infantil') {
+      if (nextAudience === 'Baby') {
+        setProdGradeRaw('14:2, 15:2, 16:2, 17:2, 18:2, 19:2');
+        setProdQtyPerPack('12');
+      } else if (nextAudience === 'Infantil') {
         setProdGradeRaw('20:1, 22:2, 24:2, 26:2, 27:1');
         setProdQtyPerPack('8');
       } else if (nextAudience === 'Juvenil') {
@@ -661,7 +689,10 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
         setProdQtyPerPack('12');
       }
     } else if (usesApparelSizes && sellAsPack) {
-      if (nextAudience === 'Infantil') {
+      if (nextAudience === 'Baby') {
+        setProdGradeRaw('RN:1, P (0-3m):2, M (3-6m):2, G (6-9m):2, GG (9-12m):1');
+        setProdQtyPerPack('8');
+      } else if (nextAudience === 'Infantil') {
         setProdGradeRaw('2 anos:1, 4 anos:1, 6 anos:2, 8 anos:1, 10 anos:1');
         setProdQtyPerPack('6');
       } else {
@@ -1693,14 +1724,16 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                               if (sum > 1 && hasStructuredGrade(prodGradeRaw)) {
                                 setProdQtyPerPack(String(sum));
                               } else if (usesFootwearSizes) {
-                                const raw =
-                                  prodAudience === 'Infantil'
+                                const raw = isBabySelection
+                                  ? '14:2, 15:2, 16:2, 17:2, 18:2, 19:2'
+                                  : prodAudience === 'Infantil'
                                     ? '20:1, 22:2, 24:2, 26:2, 27:1'
                                     : '34:1, 35:2, 36:3, 37:3, 38:2, 39:1';
                                 applySizedPreset(raw, true, 'par');
                               } else {
-                                const raw =
-                                  prodAudience === 'Infantil' || prodSubcategory === 'Infantil'
+                                const raw = isBabySelection
+                                  ? 'RN:1, P (0-3m):2, M (3-6m):2, G (6-9m):2, GG (9-12m):1'
+                                  : isInfantilSelection
                                     ? '2 anos:1, 4 anos:1, 6 anos:2, 8 anos:1, 10 anos:1'
                                     : 'P:1, M:2, G:2, GG:1';
                                 applySizedPreset(raw, true, 'unidade');
@@ -1720,7 +1753,37 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                       {/* Quick Category + Audience Presets */}
                       <div className="flex flex-wrap gap-1.5">
                         {usesFootwearSizes ? (
-                          prodAudience === 'Infantil' ? (
+                          isBabySelection ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  applySizedPreset('14:2, 15:2, 16:2, 17:2, 18:2, 19:2', true, 'par')
+                                }
+                                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#0E7A34] hover:text-[#0E7A34]"
+                              >
+                                Baby 14–19 (12 pares)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  applySizedPreset('17:1, 18:2, 19:2, 20:2, 21:1', true, 'par')
+                                }
+                                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#0E7A34] hover:text-[#0E7A34]"
+                              >
+                                Baby 17–21 (8 pares)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  applySizedPreset('13/14:3, 15/16:3, 17/18:3, 19/20:3', true, 'par')
+                                }
+                                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#0E7A34] hover:text-[#0E7A34]"
+                              >
+                                Baby Duplo 13/14–19/20 (12 pares)
+                              </button>
+                            </>
+                          ) : prodAudience === 'Infantil' ? (
                             <>
                               <button
                                 type="button"
@@ -1772,7 +1835,36 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                               </button>
                             </>
                           )
-                        ) : prodAudience === 'Infantil' || prodSubcategory === 'Infantil' ? (
+                        ) : isBabySelection ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                applySizedPreset(
+                                  'RN:1, P (0-3m):2, M (3-6m):2, G (6-9m):2, GG (9-12m):1',
+                                  true,
+                                  'unidade'
+                                )
+                              }
+                              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#0E7A34] hover:text-[#0E7A34]"
+                            >
+                              Baby RN–GG (8 peças)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                applySizedPreset(
+                                  '1 ano:2, 2 anos:2, 3 anos:2',
+                                  true,
+                                  'unidade'
+                                )
+                              }
+                              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#0E7A34] hover:text-[#0E7A34]"
+                            >
+                              Baby 1–3 anos (6 peças)
+                            </button>
+                          </>
+                        ) : isInfantilSelection ? (
                           <>
                             <button
                               type="button"

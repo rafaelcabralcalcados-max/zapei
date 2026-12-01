@@ -7,16 +7,6 @@ import './index.css';
 
 initAppearancePrefs();
 
-if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-  const hadController = Boolean(navigator.serviceWorker.controller);
-  let reloading = false;
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!hadController || reloading) return;
-    reloading = true;
-    window.location.reload();
-  });
-}
-
 if (typeof document !== 'undefined') {
   const syncPageVisibilityClass = () => {
     document.documentElement.classList.toggle(
@@ -30,22 +20,15 @@ if (typeof document !== 'undefined') {
 
 registerSW({
   immediate: true,
+  onNeedRefresh() {
+    // Keep active session intact; new service worker activates cleanly on next app reopen.
+  },
+  onNeedReload() {
+    // Never force-reload mid-session while the user is navigating.
+  },
   onRegisteredSW(_swUrl, registration) {
     if (!registration) return;
-    let lastSwCheckMs = Date.now();
-    const SW_UPDATE_COOLDOWN_MS = 30 * 60 * 1000;
     void registration.update().catch(() => {});
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') {
-          const now = Date.now();
-          if (now - lastSwCheckMs >= SW_UPDATE_COOLDOWN_MS) {
-            lastSwCheckMs = now;
-            void registration.update().catch(() => {});
-          }
-        }
-      });
-    }
   },
 });
 

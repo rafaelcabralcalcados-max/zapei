@@ -498,11 +498,13 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
         ) {
           return false;
         }
-        if (
-          selectedDirectorySubcategory !== 'Todas' &&
-          subCat !== selectedDirectorySubcategory
-        ) {
-          return false;
+        if (selectedDirectorySubcategory !== 'Todas') {
+          const matchesBabyAudience =
+            selectedDirectorySubcategory.toLowerCase().includes('baby') &&
+            (p.specsSummary || '').toLowerCase().includes('público: baby');
+          if (subCat !== selectedDirectorySubcategory && !matchesBabyAudience) {
+            return false;
+          }
         }
         if (normalizedQuery) {
           const storeTextMatch =

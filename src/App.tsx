@@ -388,6 +388,78 @@ import {
 
 type MainTab = 'chats' | 'calls' | 'contacts' | 'commercial' | 'admin' | 'settings';
 
+const NAV_SESSION_KEY = 'chatfi_nav_state_v1';
+const VALID_MAIN_TABS = new Set<MainTab>([
+  'chats',
+  'calls',
+  'contacts',
+  'commercial',
+  'admin',
+  'settings',
+]);
+
+interface PersistedNavState {
+  uid: string;
+  activeTab: MainTab;
+  selectedPeer: ActiveChatPeer | null;
+  selectedGroupId: string | null;
+  activeStorefrontOwner: PublicStorefrontOwner | null;
+  activeStorefrontInitialTab: 'catalog' | 'cart' | 'orders';
+  savedAtMs: number;
+}
+
+function readPersistedNavState(uid: string): PersistedNavState | null {
+  if (typeof window === 'undefined' || !uid) return null;
+  try {
+    const raw = window.sessionStorage.getItem(NAV_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedNavState>;
+    if (!parsed || parsed.uid !== uid) return null;
+    const tab = parsed.activeTab && VALID_MAIN_TABS.has(parsed.activeTab) ? parsed.activeTab : 'chats';
+    const sfTab =
+      parsed.activeStorefrontInitialTab === 'cart' || parsed.activeStorefrontInitialTab === 'orders'
+        ? parsed.activeStorefrontInitialTab
+        : 'catalog';
+    return {
+      uid,
+      activeTab: tab,
+      selectedPeer:
+        parsed.selectedPeer && typeof parsed.selectedPeer === 'object' && parsed.selectedPeer.uid
+          ? parsed.selectedPeer
+          : null,
+      selectedGroupId: typeof parsed.selectedGroupId === 'string' ? parsed.selectedGroupId : null,
+      activeStorefrontOwner:
+        parsed.activeStorefrontOwner &&
+        typeof parsed.activeStorefrontOwner === 'object' &&
+        parsed.activeStorefrontOwner.uid
+          ? parsed.activeStorefrontOwner
+          : null,
+      activeStorefrontInitialTab: sfTab,
+      savedAtMs: typeof parsed.savedAtMs === 'number' ? parsed.savedAtMs : Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedNavState(state: PersistedNavState): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(NAV_SESSION_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota / restricted context errors
+  }
+}
+
+function clearPersistedNavState(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(NAV_SESSION_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 function normalizeSearchText(value: string): string {
   return value
     .normalize('NFD')
@@ -466,6 +538,7 @@ export default function App() {
   const [adminOrders, setAdminOrders] = useState<MixedOrder[]>([]);
   const [adminPayments, setAdminPayments] = useState<DualPaymentRecord[]>([]);
   const autoOpenedAdminUidRef = useRef<string | null>(null);
+  const [navRestoredUid, setNavRestoredUid] = useState<string | null>(null);
   const [helpModalOpen, setHelpModalOpen] = useState(false);
   const [helpModalContext, setHelpModalContext] = useState<HelpCenterContext | null>(null);
   const [chatPrefilledDraft, setChatPrefilledDraft] = useState<{
@@ -742,7 +815,11 @@ export default function App() {
         setShowGroupInvitesModal(false);
         setShowGroupInfoModal(false);
         setLeaveGroupConfirmTarget(null);
+        setDeleteGroupConfirmTarget(null);
         setActiveStorefrontOwner(null);
+        autoOpenedAdminUidRef.current = null;
+        setNavRestoredUid(null);
+        clearPersistedNavState();
         expiringOrderAttemptRef.current.clear();
         stealthCallTimersRef.current.forEach((tid) => window.clearTimeout(tid));
         stealthCallTimersRef.current = [];
@@ -783,6 +860,59 @@ export default function App() {
 
   const authUid = authUser?.uid ?? null;
   const profileUid = profile?.uid ?? null;
+
+  // 1b. Restore user's last active tab/chat/group/storefront from sessionStorage if the browser reloaded
+  useEffect(() => {
+    if (!authUid) {
+      setNavRestoredUid(null);
+      return;
+    }
+    const saved = readPersistedNavState(authUid);
+    if (saved) {
+      // Prevent admin auto-landing from overriding the screen the user was actually on
+      autoOpenedAdminUidRef.current = authUid;
+      setActiveTab(saved.activeTab);
+      setActiveStorefrontInitialTab(saved.activeStorefrontInitialTab);
+      setActiveStorefrontOwner(saved.activeStorefrontOwner);
+      const localPrefs = loadLocalChatPrefs(authUid);
+      if (saved.selectedGroupId && !localPrefs.lockedChatIds.includes(saved.selectedGroupId)) {
+        setSelectedGroupId(saved.selectedGroupId);
+      }
+      if (
+        saved.selectedPeer &&
+        !localPrefs.lockedChatIds.includes(getDeterministicChatId(authUid, saved.selectedPeer.uid))
+      ) {
+        setSelectedPeer(saved.selectedPeer);
+      }
+    }
+    setNavRestoredUid(authUid);
+  }, [authUid]);
+
+  // 1c. Persist current navigation route in sessionStorage so any browser tab discard/reload stays on the same page
+  useEffect(() => {
+    if (!authUid || !profileUid || deviceAuthState !== 'authorized' || navRestoredUid !== authUid) {
+      return;
+    }
+    writePersistedNavState({
+      uid: authUid,
+      activeTab,
+      selectedPeer,
+      selectedGroupId,
+      activeStorefrontOwner,
+      activeStorefrontInitialTab,
+      savedAtMs: Date.now(),
+    });
+  }, [
+    navRestoredUid,
+    authUid,
+    profileUid,
+    deviceAuthState,
+    activeTab,
+    selectedPeer,
+    selectedGroupId,
+    activeStorefrontOwner,
+    activeStorefrontInitialTab,
+  ]);
 
   // 2. Subscribe to User Profile (keyed strictly by authUid so token refreshes never re-subscribe)
   useEffect(() => {
@@ -1232,14 +1362,14 @@ export default function App() {
     isFirestoreAdmin,
   });
 
-  // Automatically open Central de Controle upon login for authorized SUPORTE-CHATFI / admin accounts
+  // Automatically open Central de Controle upon fresh login for authorized SUPORTE-CHATFI / admin accounts
   useEffect(() => {
-    if (!authUid || !profileUid || deviceAuthState !== 'authorized') return;
+    if (!authUid || !profileUid || deviceAuthState !== 'authorized' || navRestoredUid !== authUid) return;
     if (isSupportAdmin && autoOpenedAdminUidRef.current !== authUid) {
       autoOpenedAdminUidRef.current = authUid;
       setActiveTab('admin');
     }
-  }, [authUid, profileUid, deviceAuthState, isSupportAdmin]);
+  }, [authUid, profileUid, deviceAuthState, isSupportAdmin, navRestoredUid]);
 
   // Keep Central de Controle completely inaccessible to regular users
   useEffect(() => {

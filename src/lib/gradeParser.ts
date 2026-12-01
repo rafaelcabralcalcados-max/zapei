@@ -87,6 +87,16 @@ export const DEFAULT_FAVORITE_GRADES: FavoriteGrade[] = [
     raw: '26/27:3, 28/29:3, 30/31:3, 32/33:3',
   },
   {
+    id: 'fav-baby-cal-12',
+    label: 'Calçados Baby 14–19 (12 pares)',
+    raw: '14:2, 15:2, 16:2, 17:2, 18:2, 19:2',
+  },
+  {
+    id: 'fav-baby-roupa-8',
+    label: 'Roupas Baby RN–GG (8 peças)',
+    raw: 'RN:1, P (0-3m):2, M (3-6m):2, G (6-9m):2, GG (9-12m):1',
+  },
+  {
     id: 'fav-masc-12',
     label: 'Masculino 38–43 (12 pares)',
     raw: '38:1, 39:2, 40:3, 41:3, 42:2, 43:1',

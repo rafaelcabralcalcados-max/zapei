@@ -446,8 +446,13 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       if (selectedCategory !== 'Todas' && mainCat !== selectedCategory) {
         return false;
       }
-      if (selectedSubcategory !== 'Todas' && subCat !== selectedSubcategory) {
-        return false;
+      if (selectedSubcategory !== 'Todas') {
+        const matchesBabyAudience =
+          selectedSubcategory.toLowerCase().includes('baby') &&
+          (l.product.specsSummary || '').toLowerCase().includes('público: baby');
+        if (subCat !== selectedSubcategory && !matchesBabyAudience) {
+          return false;
+        }
       }
       if (q) {
         const nameMatch = l.product.name.toLowerCase().includes(q);
