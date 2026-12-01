@@ -87,6 +87,10 @@ export interface ChatThreadSummary {
   lastSenderId?: string;
   updatedAtLabel: string;
   updatedAtMs: number;
+  isGroup?: boolean;
+  groupId?: string;
+  memberCount?: number;
+  avatarColor?: string;
 }
 
 export interface ChatMessage {
@@ -94,7 +98,7 @@ export interface ChatMessage {
   chatId: string;
   senderId: string;
   senderName: string;
-  type: 'text' | 'audio' | 'image' | 'video' | 'order_card' | 'billing_reminder';
+  type: 'text' | 'audio' | 'image' | 'video' | 'order_card' | 'billing_reminder' | 'poll';
   text: string;
   timestamp: string;
   createdAtMs?: number;
@@ -111,11 +115,88 @@ export interface ChatMessage {
   orderSummary?: string;
   orderTotal?: number;
   orderStatusLabel?: string;
+  pollId?: string;
   deliveryStatus?: 'pending' | 'sending' | 'sent' | 'delivered';
   viaMesh?: boolean;
   hops?: number;
   deletedForAll?: boolean;
   deletedAtMs?: number;
+}
+
+export interface ChatGroup {
+  groupId: string;
+  name: string;
+  description: string;
+  avatarColor: string;
+  creatorId: string;
+  creatorName: string;
+  memberIds: string[];
+  adminIds: string[];
+  memberCount: number;
+  pinnedNoticeText?: string;
+  pinnedNoticeAuthorUid?: string;
+  pinnedNoticeAuthorName?: string;
+  pinnedNoticeUpdatedAtMs?: number;
+  lastMessage?: string;
+  lastSenderId?: string;
+  lastSenderName?: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+  updatedAtLabel: string;
+}
+
+export interface GroupMember {
+  groupId: string;
+  uid: string;
+  displayName: string;
+  initials: string;
+  avatarColor: string;
+  role: 'admin' | 'member';
+  invitedByUid?: string;
+  joinedAtMs: number;
+  updatedAtMs: number;
+}
+
+export type GroupInviteStatus = 'pending' | 'accepted' | 'declined' | 'cancelled';
+
+export interface GroupInvite {
+  inviteId: string;
+  groupId: string;
+  groupName: string;
+  groupDescription: string;
+  avatarColor: string;
+  creatorName: string;
+  memberCountSnapshot: number;
+  pinnedNoticeText?: string;
+  inviterUid: string;
+  inviterName: string;
+  inviteeUid: string;
+  inviteeName: string;
+  status: GroupInviteStatus;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface GroupPoll {
+  pollId: string;
+  groupId: string;
+  question: string;
+  options: string[];
+  allowMultiple: boolean;
+  closed: boolean;
+  creatorId: string;
+  creatorName: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface GroupPollVote {
+  pollId: string;
+  groupId: string;
+  voterUid: string;
+  voterName: string;
+  selectedIndices: number[];
+  updatedAtMs: number;
 }
 
 export interface ChatCustomList {

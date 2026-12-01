@@ -18,6 +18,7 @@ import {
   Loader2,
   Lock,
   LockOpen,
+  LogOut,
   MessageSquare,
   Mic,
   Moon,
@@ -33,6 +34,7 @@ import {
   Sun,
   Trash2,
   User as UserIcon,
+  UserPlus,
   Users,
   Video,
   WifiOff,
@@ -215,10 +217,26 @@ import {
   verifyChatLockPin,
 } from './lib/chatPreferences';
 import {
+  cleanupServerTransitMedia,
   IMAGE_JPEG_QUALITY,
   MAX_IMAGE_WIDTH,
+  sendGroupMediaWithTransitBridge,
   sendMediaWithTransitBridge,
 } from './lib/mediaTransitService';
+import {
+  createGroupPoll,
+  deleteGroupMessagesForAll,
+  isGroupChatId,
+  leaveGroup,
+  sendGroupMessage,
+  subscribeGroupDetails,
+  subscribeGroupInvitesByInviter,
+  subscribeGroupMembers,
+  subscribeGroupMessages,
+  subscribeGroupPolls,
+  subscribeMyGroups,
+  subscribeMyPendingGroupInvites,
+} from './lib/groupService';
 import {
   clearPendingSharedPayloads,
   getPendingSharedPayloads,
@@ -276,6 +294,7 @@ import type {
   BuyerReleaseOption,
   CallSessionRecord,
   CategoryMargin,
+  ChatGroup,
   ChatMessage,
   ChatThreadSummary,
   CommercialBanRecord,
@@ -289,6 +308,9 @@ import type {
   DualPaymentRecord,
   FactoryConnection,
   FavoriteGrade,
+  GroupInvite,
+  GroupMember,
+  GroupPoll,
   LogisticsType,
   MinimumDeliveryPolicy,
   MixedOrder,
@@ -357,6 +379,11 @@ import {
   CommercialTrialModal,
 } from './components/SubscriptionModals';
 import { TermsAndPermissionsModal } from './components/TermsAndPermissionsModal';
+import {
+  CreateGroupModal,
+  GroupInfoModal,
+  GroupInvitesModal,
+} from './components/GroupModals';
 
 type MainTab = 'chats' | 'calls' | 'contacts' | 'commercial' | 'admin' | 'settings';
 
@@ -457,6 +484,21 @@ export default function App() {
   );
   const [hiddenPresenceUids, setHiddenPresenceUids] = useState<Set<string>>(() => new Set());
 
+  // ChatFi Groups & Mandatory-Acceptance Invites State
+  const [groups, setGroups] = useState<ChatGroup[]>([]);
+  const [pendingGroupInvites, setPendingGroupInvites] = useState<GroupInvite[]>([]);
+  const [sentGroupInvites, setSentGroupInvites] = useState<GroupInvite[]>([]);
+  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
+  const [activeGroup, setActiveGroup] = useState<ChatGroup | null>(null);
+  const [activeGroupMembers, setActiveGroupMembers] = useState<GroupMember[]>([]);
+  const [activeGroupMessages, setActiveGroupMessages] = useState<ChatMessage[]>([]);
+  const [activeGroupPollsById, setActiveGroupPollsById] = useState<Record<string, GroupPoll>>({});
+  const [showCreateGroupModal, setShowCreateGroupModal] = useState(false);
+  const [showGroupInvitesModal, setShowGroupInvitesModal] = useState(false);
+  const [showGroupInfoModal, setShowGroupInfoModal] = useState(false);
+  const [leaveGroupConfirmTarget, setLeaveGroupConfirmTarget] = useState<ChatGroup | null>(null);
+  const [leavingGroupBusy, setLeavingGroupBusy] = useState(false);
+
   // WhatsApp-style Chat Organization, Selection Mode & Privacy State
   const [chatPrefs, setChatPrefs] = useState<UserChatPreferences>(() => ({
     ...DEFAULT_CHAT_PREFS,
@@ -534,6 +576,8 @@ export default function App() {
   const seenChatSigRef = useRef<Map<string, string>>(new Map());
   const chatsSubStartedAtRef = useRef<number>(0);
   const chatsHydratedRef = useRef(false);
+  const seenGroupSigRef = useRef<Map<string, string>>(new Map());
+  const groupsHydratedRef = useRef(false);
   const seenActiveMsgIdsRef = useRef<Set<string>>(new Set());
   const activeChatHydratedRef = useRef(false);
   const activeChatOpenedAtRef = useRef<number>(0);
@@ -683,6 +727,18 @@ export default function App() {
         setLocalThreads([]);
         setLocalActiveMessages([]);
         setHiddenPresenceUids(new Set());
+        setGroups([]);
+        setPendingGroupInvites([]);
+        setSentGroupInvites([]);
+        setSelectedGroupId(null);
+        setActiveGroup(null);
+        setActiveGroupMembers([]);
+        setActiveGroupMessages([]);
+        setActiveGroupPollsById({});
+        setShowCreateGroupModal(false);
+        setShowGroupInvitesModal(false);
+        setShowGroupInfoModal(false);
+        setLeaveGroupConfirmTarget(null);
         setActiveStorefrontOwner(null);
         expiringOrderAttemptRef.current.clear();
         stealthCallTimersRef.current.forEach((tid) => window.clearTimeout(tid));
@@ -1011,6 +1067,8 @@ export default function App() {
     chatsSubStartedAtRef.current = Date.now();
     chatsHydratedRef.current = false;
     seenChatSigRef.current.clear();
+    groupsHydratedRef.current = false;
+    seenGroupSigRef.current.clear();
     setDismissedCallIds(getDismissedCallIds(uid));
     setLocalContacts(readLocalPhonebookContacts(uid));
     const unsubs = [
@@ -1018,6 +1076,9 @@ export default function App() {
       subscribePublicDirectory(uid, setDirectoryUsers),
       subscribeUserChats(uid, setChats),
       subscribeLocalChatThreads(uid, setLocalThreads),
+      subscribeMyGroups(uid, setGroups),
+      subscribeMyPendingGroupInvites(uid, setPendingGroupInvites),
+      subscribeGroupInvitesByInviter(uid, setSentGroupInvites),
       subscribeUserCalls(uid, setCalls),
       subscribeProducts(uid, setProducts),
       subscribeConnections(uid, setConnections),
@@ -1485,10 +1546,41 @@ export default function App() {
     };
   }, [authUser, selectedPeer?.uid]);
 
-  // 4a. Inform server & Service Worker when the user is actively viewing a specific conversation
-  // so messages from that person never pop OS notifications while the chat is open on screen.
+  // 4-grp. Subscribe to live group details, members, messages, and polls when a group is open
+  useEffect(() => {
+    if (!authUser || !selectedGroupId) {
+      setActiveGroup(null);
+      setActiveGroupMembers([]);
+      setActiveGroupMessages([]);
+      setActiveGroupPollsById({});
+      return undefined;
+    }
+    seenActiveMsgIdsRef.current.clear();
+    activeChatHydratedRef.current = false;
+    activeChatOpenedAtRef.current = Date.now();
+    const unsubDetails = subscribeGroupDetails(selectedGroupId, (grp) => {
+      setActiveGroup(grp);
+      if (grp && !grp.memberIds.includes(authUser.uid)) {
+        setSelectedGroupId(null);
+        setShowGroupInfoModal(false);
+        showToast('Você não participa mais deste grupo.');
+      }
+    });
+    const unsubMembers = subscribeGroupMembers(selectedGroupId, setActiveGroupMembers);
+    const unsubMsgs = subscribeGroupMessages(selectedGroupId, setActiveGroupMessages);
+    const unsubPolls = subscribeGroupPolls(selectedGroupId, setActiveGroupPollsById);
+    return () => {
+      unsubDetails();
+      unsubMembers();
+      unsubMsgs();
+      unsubPolls();
+    };
+  }, [authUser, selectedGroupId, showToast]);
+
+  // 4a. Inform server & Service Worker when the user is actively viewing a specific conversation or group
+  // so messages from that conversation never pop OS notifications while open on screen.
   const activeOpenPeerId =
-    activeTab === 'chats' && selectedPeer?.uid ? selectedPeer.uid : null;
+    activeTab === 'chats' ? selectedGroupId || selectedPeer?.uid || null : null;
   const activeOpenPeerIdRef = useRef<string | null>(null);
   activeOpenPeerIdRef.current = activeOpenPeerId;
 
@@ -1793,6 +1885,100 @@ export default function App() {
       }
     }
   }, [chats, profile, activeTab, selectedPeer?.uid, contacts, directoryUsers, showIncomingMsgBanner, chatPrefs.blockedUids, chatPrefs.mutedChatIds, chatPrefs.lockedChatIds]);
+
+  // 4b-grp. Clean incoming group message chime, unread indicator & floating banner
+  useEffect(() => {
+    if (!profile) {
+      seenGroupSigRef.current.clear();
+      groupsHydratedRef.current = false;
+      return;
+    }
+
+    const isBootWindow = Date.now() - chatsSubStartedAtRef.current < 2500;
+    if (!groupsHydratedRef.current) {
+      for (const g of groups) {
+        seenGroupSigRef.current.set(g.groupId, `${g.lastSenderId || ''}|${g.lastMessage || ''}`);
+      }
+      if (groups.length > 0 || !isBootWindow) {
+        groupsHydratedRef.current = true;
+      }
+      return;
+    }
+
+    const nowMs = Date.now();
+    let newestIncomingGroup: ChatGroup | null = null;
+    for (const g of groups) {
+      const sig = `${g.lastSenderId || ''}|${g.lastMessage || ''}`;
+      const prevSig = seenGroupSigRef.current.get(g.groupId);
+      seenGroupSigRef.current.set(g.groupId, sig);
+
+      const isBrandNew = prevSig === undefined && !isBootWindow;
+      const isUpdated = prevSig !== undefined && prevSig !== sig;
+      const isRecent = g.updatedAtMs === 0 || nowMs - g.updatedAtMs < 120_000;
+
+      if (
+        (isBrandNew || isUpdated) &&
+        isRecent &&
+        g.lastSenderId &&
+        g.lastSenderId !== profile.uid &&
+        g.lastMessage &&
+        !chatPrefs.blockedUids.includes(g.lastSenderId)
+      ) {
+        if (!newestIncomingGroup || g.updatedAtMs >= newestIncomingGroup.updatedAtMs) {
+          newestIncomingGroup = g;
+        }
+      }
+    }
+
+    if (newestIncomingGroup) {
+      const isMutedGroup = chatPrefs.mutedChatIds.includes(newestIncomingGroup.groupId);
+      const isLockedGroup = chatPrefs.lockedChatIds.includes(newestIncomingGroup.groupId);
+      const viewingSameGroup =
+        activeTab === 'chats' && selectedGroupId === newestIncomingGroup.groupId;
+
+      if (!viewingSameGroup) {
+        updateChatPrefs((prev) =>
+          prev.unreadChatIds.includes(newestIncomingGroup!.groupId)
+            ? prev
+            : { ...prev, unreadChatIds: [...prev.unreadChatIds, newestIncomingGroup!.groupId] }
+        );
+      }
+
+      if (!isMutedGroup) {
+        const chimeKey = `${newestIncomingGroup.groupId}|${newestIncomingGroup.lastMessage}`;
+        const alreadyChimed =
+          lastIncomingChimeKeyRef.current.key === chimeKey &&
+          nowMs - lastIncomingChimeKeyRef.current.at < 2000;
+        if (!alreadyChimed) {
+          lastIncomingChimeKeyRef.current = { key: chimeKey, at: nowMs };
+          const lower = (newestIncomingGroup.lastMessage || '').toLowerCase();
+          const isAudio = lower.includes('🎤') || lower.includes('áudio') || lower.includes('mensagem de voz');
+          playMessageNotificationSound(isAudio ? 'audio' : 'text');
+        }
+
+        if (!viewingSameGroup) {
+          showIncomingMsgBanner({
+            senderId: newestIncomingGroup.groupId,
+            senderName: isLockedGroup ? 'Conversa trancada' : newestIncomingGroup.name,
+            initials: isLockedGroup ? '🔒' : getInitials(newestIncomingGroup.name),
+            avatarBg: newestIncomingGroup.avatarColor || '#0E7A34',
+            preview: isLockedGroup
+              ? 'Nova mensagem no grupo'
+              : newestIncomingGroup.lastMessage || 'Nova mensagem no grupo',
+          });
+        }
+      }
+    }
+  }, [
+    groups,
+    profile,
+    activeTab,
+    selectedGroupId,
+    chatPrefs.blockedUids,
+    chatPrefs.mutedChatIds,
+    chatPrefs.lockedChatIds,
+    showIncomingMsgBanner,
+  ]);
 
   // 4c. Chime ONLY when a genuinely new message arrives from another user inside the open chat
   // and confirm delivery for unblocked incoming text/order/billing messages
@@ -2333,6 +2519,7 @@ export default function App() {
           }));
         }
       }
+      setSelectedGroupId(null);
       setSelectedPeer({
         ...peer,
         avatarUrl: livePhoto,
@@ -2430,6 +2617,40 @@ export default function App() {
       await openChatWithPeerDirect(peer);
     },
     [profile?.uid, chatPrefs.lockedChatIds, lockedFolderUnlocked, openChatWithPeerDirect]
+  );
+
+  const openGroupDirect = useCallback(
+    (groupId: string) => {
+      setSelectedPeer(null);
+      setSelectedGroupId(groupId);
+      setActiveTab('chats');
+      if (chatPrefs.unreadChatIds.includes(groupId)) {
+        updateChatPrefs((prev) => ({
+          ...prev,
+          unreadChatIds: prev.unreadChatIds.filter((id) => id !== groupId),
+        }));
+      }
+    },
+    [chatPrefs.unreadChatIds, updateChatPrefs]
+  );
+
+  const openGroupChat = useCallback(
+    (groupId: string, groupName?: string) => {
+      if (chatPrefs.lockedChatIds.includes(groupId) && !lockedFolderUnlocked) {
+        setLockPinModal({
+          mode: 'verify_unlock',
+          chatIds: [groupId],
+          targetLabel: groupName || 'Grupo',
+          onAfterUnlock: () => {
+            setLockedFolderUnlocked(true);
+            openGroupDirect(groupId);
+          },
+        });
+        return;
+      }
+      openGroupDirect(groupId);
+    },
+    [chatPrefs.lockedChatIds, lockedFolderUnlocked, openGroupDirect]
   );
 
   const effectiveDirectoryUsers = useMemo(() => {
@@ -2645,9 +2866,12 @@ export default function App() {
       if (selectedPeer && profile && ids.includes(getDeterministicChatId(profile.uid, selectedPeer.uid))) {
         setSelectedPeer(null);
       }
+      if (selectedGroupId && ids.includes(selectedGroupId)) {
+        setSelectedGroupId(null);
+      }
       exitChatSelection();
     },
-    [chatPrefs.lockedChatIds, chatPrefs.lockPinHash, lockedFolderUnlocked, updateChatPrefs, showToast, exitChatSelection, selectedPeer, profile]
+    [chatPrefs.lockedChatIds, chatPrefs.lockPinHash, lockedFolderUnlocked, updateChatPrefs, showToast, exitChatSelection, selectedPeer, selectedGroupId, profile]
   );
 
   const handleExecuteClearOrDeleteChats = useCallback(
@@ -2658,9 +2882,9 @@ export default function App() {
     ) => {
       if (!profile || chatIds.length === 0) return;
       const nowMs = Date.now();
-      const activeChatId = selectedPeer
-        ? getDeterministicChatId(profile.uid, selectedPeer.uid)
-        : null;
+      const activeChatId =
+        selectedGroupId ||
+        (selectedPeer ? getDeterministicChatId(profile.uid, selectedPeer.uid) : null);
 
       for (const chatId of chatIds) {
         const matchingOutbox = outboxPackets
@@ -2677,10 +2901,13 @@ export default function App() {
         }
       }
 
-      // Compute cutoff strictly above existing loaded messages if clearing active chat
+      // Compute cutoff strictly above existing loaded messages if clearing active chat or group
       const maxActiveMsgMs =
         activeChatId && chatIds.includes(activeChatId)
-          ? activeMessages.reduce((mx, m) => Math.max(mx, m.createdAtMs || 0), 0)
+          ? (selectedGroupId ? activeGroupMessages : activeMessages).reduce(
+              (mx, m) => Math.max(mx, m.createdAtMs || 0),
+              0
+            )
           : 0;
       const cutoffBase = Math.max(nowMs, maxActiveMsgMs + 1);
 
@@ -2693,7 +2920,11 @@ export default function App() {
 
         for (const cId of chatIds) {
           const thread = chats.find((c) => c.id === cId);
-          const cutoff = Math.max(cutoffBase, (thread?.updatedAtMs || 0) + 1);
+          const groupThread = groups.find((g) => g.groupId === cId);
+          const cutoff = Math.max(
+            cutoffBase,
+            (thread?.updatedAtMs || groupThread?.updatedAtMs || 0) + 1
+          );
           nextCleared[cId] = cutoff;
           nextUnread.delete(cId);
           if (kind === 'delete_chat') {
@@ -2714,7 +2945,8 @@ export default function App() {
       });
 
       if (kind === 'delete_chat' && activeChatId && chatIds.includes(activeChatId)) {
-        setSelectedPeer(null);
+        if (selectedGroupId) setSelectedGroupId(null);
+        else setSelectedPeer(null);
       }
       exitChatSelection();
       showToast(
@@ -2727,7 +2959,7 @@ export default function App() {
             : `${chatIds.length} conversas apagadas.`
       );
     },
-    [profile, selectedPeer, outboxPackets, activeMessages, chats, updateChatPrefs, exitChatSelection, showToast]
+    [profile, selectedPeer, selectedGroupId, outboxPackets, activeMessages, activeGroupMessages, chats, groups, updateChatPrefs, exitChatSelection, showToast]
   );
 
   const handleExecuteBlockToggle = useCallback(
@@ -2808,6 +3040,7 @@ export default function App() {
       callId?: string;
       callAction?: string;
       openChatUid?: string;
+      openGroupId?: string;
     }) => {
       if (!profile) return;
 
@@ -2937,7 +3170,32 @@ export default function App() {
         return;
       }
 
+      if (params.openGroupId) {
+        const localGrp = groups.find((g) => g.groupId === params.openGroupId);
+        if (localGrp) {
+          openGroupChat(localGrp.groupId, localGrp.name);
+        } else {
+          try {
+            const grpSnap = await getDoc(doc(db, 'groups', params.openGroupId));
+            if (grpSnap.exists()) {
+              const gData = grpSnap.data();
+              const members = Array.isArray(gData.memberIds) ? gData.memberIds : [];
+              if (members.includes(profile.uid)) {
+                openGroupChat(params.openGroupId, String(gData.name || 'Grupo'));
+              }
+            }
+          } catch {
+            // ignore inaccessible group deep link
+          }
+        }
+        return;
+      }
+
       if (params.openChatUid) {
+        if (isGroupChatId(params.openChatUid)) {
+          openGroupChat(params.openChatUid);
+          return;
+        }
         const matched = contacts.find((c) => c.matchedUid === params.openChatUid);
         if (matched) {
           void openChatWithPeer({
@@ -2979,7 +3237,7 @@ export default function App() {
         }
       }
     },
-    [authUser, profile, contacts, openChatWithPeer, showToast]
+    [authUser, profile, contacts, groups, openChatWithPeer, openGroupChat, showToast]
   );
 
   // Check URL query parameters when app is cold-launched from a push notification or WhatsApp Share Target
@@ -2996,13 +3254,19 @@ export default function App() {
     const incomingCall = params.get('incomingCall') || undefined;
     const callAction = params.get('callAction') || undefined;
     const openChatUid = params.get('openChat') || undefined;
+    const openGroupId = params.get('openGroup') || undefined;
     const isSharedLaunch = params.get('shared') === '1';
 
-    if (incomingCall || openChatUid || isSharedLaunch) {
+    if (incomingCall || openChatUid || openGroupId || isSharedLaunch) {
       window.history.replaceState(window.history.state || {}, '', '/');
     }
-    if (incomingCall || openChatUid) {
-      void processPushWakeAction({ callId: incomingCall, callAction, openChatUid });
+    if (incomingCall || openChatUid || openGroupId) {
+      void processPushWakeAction({
+        callId: incomingCall,
+        callAction,
+        openChatUid,
+        openGroupId,
+      });
     }
     // Always check IndexedDB share inbox on authorized startup (covers WhatsApp Share Target)
     void loadPendingSharedInbox();
@@ -3041,6 +3305,7 @@ export default function App() {
           callId?: string;
           senderId?: string;
           senderName?: string;
+          groupId?: string;
           body?: string;
           messageType?: 'text' | 'audio' | 'image' | 'video';
           action?: string;
@@ -3055,9 +3320,13 @@ export default function App() {
         return;
       }
       if (msg?.type === 'ZAPEI_INCOMING_MESSAGE_PING' && msg.payload) {
+        const activeMatchId = msg.payload.groupId || msg.payload.senderId;
+        const isMutedGroup =
+          msg.payload.groupId && chatPrefs.mutedChatIds.includes(msg.payload.groupId);
         if (
+          !isMutedGroup &&
           msg.payload.senderId !== profile.uid &&
-          msg.payload.senderId !== activeOpenPeerIdRef.current
+          activeMatchId !== activeOpenPeerIdRef.current
         ) {
           playMessageNotificationSound(
             msg.payload.messageType === 'audio' ? 'audio' : 'text'
@@ -3071,13 +3340,15 @@ export default function App() {
           callId: msg.payload.callId,
           callAction: msg.payload.action,
         });
+      } else if (msg.payload.kind === 'new_message' && msg.payload.groupId) {
+        void processPushWakeAction({ openGroupId: msg.payload.groupId });
       } else if (msg.payload.kind === 'new_message' && msg.payload.senderId) {
         void processPushWakeAction({ openChatUid: msg.payload.senderId });
       }
     };
     navigator.serviceWorker.addEventListener('message', onSwMessage);
     return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
-  }, [profile, processPushWakeAction, loadPendingSharedInbox]);
+  }, [profile, processPushWakeAction, loadPendingSharedInbox, chatPrefs.mutedChatIds]);
 
   const shareTargetRecipients = useMemo<ShareTargetRecipient[]>(() => {
     if (!profile) return [];
@@ -3148,7 +3419,7 @@ export default function App() {
 
   // Android system Back arrow (◀) & browser Back navigation across all app layers
   useSystemBackHandler(
-    activeTab === 'chats' && !selectedPeer && chatSearch.trim().length > 0,
+    activeTab === 'chats' && !selectedPeer && !selectedGroupId && chatSearch.trim().length > 0,
     () => setChatSearch(''),
     BACK_PRIORITY.SEARCH
   );
@@ -3167,6 +3438,12 @@ export default function App() {
     () => setSelectedPeer(null),
     BACK_PRIORITY.SCREEN,
     selectedPeer?.uid || ''
+  );
+  useSystemBackHandler(
+    Boolean(selectedGroupId),
+    () => setSelectedGroupId(null),
+    BACK_PRIORITY.SCREEN,
+    selectedGroupId || ''
   );
   useSystemBackHandler(
     Boolean(activeStorefrontOwner),
@@ -3200,6 +3477,26 @@ export default function App() {
     BACK_PRIORITY.MODAL
   );
   useSystemBackHandler(
+    showCreateGroupModal,
+    () => setShowCreateGroupModal(false),
+    BACK_PRIORITY.MODAL
+  );
+  useSystemBackHandler(
+    showGroupInvitesModal,
+    () => setShowGroupInvitesModal(false),
+    BACK_PRIORITY.MODAL
+  );
+  useSystemBackHandler(
+    showGroupInfoModal,
+    () => setShowGroupInfoModal(false),
+    BACK_PRIORITY.MODAL
+  );
+  useSystemBackHandler(
+    Boolean(leaveGroupConfirmTarget),
+    () => setLeaveGroupConfirmTarget(null),
+    BACK_PRIORITY.MODAL + 1
+  );
+  useSystemBackHandler(
     pendingSharedPayloads.length > 0,
     () => {
       void handleDismissSharedPayloads();
@@ -3212,13 +3509,14 @@ export default function App() {
     BACK_PRIORITY.DRAWER + 1
   );
   useSystemBackHandler(
-    activeTab === 'chats' && !selectedPeer && selectedChatIds.size > 0,
+    activeTab === 'chats' && !selectedPeer && !selectedGroupId && selectedChatIds.size > 0,
     exitChatSelection,
     BACK_PRIORITY.DRAWER
   );
   useSystemBackHandler(
     activeTab === 'chats' &&
       !selectedPeer &&
+      !selectedGroupId &&
       (chatListFilter === 'archived' || chatListFilter === 'locked'),
     () => setChatListFilter('all'),
     BACK_PRIORITY.SEARCH
@@ -4479,13 +4777,33 @@ export default function App() {
       }
     }
 
+    for (const g of groups) {
+      map.set(g.groupId, {
+        id: g.groupId,
+        userA: g.creatorId,
+        userB: g.groupId,
+        userAName: g.creatorName,
+        userBName: g.name,
+        otherUid: g.groupId,
+        otherName: g.name,
+        lastMessage: g.lastMessage || 'Grupo criado',
+        lastSenderId: g.lastSenderId,
+        updatedAtLabel: formatPacketTimeLabel(g.updatedAtMs),
+        updatedAtMs: g.updatedAtMs,
+        isGroup: true,
+        groupId: g.groupId,
+        memberCount: g.memberCount,
+        avatarColor: g.avatarColor,
+      });
+    }
+
     const pinnedSet = new Set(chatPrefs.pinnedChatIds);
     const blockedSet = new Set(chatPrefs.blockedUids);
     return Array.from(map.values())
       .filter((c) => {
         const hiddenAt = chatPrefs.hiddenChatIds[c.id];
         if (hiddenAt && c.updatedAtMs <= hiddenAt) return false;
-        if (blockedSet.has(c.otherUid) && c.lastSenderId === c.otherUid) {
+        if (!c.isGroup && blockedSet.has(c.otherUid) && c.lastSenderId === c.otherUid) {
           const blockedAt = chatPrefs.blockedAtByUid?.[c.otherUid] || 0;
           // If blocked before any conversation history existed, never let blocked peer spawn a thread
           if (blockedAt <= 1) return false;
@@ -4493,7 +4811,7 @@ export default function App() {
         return true;
       })
       .map((c) => {
-        if (blockedSet.has(c.otherUid) && c.lastSenderId === c.otherUid) {
+        if (!c.isGroup && blockedSet.has(c.otherUid) && c.lastSenderId === c.otherUid) {
           const blockedAt = chatPrefs.blockedAtByUid?.[c.otherUid] || 0;
           if (blockedAt <= 1 || c.updatedAtMs >= blockedAt) {
             return {
@@ -4519,6 +4837,7 @@ export default function App() {
   }, [
     chats,
     localThreads,
+    groups,
     myOutboxPackets,
     profile,
     deletedForMeIds,
@@ -4606,6 +4925,46 @@ export default function App() {
     chatPrefs.blockedAtByUid,
   ]);
 
+  const mergedGroupMessages = useMemo(() => {
+    if (!profile || !selectedGroupId) return [];
+    const clearedCutoff = chatPrefs.clearedAtByChatId[selectedGroupId] || 0;
+    const blockedSet = new Set(chatPrefs.blockedUids);
+    return activeGroupMessages
+      .filter((m) => {
+        if (deletedForMeIds.has(m.id)) return false;
+        if (clearedCutoff > 0 && (m.createdAtMs || 0) <= clearedCutoff) return false;
+        if (m.senderId !== profile.uid && blockedSet.has(m.senderId)) {
+          const blockedAt = chatPrefs.blockedAtByUid?.[m.senderId] || 0;
+          const msgTs = m.createdAtMs || 0;
+          if (blockedAt <= 1 || msgTs === 0 || msgTs >= blockedAt) return false;
+        }
+        return true;
+      })
+      .map((m) => {
+        const srvDeletedAt = deletedForAllMap.get(`${selectedGroupId}__${m.id}`);
+        if (!m.deletedForAll && srvDeletedAt === undefined) return m;
+        return {
+          ...m,
+          deletedForAll: true,
+          deletedAtMs: m.deletedAtMs || srvDeletedAt,
+          text: 'Mensagem apagada',
+          mediaUrl: undefined,
+          mediaTransitPath: undefined,
+          audioDuration: undefined,
+          videoDuration: undefined,
+        };
+      });
+  }, [
+    profile,
+    selectedGroupId,
+    activeGroupMessages,
+    deletedForMeIds,
+    deletedForAllMap,
+    chatPrefs.clearedAtByChatId,
+    chatPrefs.blockedUids,
+    chatPrefs.blockedAtByUid,
+  ]);
+
   const archivedCount = useMemo(
     () =>
       mergedChats.filter(
@@ -4680,8 +5039,11 @@ export default function App() {
       if (chatListFilter === 'favorites') {
         return favSet.has(c.id);
       }
+      if (chatListFilter === 'groups') {
+        return Boolean(c.isGroup);
+      }
       if (chatListFilter === 'blocked') {
-        return blockedSet.has(c.otherUid);
+        return !c.isGroup && blockedSet.has(c.otherUid);
       }
       if (chatListFilter.startsWith('list:')) {
         const listId = chatListFilter.slice(5);
@@ -4800,6 +5162,16 @@ export default function App() {
     for (const c of mergedChats) {
       if (!c.otherUid || c.otherUid === profile?.uid || seen.has(c.otherUid)) continue;
       seen.add(c.otherUid);
+      if (c.isGroup) {
+        list.push({
+          uid: c.groupId || c.otherUid,
+          name: c.otherName,
+          initials: getInitials(c.otherName),
+          avatarBg: c.avatarColor || '#0E7A34',
+          subtitle: `Grupo · ${c.memberCount || 1} ${(c.memberCount || 1) === 1 ? 'participante' : 'participantes'}`,
+        });
+        continue;
+      }
       const matchedContact = contacts.find((ct) => ct.matchedUid === c.otherUid);
       const dir = directoryByUid.get(c.otherUid);
       const displayName = matchedContact?.name || dir?.displayName || c.otherName;
@@ -5073,7 +5445,7 @@ export default function App() {
     { id: 'settings', label: 'Ajustes', icon: Settings },
   ];
 
-  const mobileInChat = activeTab === 'chats' && Boolean(selectedPeer);
+  const mobileInChat = activeTab === 'chats' && Boolean(selectedPeer || selectedGroupId);
 
   return (
     <div className="chatfi-app-bg flex h-[100dvh] w-full max-w-full overflow-hidden text-slate-900">
@@ -5233,7 +5605,11 @@ export default function App() {
                 onClick={() => {
                   const targetUid = incomingMsgBanner.senderId;
                   setIncomingMsgBanner(null);
-                  void processPushWakeAction({ openChatUid: targetUid });
+                  if (isGroupChatId(targetUid)) {
+                    void processPushWakeAction({ openGroupId: targetUid });
+                  } else {
+                    void processPushWakeAction({ openChatUid: targetUid });
+                  }
                 }}
                 className="flex min-w-0 flex-1 items-center gap-3 text-left"
               >
@@ -5303,7 +5679,7 @@ export default function App() {
               {/* Chat List Sidebar */}
               <section
                 className={`w-full md:w-80 lg:w-96 shrink-0 flex-col border-r border-emerald-950/10 bg-white ${
-                  selectedPeer ? 'hidden md:flex' : 'flex'
+                  selectedPeer || selectedGroupId ? 'hidden md:flex' : 'flex'
                 }`}
               >
                 {/* Top Header of Conversas: WhatsApp-style Multi-Selection Bar OR Default Header */}
@@ -5312,14 +5688,17 @@ export default function App() {
                     const selIds = Array.from(selectedChatIds);
                     const selThreads = mergedChats.filter((c) => selectedChatIds.has(c.id));
                     const singleThread = selThreads.length === 1 ? selThreads[0] : null;
-                    const singleMatched = singleThread
+                    const hasSelectedGroup = selThreads.some((t) => Boolean(t.isGroup));
+                    const singleMatched = singleThread && !singleThread.isGroup
                       ? contacts.find((ct) => ct.matchedUid === singleThread.otherUid)
                       : undefined;
-                    const singleDir = singleThread
+                    const singleDir = singleThread && !singleThread.isGroup
                       ? directoryByUid.get(singleThread.otherUid)
                       : undefined;
                     const singleName = singleThread
-                      ? singleMatched?.name || singleDir?.displayName || singleThread.otherName
+                      ? singleThread.isGroup
+                        ? singleThread.otherName
+                        : singleMatched?.name || singleDir?.displayName || singleThread.otherName
                       : '';
                     const allPinned = selIds.every((id) => chatPrefs.pinnedChatIds.includes(id));
                     const allMuted = selIds.every((id) => chatPrefs.mutedChatIds.includes(id));
@@ -5327,7 +5706,9 @@ export default function App() {
                     const allFav = selIds.every((id) => chatPrefs.favoriteChatIds.includes(id));
                     const allLocked = selIds.every((id) => chatPrefs.lockedChatIds.includes(id));
                     const allUnread = selIds.every((id) => chatPrefs.unreadChatIds.includes(id));
-                    const selPeerUids = Array.from(new Set(selThreads.map((t) => t.otherUid)));
+                    const selPeerUids = Array.from(
+                      new Set(selThreads.filter((t) => !t.isGroup).map((t) => t.otherUid))
+                    );
                     const allBlocked =
                       selPeerUids.length > 0 &&
                       selPeerUids.every((u) => chatPrefs.blockedUids.includes(u));
@@ -5467,7 +5848,7 @@ export default function App() {
                                       </button>
                                     )}
 
-                                    {singleThread && (
+                                    {singleThread && !singleThread.isGroup && (
                                       <button
                                         type="button"
                                         onClick={() => {
@@ -5592,24 +5973,26 @@ export default function App() {
                                       <span>Limpar conversa</span>
                                     </button>
 
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setShowChatListMenu(false);
-                                        setChatConfirmModal({
-                                          kind: allBlocked ? 'unblock' : 'block',
-                                          chatIds: selIds,
-                                          peerUids: selPeerUids,
-                                          targetName: singleName,
-                                        });
-                                      }}
-                                      className={`flex min-h-[44px] w-full items-center gap-3 border-t border-slate-100 px-4 py-2.5 text-left text-sm font-bold hover:bg-red-50 ${
-                                        allBlocked ? 'text-[#0E7A34]' : 'text-red-600'
-                                      }`}
-                                    >
-                                      <Ban className="h-4 w-4 shrink-0" />
-                                      <span>{allBlocked ? 'Desbloquear' : 'Bloquear'}</span>
-                                    </button>
+                                    {!hasSelectedGroup && selPeerUids.length > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setShowChatListMenu(false);
+                                          setChatConfirmModal({
+                                            kind: allBlocked ? 'unblock' : 'block',
+                                            chatIds: selIds,
+                                            peerUids: selPeerUids,
+                                            targetName: singleName,
+                                          });
+                                        }}
+                                        className={`flex min-h-[44px] w-full items-center gap-3 border-t border-slate-100 px-4 py-2.5 text-left text-sm font-bold hover:bg-red-50 ${
+                                          allBlocked ? 'text-[#0E7A34]' : 'text-red-600'
+                                        }`}
+                                      >
+                                        <Ban className="h-4 w-4 shrink-0" />
+                                        <span>{allBlocked ? 'Desbloquear' : 'Bloquear'}</span>
+                                      </button>
+                                    )}
                                   </div>
                                 </>
                               )}
@@ -5672,6 +6055,15 @@ export default function App() {
                         )}
                         <button
                           type="button"
+                          onClick={() => setShowCreateGroupModal(true)}
+                          title="Criar novo grupo"
+                          className="inline-flex min-h-[34px] items-center gap-1 rounded-full border border-[#0E7A34]/30 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-[#0E7A34] transition hover:bg-emerald-100 active:scale-95"
+                        >
+                          <Users className="h-3.5 w-3.5" />
+                          <span>Grupo</span>
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => setActiveTab('contacts')}
                           className="rounded-full bg-gradient-to-r from-[#16A34A] to-[#0E7A34] px-3.5 py-1.5 text-xs font-bold text-white shadow-sm shadow-emerald-900/15 transition hover:brightness-105 active:scale-95"
                         >
@@ -5691,7 +6083,7 @@ export default function App() {
                         spellCheck={false}
                         value={chatSearch}
                         onChange={(e) => setChatSearch(e.target.value)}
-                        placeholder="Buscar conversa, contato, telefone ou CFI..."
+                        placeholder="Buscar conversa, grupo, contato ou CFI..."
                         className="h-10 w-full rounded-full border border-slate-200/90 bg-[#F4F8F5] pl-10 pr-9 text-sm text-slate-900 placeholder:text-slate-400 transition focus:border-[#0E7A34] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0E7A34]/15"
                       />
                       {chatPhoneLookupBusy ? (
@@ -5708,7 +6100,7 @@ export default function App() {
                       ) : null}
                     </div>
 
-                    {/* Interactive Conversation Filter Tabs (Todas, Não lidas, Favoritos, Listas...) */}
+                    {/* Interactive Conversation Filter Tabs (Todas, Não lidas, Favoritos, Grupos, Convites, Listas...) */}
                     {chatListFilter !== 'archived' && chatListFilter !== 'locked' && (
                       <div className="mt-2.5 flex items-center gap-1.5 overflow-x-auto pb-0.5">
                         <button
@@ -5744,6 +6136,33 @@ export default function App() {
                         >
                           Favoritos
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => setChatListFilter('groups')}
+                          className={`whitespace-nowrap shrink-0 rounded-full px-3 py-1.5 text-xs font-bold transition ${
+                            chatListFilter === 'groups'
+                              ? 'bg-emerald-50 text-[#0E7A34] ring-1 ring-[#0E7A34]/30'
+                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
+                          }`}
+                        >
+                          Grupos{groups.length > 0 ? ` ${groups.length}` : ''}
+                        </button>
+                        {(pendingGroupInvites.length > 0 || sentGroupInvites.length > 0) && (
+                          <button
+                            type="button"
+                            onClick={() => setShowGroupInvitesModal(true)}
+                            className={`whitespace-nowrap shrink-0 rounded-full px-3 py-1.5 text-xs font-bold transition ${
+                              pendingGroupInvites.length > 0
+                                ? 'bg-amber-100 text-amber-900 ring-1 ring-amber-300'
+                                : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
+                            }`}
+                          >
+                            Convites
+                            {pendingGroupInvites.length > 0
+                              ? ` (${pendingGroupInvites.length})`
+                              : ''}
+                          </button>
+                        )}
                         {chatPrefs.customLists.map((lst) => {
                           const key = `list:${lst.id}`;
                           return (
@@ -5780,6 +6199,33 @@ export default function App() {
                 )}
 
                 <div className="flex-1 min-h-0 overflow-y-auto pb-safe-nav md:pb-2">
+                  {/* Mandatory Group Invite Acceptance Banner */}
+                  {pendingGroupInvites.length > 0 && (
+                    <div className="mx-3 mt-2.5 flex items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50/90 px-3.5 py-2.5">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#0E7A34] text-white">
+                          <UserPlus className="h-4 w-4" />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-bold text-emerald-950">
+                            {pendingGroupInvites.length === 1
+                              ? `Convite para "${pendingGroupInvites[0].groupName}"`
+                              : `${pendingGroupInvites.length} convites de grupo pendentes`}
+                          </p>
+                          <p className="truncate text-[11px] text-emerald-800">
+                            Você só entra se clicar em Aceitar
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowGroupInvitesModal(true)}
+                        className="min-h-[36px] shrink-0 rounded-xl bg-[#0E7A34] px-3 text-xs font-bold text-white transition hover:bg-[#0B6129]"
+                      >
+                        Revisar
+                      </button>
+                    </div>
+                  )}
                   {/* Discreet Offline Mode & Sync Banner at top of Conversas */}
                   {(!isOnline || myOutboxPackets.length > 0) && (
                     <div
@@ -5877,16 +6323,28 @@ export default function App() {
                         </p>
                         <div className="flex items-center gap-2.5 overflow-x-auto pb-1">
                           {shortcutThreads.map((st) => {
-                            const matched = contacts.find((c) => c.matchedUid === st.otherUid);
-                            const dir = directoryByUid.get(st.otherUid);
-                            const name = matched?.name || dir?.displayName || st.otherName;
+                            const matched = !st.isGroup
+                              ? contacts.find((c) => c.matchedUid === st.otherUid)
+                              : undefined;
+                            const dir = !st.isGroup
+                              ? directoryByUid.get(st.otherUid)
+                              : undefined;
+                            const name = st.isGroup
+                              ? st.otherName
+                              : matched?.name || dir?.displayName || st.otherName;
                             const firstName = name.split(' ')[0] || name;
-                            const avatarBg = matched?.avatarBg || dir?.avatarColor || '#0E7A34';
+                            const avatarBg = st.isGroup
+                              ? st.avatarColor || '#0E7A34'
+                              : matched?.avatarBg || dir?.avatarColor || '#0E7A34';
                             return (
                               <button
                                 key={st.id}
                                 type="button"
-                                onClick={() =>
+                                onClick={() => {
+                                  if (st.isGroup) {
+                                    openGroupChat(st.otherUid, st.otherName);
+                                    return;
+                                  }
                                   void openChatWithPeer({
                                     uid: st.otherUid,
                                     name,
@@ -5902,8 +6360,8 @@ export default function App() {
                                       matched?.storefrontName || dir?.storefrontName,
                                     deliveryPolicyLabel:
                                       matched?.deliveryPolicyLabel || dir?.deliveryPolicyLabel,
-                                  })
-                                }
+                                  });
+                                }}
                                 className="flex w-14 shrink-0 flex-col items-center gap-1 text-center"
                               >
                                 {dir?.avatarUrl ? (
@@ -5917,7 +6375,11 @@ export default function App() {
                                     className="flex h-11 w-11 items-center justify-center rounded-full text-xs font-bold text-white ring-2 ring-[#0E7A34]/25"
                                     style={{ backgroundColor: avatarBg }}
                                   >
-                                    {getInitials(name)}
+                                    {st.isGroup ? (
+                                      <Users className="h-4.5 w-4.5" />
+                                    ) : (
+                                      getInitials(name)
+                                    )}
                                   </div>
                                 )}
                                 <span className="w-full truncate text-[11px] font-semibold text-slate-700">
@@ -5995,31 +6457,41 @@ export default function App() {
                         </div>
                       )}
                       {filteredChats.map((thread) => {
-                        const matchedContact = contacts.find(
-                          (c) => c.matchedUid === thread.otherUid
-                        );
-                        const dir = directoryByUid.get(thread.otherUid);
-                        const displayName =
-                          matchedContact?.name || dir?.displayName || thread.otherName;
-                        const adminRowMatch = isSupportAdmin
+                        const isGroupThread = Boolean(thread.isGroup);
+                        const matchedContact = !isGroupThread
+                          ? contacts.find((c) => c.matchedUid === thread.otherUid)
+                          : undefined;
+                        const dir = !isGroupThread
+                          ? directoryByUid.get(thread.otherUid)
+                          : undefined;
+                        const displayName = isGroupThread
+                          ? thread.otherName
+                          : matchedContact?.name || dir?.displayName || thread.otherName;
+                        const adminRowMatch = !isGroupThread && isSupportAdmin
                           ? adminUsers.find((a) => a.uid === thread.otherUid)
                           : undefined;
-                        const photoUrl = dir?.avatarUrl || adminRowMatch?.avatarUrl;
-                        const avatarBg =
-                          matchedContact?.avatarBg ||
-                          dir?.avatarColor ||
-                          adminRowMatch?.avatarBg ||
-                          '#0E7A34';
-                        const isOpenSelected = selectedPeer?.uid === thread.otherUid;
+                        const photoUrl = isGroupThread
+                          ? undefined
+                          : dir?.avatarUrl || adminRowMatch?.avatarUrl;
+                        const avatarBg = isGroupThread
+                          ? thread.avatarColor || '#0E7A34'
+                          : matchedContact?.avatarBg ||
+                            dir?.avatarColor ||
+                            adminRowMatch?.avatarBg ||
+                            '#0E7A34';
+                        const isOpenSelected = isGroupThread
+                          ? selectedGroupId === thread.id
+                          : selectedPeer?.uid === thread.otherUid;
                         const isRowChecked = selectedChatIds.has(thread.id);
                         const isChatSelectionActive = selectedChatIds.size > 0;
                         const isPinned = chatPrefs.pinnedChatIds.includes(thread.id);
                         const isMuted = chatPrefs.mutedChatIds.includes(thread.id);
                         const isFav = chatPrefs.favoriteChatIds.includes(thread.id);
                         const isUnread = chatPrefs.unreadChatIds.includes(thread.id);
-                        const isBlocked = chatPrefs.blockedUids.includes(thread.otherUid);
+                        const isBlocked =
+                          !isGroupThread && chatPrefs.blockedUids.includes(thread.otherUid);
                         const rowActivity =
-                          !isBlocked && !hiddenPresenceUids.has(thread.otherUid)
+                          !isGroupThread && !isBlocked && !hiddenPresenceUids.has(thread.otherUid)
                             ? peerActivityMap.get(thread.otherUid)?.activity ?? null
                             : null;
                         const rawLastText = thread.lastMessage || 'Conversa iniciada';
@@ -6030,6 +6502,10 @@ export default function App() {
                         const isPdfPreview = /\.pdf\b|^pdf\b/i.test(lastText.trim());
 
                         const openRowPeer = () => {
+                          if (isGroupThread) {
+                            openGroupChat(thread.id, thread.otherName);
+                            return;
+                          }
                           void openChatWithPeer({
                             uid: thread.otherUid,
                             name: displayName,
@@ -6093,6 +6569,10 @@ export default function App() {
                                   toggleChatSelection(thread.id);
                                   return;
                                 }
+                                if (isGroupThread) {
+                                  openRowPeer();
+                                  return;
+                                }
                                 const initialPhone =
                                   matchedContact?.phone ||
                                   dir?.virtualLine ||
@@ -6150,12 +6630,16 @@ export default function App() {
                               title={
                                 isChatSelectionActive
                                   ? 'Marcar ou desmarcar conversa'
-                                  : `Ver foto de ${displayName}`
+                                  : isGroupThread
+                                    ? `Abrir grupo ${displayName}`
+                                    : `Ver foto de ${displayName}`
                               }
                               aria-label={
                                 isChatSelectionActive
                                   ? `Selecionar ${displayName}`
-                                  : `Ampliar foto de ${displayName}`
+                                  : isGroupThread
+                                    ? `Abrir grupo ${displayName}`
+                                    : `Ampliar foto de ${displayName}`
                               }
                               className="relative shrink-0 rounded-full cursor-pointer transition hover:opacity-90 active:scale-95 focus:outline-none focus:ring-2 focus:ring-[#0E7A34]/40"
                             >
@@ -6170,7 +6654,11 @@ export default function App() {
                                   className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white shadow-xs"
                                   style={{ backgroundColor: avatarBg }}
                                 >
-                                  {getInitials(displayName)}
+                                  {isGroupThread ? (
+                                    <Users className="h-5 w-5" />
+                                  ) : (
+                                    getInitials(displayName)
+                                  )}
                                 </div>
                               )}
                               {isRowChecked ? (
@@ -6181,6 +6669,7 @@ export default function App() {
                                   <Check className="h-3 w-3 stroke-[3]" />
                                 </span>
                               ) : (
+                                !isGroupThread &&
                                 isUserEffectivelyOnline(dir) && (
                                   <span
                                     className="absolute bottom-0 right-0 h-3 w-3 rounded-full bg-[#16A34A] ring-2 ring-white"
@@ -6209,6 +6698,11 @@ export default function App() {
                                   <span className="truncate text-sm font-bold text-slate-900">
                                     {displayName}
                                   </span>
+                                  {isGroupThread && (
+                                    <span className="shrink-0 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-[#0E7A34]">
+                                      {thread.memberCount || 1}
+                                    </span>
+                                  )}
                                   {isFav && (
                                     <Star className="h-3 w-3 shrink-0 fill-amber-400 text-amber-500" />
                                   )}
@@ -6263,13 +6757,14 @@ export default function App() {
                                   {isPinned && (
                                     <Pin className="h-3.5 w-3.5 text-slate-400" />
                                   )}
-                                  {hasLiveStorefront(
-                                    thread.otherUid,
-                                    Boolean(matchedContact?.hasStorefront || dir?.hasStorefront),
-                                    dir?.commercialBanned
-                                  ) && (
-                                    <Store className="h-4 w-4 text-[#0E7A34]" />
-                                  )}
+                                  {!isGroupThread &&
+                                    hasLiveStorefront(
+                                      thread.otherUid,
+                                      Boolean(matchedContact?.hasStorefront || dir?.hasStorefront),
+                                      dir?.commercialBanned
+                                    ) && (
+                                      <Store className="h-4 w-4 text-[#0E7A34]" />
+                                    )}
                                   {isUnread && (
                                     <span
                                       className="h-2.5 w-2.5 rounded-full bg-[#16A34A]"
@@ -6410,10 +6905,430 @@ export default function App() {
               {/* Active Chat Thread Area */}
               <section
                 className={`flex-1 flex-col min-w-0 ${
-                  selectedPeer ? 'flex' : 'hidden md:flex'
+                  selectedPeer || selectedGroupId ? 'flex' : 'hidden md:flex'
                 }`}
               >
-                {selectedPeer ? (
+                {selectedGroupId && activeGroup ? (
+                  <ChatThreadView
+                    key={activeGroup.groupId}
+                    myUid={profile.uid}
+                    myName={profile.name}
+                    myAvatarUrl={profile.avatarUrl}
+                    myInitials={getInitials(profile.name)}
+                    myAvatarBg={profile.avatarBg || '#0E7A34'}
+                    peer={{
+                      uid: activeGroup.groupId,
+                      name: activeGroup.name,
+                      initials: getInitials(activeGroup.name),
+                      avatarBg: activeGroup.avatarColor || '#0E7A34',
+                      role: 'normal',
+                      hasStorefront: false,
+                    }}
+                    peerPresence={null}
+                    peerActivity={null}
+                    onPreviewAvatar={setAvatarPreview}
+                    messages={mergedGroupMessages}
+                    forwardTargets={forwardTargets}
+                    savedContacts={contacts.map((c) => ({
+                      id: c.id,
+                      name: c.name,
+                      phone: c.phone,
+                      matchedUid: c.matchedUid,
+                    }))}
+                    onSaveSharedContact={async (contact) => {
+                      const batch = await upsertLocalPhonebookBatch({
+                        ownerId: profile.uid,
+                        entries: [{ name: contact.name, phone: contact.phone }],
+                        existingContacts: contacts,
+                        lookupPhone: lookupRegisteredUserByPhone,
+                      });
+                      setLocalContacts(batch.contacts);
+                      if (batch.added > 0) {
+                        void saveRealContactToPhonebook({
+                          ownerId: profile.uid,
+                          name: contact.name,
+                          phone: contact.phone,
+                        }).catch(() => {});
+                      }
+                      const matched = batch.matched > 0;
+                      showToast(
+                        matched
+                          ? `${contact.name} salvo na agenda e encontrado no ChatFi!`
+                          : `${contact.name} salvo na sua agenda do ChatFi!`
+                      );
+                      return { matched };
+                    }}
+                    onStartChatWithSharedContact={async (contact) => {
+                      const found = await lookupRegisteredUserByPhone(contact.phone);
+                      if (found) {
+                        void saveRealContactToPhonebook({
+                          ownerId: profile.uid,
+                          name: contact.name || found.displayName,
+                          phone: contact.phone,
+                        }).catch(() => {});
+                        await openChatWithPeer({
+                          uid: found.uid,
+                          name: contact.name || found.displayName,
+                          initials: found.initials,
+                          avatarBg: found.avatarColor,
+                          avatarUrl: found.avatarUrl,
+                          phone: formatPhoneDisplay(contact.phone),
+                          role: found.role,
+                          hasStorefront: found.hasStorefront,
+                          storefrontName: found.storefrontName,
+                          deliveryPolicyLabel: found.deliveryPolicy.label,
+                        });
+                        return;
+                      }
+                      showToast(
+                        `${contact.name} ainda não usa o ChatFi. Toque em "Salvar" ou ".vcf" para guardar o número.`
+                      );
+                    }}
+                    isOffline={!isOnline}
+                    pendingCount={0}
+                    onNotify={showToast}
+                    onBack={() => setSelectedGroupId(null)}
+                    groupInfo={{
+                      group: activeGroup,
+                      members: activeGroupMembers,
+                      pollsById: activeGroupPollsById,
+                      isAdmin: activeGroup.adminIds.includes(profile.uid),
+                      onOpenGroupInfo: () => setShowGroupInfoModal(true),
+                      onCreatePoll: async ({ question, options, allowMultiple }) => {
+                        await createGroupPoll({
+                          groupId: activeGroup.groupId,
+                          creatorUid: profile.uid,
+                          creatorName: profile.name,
+                          creatorAvatarUrl: profile.avatarUrl,
+                          question,
+                          options,
+                          allowMultiple,
+                          authUser,
+                        });
+                      },
+                      onLeaveGroup: () => setLeaveGroupConfirmTarget(activeGroup),
+                    }}
+                    onSendText={async (text) => {
+                      if (!isOnline) {
+                        throw new Error('Conecte-se à internet para enviar mensagens no grupo.');
+                      }
+                      const cleanPushPreview =
+                        text.startsWith('» ') && text.includes('\n')
+                          ? text.slice(text.indexOf('\n') + 1).trim() || text
+                          : text;
+                      await sendGroupMessage({
+                        groupId: activeGroup.groupId,
+                        senderUid: profile.uid,
+                        senderName: profile.name,
+                        senderAvatarUrl: profile.avatarUrl,
+                        type: 'text',
+                        text,
+                        pushPreviewText: cleanPushPreview,
+                        authUser,
+                      });
+                    }}
+                    onSendAudio={async (audioBlob, audioDuration, replyCaption) => {
+                      if (!isOnline) {
+                        throw new Error('Conecte-se à internet para enviar áudios no grupo.');
+                      }
+                      await sendGroupMediaWithTransitBridge({
+                        groupId: activeGroup.groupId,
+                        groupName: activeGroup.name,
+                        myUid: profile.uid,
+                        myName: profile.name,
+                        myAvatarUrl: profile.avatarUrl,
+                        mediaType: 'audio',
+                        blob: audioBlob,
+                        durationLabel: audioDuration,
+                        caption: replyCaption || undefined,
+                        authUser,
+                      });
+                    }}
+                    onSendImage={async (imageBlob, caption) => {
+                      if (!isOnline) {
+                        throw new Error('Conecte-se à internet para enviar imagens no grupo.');
+                      }
+                      await sendGroupMediaWithTransitBridge({
+                        groupId: activeGroup.groupId,
+                        groupName: activeGroup.name,
+                        myUid: profile.uid,
+                        myName: profile.name,
+                        myAvatarUrl: profile.avatarUrl,
+                        mediaType: 'image',
+                        blob: imageBlob,
+                        caption: caption || 'Foto',
+                        authUser,
+                      });
+                    }}
+                    onSendVideo={async (videoBlob, videoDuration, caption) => {
+                      if (!isOnline) {
+                        throw new Error('Conecte-se à internet para enviar vídeos no grupo.');
+                      }
+                      const res = await sendGroupMediaWithTransitBridge({
+                        groupId: activeGroup.groupId,
+                        groupName: activeGroup.name,
+                        myUid: profile.uid,
+                        myName: profile.name,
+                        myAvatarUrl: profile.avatarUrl,
+                        mediaType: 'video',
+                        blob: videoBlob,
+                        durationLabel: videoDuration || undefined,
+                        caption: caption || undefined,
+                        authUser,
+                      });
+                      if (res.localOnlyLargeVideo) {
+                        showToast(
+                          `Vídeo grande (${formatBytesPtBr(videoBlob.size)}) salvo neste aparelho em qualidade original.`
+                        );
+                      }
+                    }}
+                    onSendPdf={async (pdfBlob, fileName) => {
+                      if (!isOnline) {
+                        throw new Error('Conecte-se à internet para enviar arquivos no grupo.');
+                      }
+                      const cleanName = (fileName || 'Documento.pdf').trim().slice(0, 120);
+                      await sendGroupMediaWithTransitBridge({
+                        groupId: activeGroup.groupId,
+                        groupName: activeGroup.name,
+                        myUid: profile.uid,
+                        myName: profile.name,
+                        myAvatarUrl: profile.avatarUrl,
+                        mediaType: 'image',
+                        blob: pdfBlob,
+                        fileName: cleanName,
+                        caption: cleanName,
+                        authUser,
+                      });
+                    }}
+                    onForwardMessage={async (target, msg) => {
+                      const targetIsGroup = isGroupChatId(target.uid);
+                      if (msg.type === 'image' || msg.type === 'audio' || msg.type === 'video') {
+                        const cached = await getLocalMedia(msg.id);
+                        let blobToSend: Blob | null = cached?.blob || null;
+                        if (!blobToSend && msg.mediaUrl?.startsWith('data:')) {
+                          blobToSend = dataUrlToBlob(msg.mediaUrl);
+                        }
+                        if (!blobToSend) {
+                          showToast('Esta mídia não está salva neste aparelho para encaminhar.');
+                          return;
+                        }
+                        if (!isOnline) {
+                          showToast('Conecte-se à internet para encaminhar mídias.');
+                          return;
+                        }
+                        const fwdRes = targetIsGroup
+                          ? await sendGroupMediaWithTransitBridge({
+                              groupId: target.uid,
+                              groupName: target.name,
+                              myUid: profile.uid,
+                              myName: profile.name,
+                              myAvatarUrl: profile.avatarUrl,
+                              mediaType: msg.type,
+                              blob: blobToSend,
+                              durationLabel:
+                                msg.type === 'audio'
+                                  ? msg.audioDuration
+                                  : msg.type === 'video'
+                                    ? msg.videoDuration
+                                    : undefined,
+                              caption:
+                                msg.type === 'image' || msg.type === 'video'
+                                  ? msg.text
+                                  : undefined,
+                              fileName: msg.type === 'image' ? msg.text : undefined,
+                              authUser,
+                            })
+                          : await sendMediaWithTransitBridge({
+                              myUid: profile.uid,
+                              myName: profile.name,
+                              myAvatarUrl: profile.avatarUrl,
+                              recipientId: target.uid,
+                              recipientName: target.name,
+                              mediaType: msg.type,
+                              blob: blobToSend,
+                              mimeType: cached?.mimeType || msg.mediaMimeType || blobToSend.type,
+                              durationLabel:
+                                msg.type === 'audio'
+                                  ? msg.audioDuration
+                                  : msg.type === 'video'
+                                    ? msg.videoDuration
+                                    : undefined,
+                              caption:
+                                msg.type === 'image' || msg.type === 'video'
+                                  ? msg.text
+                                  : undefined,
+                              authUser,
+                            });
+                        if (fwdRes.localOnlyLargeVideo) {
+                          showToast(
+                            `Referência do vídeo grande encaminhada para ${target.name}.`
+                          );
+                        } else {
+                          showToast(`Encaminhado para ${target.name}!`);
+                        }
+                        return;
+                      }
+
+                      const forwardText =
+                        msg.type === 'poll' ? `📊 Enquete: ${msg.text || ''}` : msg.text || '';
+                      if (targetIsGroup) {
+                        if (!isOnline) {
+                          showToast('Conecte-se à internet para encaminhar para grupos.');
+                          return;
+                        }
+                        await sendGroupMessage({
+                          groupId: target.uid,
+                          senderUid: profile.uid,
+                          senderName: profile.name,
+                          senderAvatarUrl: profile.avatarUrl,
+                          type: 'text',
+                          text: forwardText,
+                          pushPreviewText: forwardText,
+                          authUser,
+                        });
+                        showToast(`Encaminhado para ${target.name}!`);
+                        return;
+                      }
+
+                      const { queuedOffline } = await sendOrQueueMessage(
+                        {
+                          senderId: profile.uid,
+                          senderName: profile.name,
+                          senderAvatarUrl: profile.avatarUrl,
+                          recipientId: target.uid,
+                          recipientName: target.name,
+                          type: 'text',
+                          text: forwardText,
+                          pushPreviewText: forwardText,
+                          pushMessageType: 'text',
+                        },
+                        authUser
+                      );
+                      showToast(
+                        queuedOffline
+                          ? `Salvo na fila para ${target.name} (aguardando rede).`
+                          : `Encaminhado para ${target.name}!`
+                      );
+                    }}
+                    onDeleteMessagesForMe={async (messageIds) => {
+                      const clean = Array.from(new Set(messageIds.filter(Boolean)));
+                      if (clean.length === 0) return;
+                      const deletedMeKey = `chatfi_deleted_for_me_v1_${profile.uid}`;
+                      setDeletedForMeIds((prev) => {
+                        const next = new Set(prev);
+                        for (const id of clean) next.add(id);
+                        try {
+                          localStorage.setItem(
+                            deletedMeKey,
+                            JSON.stringify(Array.from(next).slice(-5000))
+                          );
+                        } catch {
+                          // ignore storage quota
+                        }
+                        return next;
+                      });
+                      await deleteLocalMediaItems(clean).catch(() => {});
+                      if (authUser) {
+                        void persistDeletedForMeOnServer(authUser, clean);
+                      }
+                      showToast(
+                        clean.length === 1
+                          ? 'Mensagem apagada para você.'
+                          : `${clean.length} mensagens apagadas para você.`
+                      );
+                    }}
+                    onDeleteMessagesForAll={async (msgsToDelete) => {
+                      const isGrpAdmin = activeGroup.adminIds.includes(profile.uid);
+                      const targets = msgsToDelete.filter(
+                        (m) => (m.senderId === profile.uid || isGrpAdmin) && !m.deletedForAll
+                      );
+                      if (targets.length === 0) return;
+                      const nowMs = Date.now();
+                      setDeletedForAllMap((prev) => {
+                        const next = new Map(prev);
+                        for (const m of targets) {
+                          next.set(`${activeGroup.groupId}__${m.id}`, nowMs);
+                        }
+                        return next;
+                      });
+                      await deleteLocalMediaItems(targets.map((m) => m.id)).catch(() => {});
+                      await cleanupServerTransitMedia(
+                        targets.map((m) => ({ chatId: activeGroup.groupId, messageId: m.id })),
+                        authUser
+                      ).catch(() => {});
+                      await deleteGroupMessagesForAll({
+                        groupId: activeGroup.groupId,
+                        messageIds: targets.map((m) => m.id),
+                      }).catch(() => {});
+                      if (authUser) {
+                        const token = await authUser.getIdToken().catch(() => '');
+                        if (token) {
+                          await fetch('/api/chats/delete-for-all', {
+                            method: 'POST',
+                            headers: {
+                              'Content-Type': 'application/json',
+                              Authorization: `Bearer ${token}`,
+                            },
+                            body: JSON.stringify({
+                              chatId: activeGroup.groupId,
+                              messageIds: targets.map((m) => m.id),
+                            }),
+                          }).catch(() => {});
+                        }
+                      }
+                      showToast(
+                        targets.length === 1
+                          ? 'Mensagem apagada para todos.'
+                          : `${targets.length} mensagens apagadas para todos.`
+                      );
+                    }}
+                    onStartCall={() =>
+                      showToast('Chamadas estão disponíveis nas conversas individuais.')
+                    }
+                    onOpenStorefront={() => {}}
+                    onInspectOrder={() => {}}
+                    isChatMuted={chatPrefs.mutedChatIds.includes(activeGroup.groupId)}
+                    isChatFavorite={chatPrefs.favoriteChatIds.includes(activeGroup.groupId)}
+                    isChatLocked={chatPrefs.lockedChatIds.includes(activeGroup.groupId)}
+                    hasShortcut={chatPrefs.shortcutChatIds.includes(activeGroup.groupId)}
+                    onAddShortcut={() =>
+                      setShortcutModalTarget({
+                        chatId: activeGroup.groupId,
+                        peerUid: activeGroup.groupId,
+                        peerName: activeGroup.name,
+                      })
+                    }
+                    onToggleLockChat={() =>
+                      handleRequestToggleLockChats([activeGroup.groupId], activeGroup.name)
+                    }
+                    onToggleFavoriteChat={() =>
+                      toggleIdsInPrefList('favoriteChatIds', [activeGroup.groupId], {
+                        added: 'Grupo adicionado aos favoritos.',
+                        removed: 'Grupo removido dos favoritos.',
+                      })
+                    }
+                    onOpenAddToList={() =>
+                      setAddToListTarget({
+                        chatIds: [activeGroup.groupId],
+                        title: activeGroup.name,
+                      })
+                    }
+                    onToggleMuteChat={() =>
+                      toggleIdsInPrefList('mutedChatIds', [activeGroup.groupId], {
+                        added: 'Notificações do grupo silenciadas.',
+                        removed: 'Notificações do grupo reativadas.',
+                      })
+                    }
+                    onClearChat={() =>
+                      setChatConfirmModal({
+                        kind: 'clear',
+                        chatIds: [activeGroup.groupId],
+                        peerUids: [],
+                        targetName: activeGroup.name,
+                      })
+                    }
+                  />
+                ) : selectedPeer ? (
                   <ChatThreadView
                     myUid={profile.uid}
                     myName={profile.name}
@@ -6701,6 +7616,7 @@ export default function App() {
                       });
                     }}
                     onForwardMessage={async (target, msg) => {
+                      const targetIsGroup = isGroupChatId(target.uid);
                       if (msg.type === 'image' || msg.type === 'audio' || msg.type === 'video') {
                         const cached = await getLocalMedia(msg.id);
                         let blobToSend: Blob | null = cached?.blob || null;
@@ -6715,27 +7631,49 @@ export default function App() {
                           showToast('Conecte-se à internet para encaminhar mídias.');
                           return;
                         }
-                        const fwdRes = await sendMediaWithTransitBridge({
-                          myUid: profile.uid,
-                          myName: profile.name,
-                          myAvatarUrl: profile.avatarUrl,
-                          recipientId: target.uid,
-                          recipientName: target.name,
-                          mediaType: msg.type,
-                          blob: blobToSend,
-                          mimeType: cached?.mimeType || msg.mediaMimeType || blobToSend.type,
-                          durationLabel:
-                            msg.type === 'audio'
-                              ? msg.audioDuration
-                              : msg.type === 'video'
-                                ? msg.videoDuration
-                                : undefined,
-                          caption:
-                            msg.type === 'image' || msg.type === 'video'
-                              ? msg.text
-                              : undefined,
-                          authUser,
-                        });
+                        const fwdRes = targetIsGroup
+                          ? await sendGroupMediaWithTransitBridge({
+                              groupId: target.uid,
+                              groupName: target.name,
+                              myUid: profile.uid,
+                              myName: profile.name,
+                              myAvatarUrl: profile.avatarUrl,
+                              mediaType: msg.type,
+                              blob: blobToSend,
+                              durationLabel:
+                                msg.type === 'audio'
+                                  ? msg.audioDuration
+                                  : msg.type === 'video'
+                                    ? msg.videoDuration
+                                    : undefined,
+                              caption:
+                                msg.type === 'image' || msg.type === 'video'
+                                  ? msg.text
+                                  : undefined,
+                              fileName: msg.type === 'image' ? msg.text : undefined,
+                              authUser,
+                            })
+                          : await sendMediaWithTransitBridge({
+                              myUid: profile.uid,
+                              myName: profile.name,
+                              myAvatarUrl: profile.avatarUrl,
+                              recipientId: target.uid,
+                              recipientName: target.name,
+                              mediaType: msg.type,
+                              blob: blobToSend,
+                              mimeType: cached?.mimeType || msg.mediaMimeType || blobToSend.type,
+                              durationLabel:
+                                msg.type === 'audio'
+                                  ? msg.audioDuration
+                                  : msg.type === 'video'
+                                    ? msg.videoDuration
+                                    : undefined,
+                              caption:
+                                msg.type === 'image' || msg.type === 'video'
+                                  ? msg.text
+                                  : undefined,
+                              authUser,
+                            });
                         if (fwdRes.localOnlyLargeVideo) {
                           showToast(
                             `Referência do vídeo grande (${formatBytesPtBr(blobToSend.size)}) encaminhada para ${target.name} sem custo em nuvem.`
@@ -6743,6 +7681,25 @@ export default function App() {
                         } else {
                           showToast(`Encaminhado para ${target.name}!`);
                         }
+                        return;
+                      }
+
+                      if (targetIsGroup) {
+                        if (!isOnline) {
+                          showToast('Conecte-se à internet para encaminhar para grupos.');
+                          return;
+                        }
+                        await sendGroupMessage({
+                          groupId: target.uid,
+                          senderUid: profile.uid,
+                          senderName: profile.name,
+                          senderAvatarUrl: profile.avatarUrl,
+                          type: 'text',
+                          text: msg.text || '',
+                          pushPreviewText: msg.text,
+                          authUser,
+                        });
+                        showToast(`Encaminhado para ${target.name}!`);
                         return;
                       }
 
@@ -8202,6 +9159,9 @@ export default function App() {
               ) {
                 setSelectedPeer(null);
               }
+              if (selectedGroupId && lockPinModal.chatIds.includes(selectedGroupId)) {
+                setSelectedGroupId(null);
+              }
               setLockPinModal(null);
               exitChatSelection();
               showToast('Senha criada e conversa trancada!');
@@ -8396,6 +9356,112 @@ export default function App() {
         }
         onOpenOfficialSupportChat={handleOpenOfficialSupportChat}
       />
+
+      {/* Modais de Grupos ChatFi (Criação, Convites com Aceite Obrigatório, Dados/Participantes/Aviso e Sair) */}
+      <CreateGroupModal
+        open={showCreateGroupModal}
+        onClose={() => setShowCreateGroupModal(false)}
+        myUid={profile.uid}
+        myName={profile.name}
+        myAvatarColor={profile.avatarBg}
+        contacts={contacts}
+        directoryUsers={effectiveDirectoryUsers}
+        onGroupCreated={(groupId, inviteCount) => {
+          openGroupDirect(groupId);
+          showToast(
+            inviteCount > 0
+              ? `Grupo criado! ${inviteCount} ${
+                  inviteCount === 1 ? 'convite pendente enviado' : 'convites pendentes enviados'
+                }.`
+              : 'Grupo criado!'
+          );
+        }}
+        onNotify={showToast}
+      />
+
+      <GroupInvitesModal
+        open={showGroupInvitesModal}
+        onClose={() => setShowGroupInvitesModal(false)}
+        myUid={profile.uid}
+        myName={profile.name}
+        myAvatarColor={profile.avatarBg}
+        pendingInvites={pendingGroupInvites}
+        sentInvites={sentGroupInvites}
+        onAcceptedGroup={(groupId) => openGroupDirect(groupId)}
+        onNotify={showToast}
+      />
+
+      <GroupInfoModal
+        open={showGroupInfoModal}
+        onClose={() => setShowGroupInfoModal(false)}
+        group={activeGroup}
+        members={activeGroupMembers}
+        myUid={profile.uid}
+        myName={profile.name}
+        isMuted={Boolean(activeGroup && chatPrefs.mutedChatIds.includes(activeGroup.groupId))}
+        onToggleMute={() => {
+          if (!activeGroup) return;
+          toggleIdsInPrefList('mutedChatIds', [activeGroup.groupId], {
+            added: 'Notificações do grupo silenciadas.',
+            removed: 'Notificações do grupo reativadas.',
+          });
+        }}
+        contacts={contacts}
+        directoryUsers={effectiveDirectoryUsers}
+        onLeftGroup={(groupId) => {
+          if (selectedGroupId === groupId) setSelectedGroupId(null);
+        }}
+        onNotify={showToast}
+      />
+
+      {leaveGroupConfirmTarget && (
+        <div className="fixed inset-0 z-[90] flex items-end justify-center bg-black/50 p-0 sm:items-center sm:p-4">
+          <div className="w-full max-w-sm rounded-t-2xl bg-white p-5 shadow-2xl sm:rounded-2xl">
+            <div className="flex items-center gap-2.5 text-rose-700">
+              <LogOut className="h-5 w-5 shrink-0" />
+              <h3 className="text-base font-bold text-slate-900">Sair do grupo</h3>
+            </div>
+            <p className="mt-2.5 text-sm text-slate-600">
+              Tem certeza que deseja sair de <strong>{leaveGroupConfirmTarget.name}</strong>? Você só poderá retornar mediante novo convite aceito.
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={leavingGroupBusy}
+                onClick={() => setLeaveGroupConfirmTarget(null)}
+                className="min-h-[44px] rounded-xl border border-slate-200 px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={leavingGroupBusy}
+                onClick={async () => {
+                  const target = leaveGroupConfirmTarget;
+                  if (!target || leavingGroupBusy) return;
+                  setLeavingGroupBusy(true);
+                  try {
+                    await leaveGroup({ group: target, myUid: profile.uid });
+                    setLeaveGroupConfirmTarget(null);
+                    setShowGroupInfoModal(false);
+                    if (selectedGroupId === target.groupId) {
+                      setSelectedGroupId(null);
+                    }
+                    showToast(`Você saiu do grupo "${target.name}".`);
+                  } catch {
+                    showToast('Não foi possível sair do grupo agora.');
+                  } finally {
+                    setLeavingGroupBusy(false);
+                  }
+                }}
+                className="min-h-[44px] rounded-xl bg-rose-600 px-4 text-sm font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                {leavingGroupBusy ? 'Saindo...' : 'Sair do grupo'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

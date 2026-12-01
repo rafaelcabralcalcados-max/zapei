@@ -487,8 +487,44 @@ export async function triggerRemoteMessagePush(
 }
 
 /**
+ * Triggers a real W3C Web Push alert when sending a message to a ChatFi group,
+ * respecting per-member mute and block settings on the server.
+ */
+export async function triggerRemoteGroupMessagePush(
+  authUser: User,
+  params: {
+    groupId: string;
+    senderName: string;
+    senderAvatarUrl?: string;
+    previewText: string;
+    messageType?: 'text' | 'audio' | 'image' | 'video';
+    messageId?: string;
+  }
+): Promise<void> {
+  const safeAvatarHint = sanitizeHttpsAvatarHint(params.senderAvatarUrl);
+  const bodyPayload = {
+    groupId: params.groupId,
+    senderName: params.senderName,
+    ...(safeAvatarHint ? { senderAvatarUrl: safeAvatarHint } : {}),
+    previewText: params.previewText,
+    messageType: params.messageType,
+    ...(params.messageId ? { messageId: params.messageId } : {}),
+  };
+
+  try {
+    await fetchPushWithAuth(
+      authUser,
+      '/api/push/notify-group',
+      JSON.stringify(bodyPayload)
+    );
+  } catch {
+    // Non-blocking
+  }
+}
+
+/**
  * Keeps both the Service Worker and server informed of which conversation is actively open
- * and visible on screen, so incoming messages from that exact contact never pop OS notifications.
+ * and visible on screen, so incoming messages from that exact contact or group never pop OS notifications.
  */
 export async function syncActiveChatPresence(
   authUser: User | null,
@@ -497,7 +533,7 @@ export async function syncActiveChatPresence(
 ): Promise<void> {
   const effectivePeerId = visible && peerId ? peerId : null;
 
-  // 1. Immediately inform Service Worker + dismiss any stale OS notifications from this peer
+  // 1. Immediately inform Service Worker + dismiss any stale OS notifications from this peer or group
   if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
     try {
       const payload = {
@@ -512,8 +548,11 @@ export async function syncActiveChatPresence(
         if (effectivePeerId && typeof reg.getNotifications === 'function') {
           void reg.getNotifications().then((list) => {
             list.forEach((n) => {
-              const d = (n.data || {}) as { senderId?: string; type?: string };
-              if (d.type === 'new_message' && d.senderId === effectivePeerId) {
+              const d = (n.data || {}) as { senderId?: string; groupId?: string; type?: string };
+              if (
+                d.type === 'new_message' &&
+                (d.groupId ? d.groupId === effectivePeerId : d.senderId === effectivePeerId)
+              ) {
                 n.close();
               }
             });

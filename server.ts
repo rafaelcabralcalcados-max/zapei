@@ -1460,6 +1460,95 @@ async function startServer(): Promise<void> {
     }
   );
 
+  // 5a-2. Authenticated Web Push notification for Group Messages (respecting mute, block, and open group)
+  app.post('/api/push/notify-group', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    const senderId = req.verifiedUid!;
+    const callerIdToken = req.idToken || '';
+    const groupId = typeof req.body?.groupId === 'string' ? req.body.groupId.trim().slice(0, 128) : '';
+    const senderName = sanitizePushTitle(req.body?.senderName, 'Participante');
+    const senderAvatarHint =
+      typeof req.body?.senderAvatarUrl === 'string' ? req.body.senderAvatarUrl : undefined;
+    const previewText = sanitizePushBody(req.body?.previewText, senderName, 'Nova mensagem');
+    const messageType =
+      req.body?.messageType === 'audio' ||
+      req.body?.messageType === 'image' ||
+      req.body?.messageType === 'video'
+        ? req.body.messageType
+        : 'text';
+    const messageId =
+      typeof req.body?.messageId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(req.body.messageId)
+        ? req.body.messageId
+        : `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+    if (!/^grp_[a-zA-Z0-9_-]{1,120}$/.test(groupId)) {
+      res.status(400).json({ error: 'Grupo inválido.' });
+      return;
+    }
+
+    const groupDoc = await firestoreRestGetDoc('groups', groupId, callerIdToken).catch(() => null);
+    const memberIdsRaw = Array.isArray(groupDoc?.memberIds) ? (groupDoc.memberIds as unknown[]) : [];
+    const memberIds = memberIdsRaw
+      .filter((id): id is string => typeof id === 'string' && VALID_UID_REGEX.test(id))
+      .slice(0, 250);
+
+    if (!groupDoc || !memberIds.includes(senderId)) {
+      res.status(403).json({ error: 'Sem permissão para notificar este grupo.' });
+      return;
+    }
+
+    const groupName = sanitizePushTitle(groupDoc.name, 'Grupo');
+    const senderAvatarUrl = await resolveSenderAvatarForPush(
+      senderId,
+      callerIdToken,
+      senderAvatarHint
+    );
+
+    let totalSent = 0;
+    let totalRemoved = 0;
+    const targets = memberIds.filter((uid) => uid !== senderId);
+
+    await Promise.all(
+      targets.map(async (recipientId) => {
+        if (await isBlockedByPeerAsync(recipientId, senderId, callerIdToken)) {
+          return;
+        }
+        const mutedIds = chatPrefsStore[recipientId]?.mutedChatIds;
+        if (Array.isArray(mutedIds) && mutedIds.includes(groupId)) {
+          return;
+        }
+        const activeChat = activeChatByUid.get(recipientId);
+        if (activeChat) {
+          const ageMs = Date.now() - activeChat.updatedAt;
+          if (ageMs > ACTIVE_CHAT_TTL_MS) {
+            activeChatByUid.delete(recipientId);
+          } else if (activeChat.peerId === groupId) {
+            return;
+          }
+        }
+        const result = await dispatchPushToUser(
+          recipientId,
+          {
+            type: 'new_message',
+            groupId,
+            groupName,
+            senderId,
+            senderName,
+            ...(senderAvatarUrl ? { senderAvatarUrl } : {}),
+            body: previewText,
+            messageType,
+            messageId,
+          },
+          { ttl: 3600, urgency: 'high' },
+          callerIdToken
+        );
+        totalSent += result.sent;
+        totalRemoved += result.removed;
+      })
+    );
+
+    res.json({ ok: true, sent: totalSent, removed: totalRemoved });
+  });
+
   // 5b. Real-Time In-Memory Presence & WhatsApp-Style Ephemeral Message Relay (Zero Firestore Quota!)
   interface ServerPresenceRecord {
     uid: string;
@@ -2007,14 +2096,58 @@ async function startServer(): Promise<void> {
   const VALID_MESSAGE_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
   const MAX_TRANSIT_BYTES = 25 * 1024 * 1024;
   const TRANSIT_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+  const groupMemberAuthCache = new Map<string, { isMember: boolean; isAdmin: boolean; expiresAtMs: number }>();
 
-  const resolveAuthorizedTransitFile = (
+  const getServerGroupRole = async (
+    groupId: string,
+    uid: string,
+    idToken?: string
+  ): Promise<{ isMember: boolean; isAdmin: boolean }> => {
+    if (!/^grp_[a-zA-Z0-9_-]{1,120}$/.test(groupId) || !VALID_UID_REGEX.test(uid)) {
+      return { isMember: false, isAdmin: false };
+    }
+    const cacheKey = `${groupId}__${uid}`;
+    const cached = groupMemberAuthCache.get(cacheKey);
+    if (cached && cached.expiresAtMs > Date.now()) {
+      return { isMember: cached.isMember, isAdmin: cached.isAdmin };
+    }
+    if (!idToken) {
+      return { isMember: false, isAdmin: false };
+    }
+    const memberDoc = await firestoreRestGetDoc(
+      `groups/${encodeURIComponent(groupId)}/members`,
+      uid,
+      idToken
+    ).catch(() => null);
+    const isMember = Boolean(memberDoc && String(memberDoc.uid || '') === uid);
+    const isAdmin = isMember && String(memberDoc?.role || '') === 'admin';
+    groupMemberAuthCache.set(cacheKey, {
+      isMember,
+      isAdmin,
+      expiresAtMs: Date.now() + 10_000,
+    });
+    return { isMember, isAdmin };
+  };
+
+  const resolveAuthorizedTransitFileAsync = async (
     chatId: string,
     messageId: string,
-    uid: string
-  ): { dataPath: string; metaPath: string } | null => {
+    uid: string,
+    idToken?: string
+  ): Promise<{ dataPath: string; metaPath: string; isGroup: boolean; isAdmin: boolean } | null> => {
     if (!VALID_CHAT_ID_REGEX.test(chatId) || !VALID_MESSAGE_ID_REGEX.test(messageId)) {
       return null;
+    }
+    if (chatId.startsWith('grp_')) {
+      const role = await getServerGroupRole(chatId, uid, idToken);
+      if (!role.isMember) return null;
+      const safeDir = path.join(transitRootDir, chatId);
+      return {
+        dataPath: path.join(safeDir, `${messageId}.bin`),
+        metaPath: path.join(safeDir, `${messageId}.json`),
+        isGroup: true,
+        isAdmin: role.isAdmin,
+      };
     }
     const parts = chatId.split('__');
     if (parts.length !== 2 || (parts[0] !== uid && parts[1] !== uid)) {
@@ -2024,6 +2157,8 @@ async function startServer(): Promise<void> {
     return {
       dataPath: path.join(safeDir, `${messageId}.bin`),
       metaPath: path.join(safeDir, `${messageId}.json`),
+      isGroup: false,
+      isAdmin: false,
     };
   };
 
@@ -2034,7 +2169,7 @@ async function startServer(): Promise<void> {
     async (req: AuthenticatedRequest, res: Response) => {
       const uid = req.verifiedUid!;
       const { chatId = '', messageId = '' } = req.params;
-      const paths = resolveAuthorizedTransitFile(chatId, messageId, uid);
+      const paths = await resolveAuthorizedTransitFileAsync(chatId, messageId, uid, req.idToken);
       if (!paths) {
         res.status(403).json({ error: 'Acesso negado ao trânsito de mídia.' });
         return;
@@ -2076,7 +2211,7 @@ async function startServer(): Promise<void> {
     async (req: AuthenticatedRequest, res: Response) => {
       const uid = req.verifiedUid!;
       const { chatId = '', messageId = '' } = req.params;
-      const paths = resolveAuthorizedTransitFile(chatId, messageId, uid);
+      const paths = await resolveAuthorizedTransitFileAsync(chatId, messageId, uid, req.idToken);
       if (!paths) {
         res.status(403).end();
         return;
@@ -2106,7 +2241,7 @@ async function startServer(): Promise<void> {
     async (req: AuthenticatedRequest, res: Response) => {
       const uid = req.verifiedUid!;
       const { chatId = '', messageId = '' } = req.params;
-      const paths = resolveAuthorizedTransitFile(chatId, messageId, uid);
+      const paths = await resolveAuthorizedTransitFileAsync(chatId, messageId, uid, req.idToken);
       if (!paths) {
         res.status(403).json({ error: 'Acesso negado ao trânsito de mídia.' });
         return;
@@ -2136,10 +2271,22 @@ async function startServer(): Promise<void> {
     async (req: AuthenticatedRequest, res: Response) => {
       const uid = req.verifiedUid!;
       const { chatId = '', messageId = '' } = req.params;
-      const paths = resolveAuthorizedTransitFile(chatId, messageId, uid);
+      const paths = await resolveAuthorizedTransitFileAsync(chatId, messageId, uid, req.idToken);
       if (!paths) {
         res.status(403).json({ error: 'Acesso negado ao trânsito de mídia.' });
         return;
+      }
+      if (paths.isGroup && !paths.isAdmin) {
+        try {
+          const metaRaw = await fs.promises.readFile(paths.metaPath, 'utf-8');
+          const meta = JSON.parse(metaRaw) as { senderId?: string };
+          if (meta.senderId && meta.senderId !== uid) {
+            res.status(403).json({ error: 'Apenas o remetente ou admin do grupo pode apagar esta mídia.' });
+            return;
+          }
+        } catch {
+          // Proceed if meta missing
+        }
       }
       await fs.promises.rm(paths.dataPath, { force: true }).catch(() => {});
       await fs.promises.rm(paths.metaPath, { force: true }).catch(() => {});
@@ -2163,7 +2310,7 @@ async function startServer(): Promise<void> {
       const messageId = typeof req.body?.messageId === 'string' ? req.body.messageId.trim() : '';
       const peerUid = typeof req.body?.peerUid === 'string' ? req.body.peerUid.trim() : '';
 
-      const paths = resolveAuthorizedTransitFile(chatId, messageId, actorUid);
+      const paths = await resolveAuthorizedTransitFileAsync(chatId, messageId, actorUid, req.idToken);
       if (!paths || !peerUid || !VALID_UID_REGEX.test(peerUid)) {
         res.status(400).json({ ok: false, available: false, reason: 'invalid_request' });
         return;
@@ -4292,14 +4439,30 @@ async function startServer(): Promise<void> {
   app.get(
     '/api/chats/deleted-state',
     requireFirebaseAuth,
-    (req: AuthenticatedRequest, res: Response) => {
+    async (req: AuthenticatedRequest, res: Response) => {
       const actorUid = req.verifiedUid!;
+      const idToken = req.idToken || '';
       const deletedForMeIds = Array.isArray(chatDeletionsStore.deletedForMeByUid[actorUid])
         ? chatDeletionsStore.deletedForMeByUid[actorUid]
         : [];
-      const deletedForAll = Object.values(chatDeletionsStore.deletedForAllByKey).filter((rec) =>
-        isChatParticipantId(rec.chatId, actorUid)
-      );
+      const allRecords = Object.values(chatDeletionsStore.deletedForAllByKey);
+      const groupChecks = new Map<string, boolean>();
+      const deletedForAll = [] as typeof allRecords;
+      for (const rec of allRecords) {
+        if (isChatParticipantId(rec.chatId, actorUid)) {
+          deletedForAll.push(rec);
+        } else if (rec.chatId.startsWith('grp_')) {
+          let allowed = groupChecks.get(rec.chatId);
+          if (allowed === undefined) {
+            const role = await getServerGroupRole(rec.chatId, actorUid, idToken);
+            allowed = role.isMember;
+            groupChecks.set(rec.chatId, allowed);
+          }
+          if (allowed) {
+            deletedForAll.push(rec);
+          }
+        }
+      }
       res.json({ ok: true, deletedForMeIds, deletedForAll });
     }
   );
@@ -4335,8 +4498,16 @@ async function startServer(): Promise<void> {
       const idToken = req.idToken || '';
       const body = (req.body || {}) as { chatId?: unknown; messageIds?: unknown };
       const chatId = typeof body.chatId === 'string' ? body.chatId.trim() : '';
-      if (!isChatParticipantId(chatId, actorUid)) {
+      const isGroup = chatId.startsWith('grp_');
+      const groupRole = isGroup
+        ? await getServerGroupRole(chatId, actorUid, idToken)
+        : { isMember: false, isAdmin: false };
+      if (!isGroup && !isChatParticipantId(chatId, actorUid)) {
         res.status(403).json({ error: 'Conversa inválida ou sem permissão.' });
+        return;
+      }
+      if (isGroup && !groupRole.isMember) {
+        res.status(403).json({ error: 'Você não participa deste grupo.' });
         return;
       }
       const rawIds = Array.isArray(body.messageIds) ? (body.messageIds as unknown[]) : [];
@@ -4351,14 +4522,17 @@ async function startServer(): Promise<void> {
       const deletedIds: string[] = [];
       const nowMs = Date.now();
       for (const messageId of cleanIds) {
-        // Verify sender ownership against Firestore when message exists there
+        // Verify sender ownership (or group admin) against Firestore when message exists there
         if (idToken) {
+          const msgCollection = isGroup
+            ? `groups/${encodeURIComponent(chatId)}/messages`
+            : `chats/${encodeURIComponent(chatId)}/messages`;
           const msgDoc = await firestoreRestGetDoc(
-            `chats/${encodeURIComponent(chatId)}/messages`,
+            msgCollection,
             messageId,
             idToken
           ).catch(() => null);
-          if (msgDoc && String(msgDoc.senderId || '') !== actorUid) {
+          if (msgDoc && String(msgDoc.senderId || '') !== actorUid && !(isGroup && groupRole.isAdmin)) {
             continue;
           }
         }

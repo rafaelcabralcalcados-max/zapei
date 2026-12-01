@@ -16,6 +16,7 @@ import {
   saveLocalMedia,
 } from './localMediaCache';
 import { formatShortTimePt, upsertLocalChatMessagesBatch } from './localChatStore';
+import { isGroupChatId, sendGroupMessage } from './groupService';
 import { type MediaAutoDownloadMode, readMediaDownloadMode } from './mediaDownloadPrefs';
 import { blobToDataUrl, dataUrlToBlob } from './phoneUtils';
 import { triggerRemoteMessagePush } from './pushService';
@@ -414,6 +415,214 @@ export async function sendMediaWithTransitBridge(
   };
 }
 
+/**
+ * Sends photo, sticker, PDF, file, voice note, or video to a ChatFi Group:
+ * - Saves immediately to local IndexedDB for sender
+ * - Uploads via same-origin transit (or inline small sticker/image fallback, zero-base64 videos)
+ * - Writes message to groups/{groupId}/messages/{messageId} and triggers clean group Web Push
+ */
+export async function sendGroupMediaWithTransitBridge(params: {
+  groupId: string;
+  groupName: string;
+  myUid: string;
+  myName: string;
+  myAvatarUrl?: string;
+  mediaType: 'audio' | 'image' | 'video';
+  blob: Blob;
+  durationLabel?: string;
+  caption?: string;
+  fileName?: string;
+  authUser?: User | null;
+}): Promise<{
+  messageId: string;
+  chatId: string;
+  localObjectUrl: string;
+  usedStorageTransit: boolean;
+  localOnlyLargeVideo?: boolean;
+}> {
+  const {
+    groupId,
+    groupName,
+    myUid,
+    myName,
+    myAvatarUrl,
+    mediaType,
+    blob,
+    durationLabel,
+    caption,
+    fileName,
+    authUser,
+  } = params;
+
+  const mimeType =
+    blob.type ||
+    (mediaType === 'audio' ? 'audio/webm' : mediaType === 'video' ? 'video/mp4' : 'image/jpeg');
+  const isPdfFile = mimeType === 'application/pdf';
+
+  if (mediaType !== 'video' && blob.size > MAX_MEDIA_BYTES) {
+    throw new Error('O arquivo excede o limite de 25 MB para envio.');
+  }
+
+  const messageId = `gmedia_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const expiresAtMs = Date.now() + TRANSIT_RETENTION_MS;
+  const textLabel = isPdfFile
+    ? caption?.trim() || fileName?.trim() || 'Documento.pdf'
+    : mediaType === 'image'
+      ? caption?.trim() || 'Foto'
+      : mediaType === 'video'
+        ? caption?.trim() || (durationLabel ? `Vídeo (${durationLabel})` : 'Vídeo')
+        : caption?.trim() || `Mensagem de voz (${durationLabel || '0:00'})`;
+
+  const saveLocalTask = () =>
+    saveLocalMedia({
+      messageId,
+      chatId: groupId,
+      peerUid: groupId,
+      peerName: groupName,
+      senderId: myUid,
+      mediaType,
+      mimeType,
+      blob,
+      sizeBytes: blob.size,
+      durationLabel,
+      caption,
+      fileName,
+      savedAtMs: Date.now(),
+    });
+
+  const uploadToSameOriginTransit = async (): Promise<string> => {
+    const activeUser = authUser || auth.currentUser;
+    if (!activeUser) return '';
+    try {
+      const token = await activeUser.getIdToken();
+      const res = await withTimeout(
+        fetch(
+          `/api/media/transit/${encodeURIComponent(groupId)}/${encodeURIComponent(messageId)}`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': mimeType,
+            },
+            body: blob,
+          }
+        ),
+        mediaType === 'video' ? 60000 : blob.size > 2 * 1024 * 1024 ? 35000 : 15000,
+        'Same-origin group transit upload timeout'
+      );
+      if (res.ok) {
+        const payload = (await res.json()) as { url?: string };
+        if (payload.url) return payload.url;
+      }
+    } catch {
+      // Fall back below
+    }
+    return '';
+  };
+
+  let downloadUrl = '';
+  let storedTransitPath: string | undefined;
+  let usedStorageTransit = false;
+  let localOnlyLargeVideo = false;
+  let localObjectUrl: string;
+
+  if (mediaType === 'video') {
+    if (blob.size <= MAX_VIDEO_RELAY_BYTES) {
+      const [savedUrl, serverUrl] = await Promise.all([
+        saveLocalTask(),
+        uploadToSameOriginTransit(),
+      ]);
+      localObjectUrl = savedUrl;
+      if (serverUrl) {
+        downloadUrl = serverUrl;
+        usedStorageTransit = true;
+      } else {
+        downloadUrl = buildLocalOnlyVideoMarker(blob.size);
+        localOnlyLargeVideo = true;
+      }
+    } else {
+      localObjectUrl = await saveLocalTask();
+      downloadUrl = buildLocalOnlyVideoMarker(blob.size);
+      localOnlyLargeVideo = true;
+    }
+  } else {
+    const [savedUrl, serverUrl] = await Promise.all([
+      saveLocalTask(),
+      uploadToSameOriginTransit(),
+    ]);
+    localObjectUrl = savedUrl;
+    if (serverUrl) {
+      downloadUrl = serverUrl;
+      usedStorageTransit = true;
+    } else if (!isPdfFile && blob.size <= 350 * 1024) {
+      const inlineDataUrl = await blobToDataUrl(blob);
+      if (inlineDataUrl.length <= 495000) {
+        downloadUrl = inlineDataUrl;
+      }
+    }
+  }
+
+  if (mediaType !== 'video' && !downloadUrl && !firebaseStorageUnavailable) {
+    try {
+      const transitPath = `transit_media/${groupId}/${messageId}`;
+      const storageRef = ref(storage, transitPath);
+      downloadUrl = await withTimeout(
+        (async () => {
+          await uploadBytes(storageRef, blob, {
+            contentType: mimeType,
+            customMetadata: {
+              chatId: groupId,
+              messageId,
+              senderId: myUid,
+              expiresAtMs: String(expiresAtMs),
+            },
+          });
+          return getDownloadURL(storageRef);
+        })(),
+        5000,
+        'Firebase Storage group upload timeout'
+      );
+      storedTransitPath = transitPath;
+      usedStorageTransit = true;
+    } catch {
+      firebaseStorageUnavailable = true;
+    }
+  }
+
+  if (!downloadUrl) {
+    throw new Error(
+      'Não foi possível enviar esta mídia no grupo agora. Verifique sua conexão e tente novamente.'
+    );
+  }
+
+  await sendGroupMessage({
+    groupId,
+    senderUid: myUid,
+    senderName: myName,
+    senderAvatarUrl: myAvatarUrl,
+    type: mediaType,
+    text: textLabel,
+    mediaUrl: downloadUrl,
+    audioDuration: mediaType === 'audio' ? durationLabel : undefined,
+    videoDuration: mediaType === 'video' ? durationLabel : undefined,
+    mediaTransitPath: storedTransitPath,
+    mediaDelivered: false,
+    mediaSizeBytes: blob.size,
+    mediaMimeType: mimeType,
+    mediaExpiresAtMs: expiresAtMs,
+    customMessageId: messageId,
+    authUser,
+  });
+
+  return {
+    messageId,
+    chatId: groupId,
+    localObjectUrl,
+    usedStorageTransit,
+    localOnlyLargeVideo,
+  };
+}
+
 export type MediaResolveStatus =
   | 'ready'
   | 'awaiting_download'
@@ -675,7 +884,9 @@ export async function receiveAndDeliverTransitMedia(params: {
         savedAtMs: Date.now(),
       });
 
-      if (!isSender) {
+      // In 1-to-1 chats, clean temporary cloud transit after recipient caches locally.
+      // In groups, keep shared transit copy available so all other group members can download on demand.
+      if (!isSender && !isGroupChatId(msg.chatId)) {
         // 2) Confirm delivery in Firestore -> mediaDelivered: true & clear temporary inline URL
         await markChatMessageMediaDelivered(msg.chatId, msg.id);
 

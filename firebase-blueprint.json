@@ -354,7 +354,7 @@
         "userB": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "senderName": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "type": { "type": "string", "enum": ["text", "audio", "image", "video", "order_card", "billing_reminder"] },
+        "type": { "type": "string", "enum": ["text", "audio", "image", "video", "order_card", "billing_reminder", "poll"] },
         "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
         "mediaUrl": { "type": "string", "maxLength": 500000 },
         "audioDuration": { "type": "string", "maxLength": 16 },
@@ -369,6 +369,7 @@
         "orderSummary": { "type": "string", "maxLength": 240 },
         "orderTotal": { "type": "number" },
         "orderStatusLabel": { "type": "string", "maxLength": 120 },
+        "pollId": { "type": "string", "maxLength": 128 },
         "deletedForAll": { "type": "boolean" },
         "deletedAtMs": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -611,6 +612,134 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "active"]
+    },
+    "Group": {
+      "title": "Group",
+      "description": "ChatFi WhatsApp-style group metadata with creator/admins, memberIds list, and pinned notice.",
+      "type": "object",
+      "properties": {
+        "groupId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 300 },
+        "avatarColor": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "creatorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "creatorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "memberIds": { "type": "array" },
+        "adminIds": { "type": "array" },
+        "memberCount": { "type": "number" },
+        "pinnedNoticeText": { "type": "string", "maxLength": 500 },
+        "pinnedNoticeAuthorUid": { "type": "string", "maxLength": 128 },
+        "pinnedNoticeAuthorName": { "type": "string", "maxLength": 80 },
+        "pinnedNoticeUpdatedAtMs": { "type": "number" },
+        "lastMessage": { "type": "string", "maxLength": 400 },
+        "lastSenderId": { "type": "string", "maxLength": 128 },
+        "lastSenderName": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["groupId", "name", "description", "avatarColor", "creatorId", "creatorName", "memberIds", "adminIds", "memberCount", "createdAt", "updatedAt"]
+    },
+    "GroupMember": {
+      "title": "GroupMember",
+      "description": "Group participant membership record storing role (admin/member) and join metadata.",
+      "type": "object",
+      "properties": {
+        "groupId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "initials": { "type": "string", "minLength": 1, "maxLength": 4 },
+        "avatarColor": { "type": "string", "maxLength": 20 },
+        "role": { "type": "string", "enum": ["admin", "member"] },
+        "invitedByUid": { "type": "string", "maxLength": 128 },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["groupId", "uid", "displayName", "initials", "avatarColor", "role", "joinedAt", "updatedAt"]
+    },
+    "GroupInvite": {
+      "title": "GroupInvite",
+      "description": "Mandatory-acceptance group invitation ({groupId}__{inviteeUid}) requiring explicit user acceptance.",
+      "type": "object",
+      "properties": {
+        "inviteId": { "type": "string", "minLength": 1, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "groupId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "groupName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "groupDescription": { "type": "string", "maxLength": 300 },
+        "avatarColor": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "creatorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "memberCountSnapshot": { "type": "number" },
+        "pinnedNoticeText": { "type": "string", "maxLength": 500 },
+        "inviterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "inviterName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "inviteeUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "inviteeName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["inviteId", "groupId", "groupName", "groupDescription", "avatarColor", "creatorName", "memberCountSnapshot", "inviterUid", "inviterName", "inviteeUid", "inviteeName", "status", "createdAt", "updatedAt"]
+    },
+    "GroupMessage": {
+      "title": "GroupMessage",
+      "description": "Real group chat message supporting text, audio, image/stickers/PDFs/files, video, order cards, and polls.",
+      "type": "object",
+      "properties": {
+        "groupId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "type": { "type": "string", "enum": ["text", "audio", "image", "video", "order_card", "billing_reminder", "poll"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "mediaUrl": { "type": "string", "maxLength": 500000 },
+        "audioDuration": { "type": "string", "maxLength": 16 },
+        "videoDuration": { "type": "string", "maxLength": 16 },
+        "mediaTransitPath": { "type": "string", "maxLength": 260 },
+        "mediaDelivered": { "type": "boolean" },
+        "mediaSizeBytes": { "type": "number" },
+        "mediaMimeType": { "type": "string", "maxLength": 80 },
+        "mediaExpiresAtMs": { "type": "number" },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "orderCode": { "type": "string", "maxLength": 32 },
+        "orderSummary": { "type": "string", "maxLength": 240 },
+        "orderTotal": { "type": "number" },
+        "orderStatusLabel": { "type": "string", "maxLength": 120 },
+        "pollId": { "type": "string", "maxLength": 128 },
+        "deletedForAll": { "type": "boolean" },
+        "deletedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["groupId", "senderId", "senderName", "type", "text", "createdAt"]
+    },
+    "GroupPoll": {
+      "title": "GroupPoll",
+      "description": "Lightweight group poll with 2 to 6 options and optional multiple selection.",
+      "type": "object",
+      "properties": {
+        "pollId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "groupId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "question": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "options": { "type": "array" },
+        "allowMultiple": { "type": "boolean" },
+        "closed": { "type": "boolean" },
+        "creatorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "creatorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["pollId", "groupId", "question", "options", "allowMultiple", "closed", "creatorId", "creatorName", "createdAt", "updatedAt"]
+    },
+    "GroupPollVote": {
+      "title": "GroupPollVote",
+      "description": "Per-member vote document inside a group poll.",
+      "type": "object",
+      "properties": {
+        "pollId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "groupId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "voterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "voterName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "selectedIndices": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["pollId", "groupId", "voterUid", "voterName", "selectedIndices", "updatedAt"]
     }
   },
   "firestore": {
@@ -717,6 +846,30 @@
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminMember" },
       "description": "Authorized ChatFi administrative accounts for the Central de Controle."
+    },
+    "/groups/{groupId}": {
+      "schema": { "$ref": "#/entities/Group" },
+      "description": "ChatFi WhatsApp-style groups with creator/admins and pinned notices."
+    },
+    "/groups/{groupId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/GroupMember" },
+      "description": "Verified group participants and admin roles."
+    },
+    "/group_invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/GroupInvite" },
+      "description": "Pending and resolved mandatory-acceptance group invitations."
+    },
+    "/groups/{groupId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/GroupMessage" },
+      "description": "Messages inside ChatFi groups."
+    },
+    "/groups/{groupId}/polls/{pollId}": {
+      "schema": { "$ref": "#/entities/GroupPoll" },
+      "description": "Lightweight polls created inside groups."
+    },
+    "/groups/{groupId}/polls/{pollId}/votes/{voterUid}": {
+      "schema": { "$ref": "#/entities/GroupPollVote" },
+      "description": "Per-member votes inside group polls."
     }
   }
 }

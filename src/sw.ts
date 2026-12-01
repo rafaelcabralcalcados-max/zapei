@@ -146,6 +146,8 @@ interface ZapeiPushPayload {
   callerAvatarUrl?: string;
   callType?: 'audio' | 'video';
   ringIndex?: number;
+  groupId?: string;
+  groupName?: string;
   senderId?: string;
   senderName?: string;
   senderAvatarUrl?: string;
@@ -321,13 +323,15 @@ self.addEventListener('push', (event: PushEvent) => {
     return;
   }
 
-  // WhatsApp-style clean message notification:
-  // Title = sender name only; Body = message directly; Icon = sender photo (ChatFi icon only as fallback)
-  const msgTitle = cleanNotificationTitle(payload.senderName, 'Nova mensagem');
-  const rawBody = cleanNotificationBody(payload.body, msgTitle, 'Nova mensagem');
+  // WhatsApp-style clean message notification (supports 1-to-1 and Group chats cleanly):
+  const isGroupMessage = Boolean(payload.groupId);
+  const cleanSender = cleanNotificationTitle(payload.senderName, 'Nova mensagem');
+  const cleanGroupTitle = cleanNotificationTitle(payload.groupName, 'Grupo');
+  const msgTitle = isGroupMessage ? cleanGroupTitle : cleanSender;
+  const rawBody = cleanNotificationBody(payload.body, cleanSender, 'Nova mensagem');
   const isDocPreview =
     rawBody.startsWith('PDF:') || rawBody.startsWith('Arquivo:');
-  const formattedBody =
+  const baseFormattedBody =
     payload.messageType === 'audio' && !rawBody.startsWith('🎤')
       ? `🎤 ${rawBody}`
       : isDocPreview && !rawBody.startsWith('📄')
@@ -337,20 +341,26 @@ self.addEventListener('push', (event: PushEvent) => {
           : payload.messageType === 'video' && !rawBody.startsWith('🎥')
             ? `🎥 ${rawBody}`
             : rawBody;
+  const formattedBody = isGroupMessage ? `${cleanSender}: ${baseFormattedBody}` : baseFormattedBody;
   const msgIcon = resolveNotificationIcon(payload.senderAvatarUrl);
   const uniqueMsgKey = payload.messageId || String(Date.now());
   const msgMinimalOptions: NotificationOptions = {
     body: formattedBody,
     icon: msgIcon,
-    tag: payload.senderId
-      ? `zapei-msg-${payload.senderId}-${uniqueMsgKey}`
-      : `zapei-msg-${uniqueMsgKey}`,
+    tag: isGroupMessage
+      ? `zapei-grp-${payload.groupId}-${uniqueMsgKey}`
+      : payload.senderId
+        ? `zapei-msg-${payload.senderId}-${uniqueMsgKey}`
+        : `zapei-msg-${uniqueMsgKey}`,
     data: {
       type: 'new_message',
+      groupId: payload.groupId || '',
       senderId: payload.senderId || '',
-      url: payload.senderId
-        ? `/?openChat=${encodeURIComponent(payload.senderId)}`
-        : '/',
+      url: isGroupMessage
+        ? `/?openGroup=${encodeURIComponent(payload.groupId || '')}`
+        : payload.senderId
+          ? `/?openChat=${encodeURIComponent(payload.senderId)}`
+          : '/',
     },
   };
   const msgRichOptions: NotificationOptions & {
@@ -365,6 +375,8 @@ self.addEventListener('push', (event: PushEvent) => {
       }
     : msgMinimalOptions;
 
+  const activeMatchPeerId = isGroupMessage ? payload.groupId : payload.senderId;
+
   event.waitUntil(
     self.clients
       .matchAll({ type: 'window', includeUncontrolled: true })
@@ -372,13 +384,13 @@ self.addEventListener('push', (event: PushEvent) => {
         const visibleClients = windowClients.filter((c) => c.visibilityState === 'visible');
         const isViewingSenderChat = Boolean(
           visibleClients.length > 0 &&
-            payload.senderId &&
+            activeMatchPeerId &&
             activeChatState.visible &&
-            activeChatState.peerId === payload.senderId &&
+            activeChatState.peerId === activeMatchPeerId &&
             Date.now() - activeChatState.updatedAt < 95_000
         );
         if (isViewingSenderChat) {
-          // User already has this exact conversation open and visible on screen — no OS notification needed
+          // User already has this exact conversation or group open and visible on screen — no OS notification needed
           return;
         }
 
@@ -390,15 +402,15 @@ self.addEventListener('push', (event: PushEvent) => {
           activeForegroundClient.postMessage({
             type: 'ZAPEI_INCOMING_MESSAGE_PING',
             payload: {
+              groupId: payload.groupId || '',
+              groupName: isGroupMessage ? cleanGroupTitle : '',
               senderId: payload.senderId || '',
-              senderName: msgTitle,
+              senderName: cleanSender,
               senderAvatarUrl: payload.senderAvatarUrl || '',
               body: formattedBody,
               messageType: payload.messageType || 'text',
             },
           });
-          // On iOS Safari (no actions support), WebKit strictly enforces userVisibleOnly on every push
-          // and revokes push subscriptions after 3 silent pushes. Show briefly and auto-close.
           if (!supportsNotificationActions) {
             try {
               const fgTag = `zapei-fg-${uniqueMsgKey}`;
@@ -439,6 +451,7 @@ self.addEventListener('notificationclick', (event: NotificationEvent) => {
   const data = (notification.data || {}) as {
     type?: string;
     callId?: string;
+    groupId?: string;
     senderId?: string;
     url?: string;
   };
@@ -462,6 +475,7 @@ self.addEventListener('notificationclick', (event: NotificationEvent) => {
               payload: {
                 kind: data.type,
                 callId: data.callId,
+                groupId: data.groupId,
                 senderId: data.senderId,
                 action,
               },

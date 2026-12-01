@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowLeft,
   Ban,
+  BarChart3,
   Bell,
   BellOff,
   Camera,
@@ -24,6 +25,7 @@ import {
   Loader2,
   Lock,
   LockOpen,
+  LogOut,
   Mail,
   MapPin,
   MessageCircle,
@@ -32,6 +34,7 @@ import {
   Navigation,
   Pause,
   Phone,
+  Pin,
   Play,
   Plus,
   Printer,
@@ -48,11 +51,18 @@ import {
   Trash2,
   User as UserIcon,
   UserPlus,
+  Users,
   Video,
   WifiOff,
   X,
 } from 'lucide-react';
-import type { ChatMessage } from '../types/zapei';
+import type {
+  ChatGroup,
+  ChatMessage,
+  GroupMember,
+  GroupPoll,
+  GroupPollVote,
+} from '../types/zapei';
 import { formatBRL } from '../lib/gradeParser';
 import { getDeterministicChatId } from '../lib/firebase';
 import {
@@ -125,6 +135,8 @@ import { LocationPickerModal, LocationViewerModal } from './LocationPickerModal'
 import { PdfViewerCanvas, renderPdfToPrintHtml } from './PdfViewerCanvas';
 import { StarRatingBadge } from './StarRatingBadge';
 import { StickerPickerDrawer } from './StickerPickerDrawer';
+import { CreateGroupPollModal, GroupPollCard } from './GroupPollCard';
+import { subscribePollVotes } from '../lib/groupService';
 
 const LazyStickerCreatorModal = React.lazy(() =>
   import('./StickerCreatorModal').then((m) => ({ default: m.StickerCreatorModal }))
@@ -203,6 +215,20 @@ export interface ForwardTarget {
   subtitle?: string;
 }
 
+export interface GroupThreadContext {
+  group: ChatGroup;
+  members: GroupMember[];
+  pollsById: Record<string, GroupPoll>;
+  isAdmin: boolean;
+  onOpenGroupInfo: () => void;
+  onCreatePoll: (params: {
+    question: string;
+    options: string[];
+    allowMultiple: boolean;
+  }) => Promise<void>;
+  onLeaveGroup?: () => void;
+}
+
 interface ChatThreadViewProps {
   myUid: string;
   myName: string;
@@ -248,6 +274,7 @@ interface ChatThreadViewProps {
   savedContacts?: SavedChatFiContactOption[];
   onSaveSharedContact?: (contact: SharedContactPayload) => Promise<{ matched?: boolean } | void>;
   onStartChatWithSharedContact?: (contact: SharedContactPayload) => Promise<void> | void;
+  groupInfo?: GroupThreadContext;
 }
 
 function isIOSDevice(): boolean {
@@ -889,6 +916,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   savedContacts = [],
   onSaveSharedContact,
   onStartChatWithSharedContact,
+  groupInfo,
 }) => {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
@@ -899,6 +927,9 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   const [showCameraMenu, setShowCameraMenu] = useState(false);
   const [showStickerPicker, setShowStickerPicker] = useState(false);
   const [showStickerCreator, setShowStickerCreator] = useState(false);
+  const [showCreatePollModal, setShowCreatePollModal] = useState(false);
+  const [pollVotesById, setPollVotesById] = useState<Record<string, GroupPollVote[]>>({});
+  const [pinnedNoticeExpanded, setPinnedNoticeExpanded] = useState(false);
   const [sendingSticker, setSendingSticker] = useState(false);
   const [savedStickers, setSavedStickers] = useState<SavedStickerRecord[]>([]);
   const [savingStickerMsgIds, setSavingStickerMsgIds] = useState<Record<string, boolean>>({});
@@ -1071,9 +1102,30 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   const [pendingNewMessagesCount, setPendingNewMessagesCount] = useState(0);
 
   const activeChatId = useMemo(
-    () => getDeterministicChatId(myUid, peer.uid),
-    [myUid, peer.uid]
+    () => (groupInfo ? groupInfo.group.groupId : getDeterministicChatId(myUid, peer.uid)),
+    [groupInfo, myUid, peer.uid]
   );
+
+  const groupPollIdsKey = useMemo(() => {
+    if (!groupInfo) return '';
+    return Object.keys(groupInfo.pollsById).sort().join(',');
+  }, [groupInfo]);
+
+  useEffect(() => {
+    if (!groupInfo || !groupPollIdsKey) {
+      setPollVotesById({});
+      return undefined;
+    }
+    const pollIds = groupPollIdsKey.split(',').filter(Boolean);
+    const unsubs = pollIds.map((pollId) =>
+      subscribePollVotes(groupInfo.group.groupId, pollId, (votes) => {
+        setPollVotesById((prev) => ({ ...prev, [pollId]: votes }));
+      })
+    );
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [groupInfo?.group.groupId, groupPollIdsKey]);
 
   const [optimisticAudios, setOptimisticAudios] = useState<ChatMessage[]>([]);
 
@@ -1362,11 +1414,13 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       if (targetMsgs.length === 0) return;
       const allowForAll =
         Boolean(onDeleteMessagesForAll) &&
-        targetMsgs.every((m) => m.senderId === myUid && !m.deletedForAll);
+        targetMsgs.every(
+          (m) => (m.senderId === myUid || Boolean(groupInfo?.isAdmin)) && !m.deletedForAll
+        );
       setActionSheetMsg(null);
       setDeleteConfirmTarget({ messages: targetMsgs, allowForAll });
     },
-    [myUid, onDeleteMessagesForAll]
+    [groupInfo?.isAdmin, myUid, onDeleteMessagesForAll]
   );
 
   const handleConfirmDeleteForMe = async () => {
@@ -2325,7 +2379,8 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   };
 
   const handleStartReply = (msg: ChatMessage) => {
-    const senderName = msg.senderId === myUid ? myName : peer.name;
+    const senderName =
+      msg.senderId === myUid ? myName : groupInfo ? msg.senderName || peer.name : peer.name;
     setReplyingTo({
       messageId: msg.id,
       senderName,
@@ -3689,7 +3744,11 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
             )}
             <button
               type="button"
-              onClick={() =>
+              onClick={() => {
+                if (groupInfo) {
+                  groupInfo.onOpenGroupInfo();
+                  return;
+                }
                 onPreviewAvatar?.({
                   name: peer.name,
                   initials: peer.initials,
@@ -3702,13 +3761,20 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                     : peer.storefrontName,
                   ratingAverage: peer.ratingAverage,
                   ratingCount: peer.ratingCount,
-                })
-              }
-              title="Ver foto de perfil"
-              aria-label={`Ampliar foto de ${peer.name}`}
+                });
+              }}
+              title={groupInfo ? 'Dados do grupo' : 'Ver foto de perfil'}
+              aria-label={groupInfo ? `Dados do grupo ${groupInfo.group.name}` : `Ampliar foto de ${peer.name}`}
               className="relative shrink-0 rounded-full cursor-pointer transition hover:opacity-95 active:scale-95 focus:outline-none focus:ring-2 focus:ring-white/50"
             >
-              {peer.avatarUrl ? (
+              {groupInfo ? (
+                <div
+                  className="flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-full text-white ring-2 ring-white/30"
+                  style={{ backgroundColor: groupInfo.group.avatarColor || '#0E7A34' }}
+                >
+                  <Users className="h-5 w-5" />
+                </div>
+              ) : peer.avatarUrl ? (
                 <img
                   src={peer.avatarUrl}
                   alt={peer.name}
@@ -3722,26 +3788,42 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                   {peer.initials}
                 </div>
               )}
-              {peerPresenceDisplay.isOnline && (
+              {!groupInfo && peerPresenceDisplay.isOnline && (
                 <span
                   className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full bg-[#22C55E] ring-2 ring-[#064A21]"
                   aria-label="Online"
                 />
               )}
             </button>
-            <div className="min-w-0 flex-1">
+            <div
+              onClick={groupInfo ? groupInfo.onOpenGroupInfo : undefined}
+              className={`min-w-0 flex-1 ${groupInfo ? 'cursor-pointer' : ''}`}
+            >
               <div className="flex items-center gap-2">
                 <h2 className="truncate text-sm font-bold text-white sm:text-base">
-                  {peer.name}
+                  {groupInfo ? groupInfo.group.name : peer.name}
                 </h2>
-                <StarRatingBadge
-                  average={peer.ratingAverage}
-                  count={peer.ratingCount}
-                  variant="inline"
-                  tone="dark"
-                />
+                {!groupInfo && (
+                  <StarRatingBadge
+                    average={peer.ratingAverage}
+                    count={peer.ratingCount}
+                    variant="inline"
+                    tone="dark"
+                  />
+                )}
               </div>
-              {peerActivity === 'recording_audio' ? (
+              {groupInfo ? (
+                <p className="truncate text-xs text-emerald-100/85">
+                  {groupInfo.group.memberCount}{' '}
+                  {groupInfo.group.memberCount === 1 ? 'participante' : 'participantes'}
+                  {groupInfo.members.length > 0
+                    ? ` · ${groupInfo.members
+                        .slice(0, 4)
+                        .map((m) => (m.uid === myUid ? 'Você' : m.displayName.split(' ')[0]))
+                        .join(', ')}${groupInfo.members.length > 4 ? '...' : ''}`
+                    : ''}
+                </p>
+              ) : peerActivity === 'recording_audio' ? (
                 <p className="flex items-center gap-1.5 truncate text-xs font-semibold text-emerald-200">
                   <Mic className="h-3.5 w-3.5 shrink-0 animate-pulse" />
                   <span>gravando áudio...</span>
@@ -3783,7 +3865,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            {peer.hasStorefront && (
+            {!groupInfo && peer.hasStorefront && (
               <button
                 type="button"
                 onClick={onOpenStorefront}
@@ -3805,24 +3887,49 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                 <CheckSquare className="h-4 w-4" />
               </button>
             )}
-            <button
-              type="button"
-              disabled={isPeerBlocked}
-              onClick={() => onStartCall('audio')}
-              title={isPeerBlocked ? 'Contato bloqueado' : 'Ligação de voz'}
-              className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-white/20 bg-white/10 text-white backdrop-blur-xs transition hover:bg-white/20 disabled:opacity-45"
-            >
-              <Phone className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              disabled={isPeerBlocked}
-              onClick={() => onStartCall('video')}
-              title={isPeerBlocked ? 'Contato bloqueado' : 'Chamada de vídeo'}
-              className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-white/20 bg-white/10 text-white backdrop-blur-xs transition hover:bg-white/20 disabled:opacity-45"
-            >
-              <Video className="h-4 w-4" />
-            </button>
+            {groupInfo ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowCreatePollModal(true)}
+                  title="Criar enquete no grupo"
+                  aria-label="Criar enquete"
+                  className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-white/20 bg-white/10 text-white backdrop-blur-xs transition hover:bg-white/20"
+                >
+                  <BarChart3 className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={groupInfo.onOpenGroupInfo}
+                  title="Participantes e dados do grupo"
+                  aria-label="Participantes e dados do grupo"
+                  className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-white/20 bg-white/10 text-white backdrop-blur-xs transition hover:bg-white/20"
+                >
+                  <Users className="h-4 w-4" />
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={isPeerBlocked}
+                  onClick={() => onStartCall('audio')}
+                  title={isPeerBlocked ? 'Contato bloqueado' : 'Ligação de voz'}
+                  className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-white/20 bg-white/10 text-white backdrop-blur-xs transition hover:bg-white/20 disabled:opacity-45"
+                >
+                  <Phone className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  disabled={isPeerBlocked}
+                  onClick={() => onStartCall('video')}
+                  title={isPeerBlocked ? 'Contato bloqueado' : 'Chamada de vídeo'}
+                  className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-white/20 bg-white/10 text-white backdrop-blur-xs transition hover:bg-white/20 disabled:opacity-45"
+                >
+                  <Video className="h-4 w-4" />
+                </button>
+              </>
+            )}
             <div className="relative">
               <button
                 type="button"
@@ -3841,7 +3948,33 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                     onClick={() => setShowHeaderMenu(false)}
                   />
                   <div className="absolute right-0 top-11 z-50 w-64 overflow-hidden rounded-2xl border border-slate-200 bg-white py-1.5 text-slate-800 shadow-2xl">
-                    {onShowContact && (
+                    {groupInfo && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowHeaderMenu(false);
+                            groupInfo.onOpenGroupInfo();
+                          }}
+                          className="flex min-h-[44px] w-full items-center gap-3 px-4 py-2.5 text-left text-sm font-semibold text-slate-800 hover:bg-slate-50"
+                        >
+                          <Users className="h-4 w-4 shrink-0 text-[#0E7A34]" />
+                          <span>Dados do grupo e participantes</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowHeaderMenu(false);
+                            setShowCreatePollModal(true);
+                          }}
+                          className="flex min-h-[44px] w-full items-center gap-3 px-4 py-2.5 text-left text-sm font-semibold text-slate-800 hover:bg-slate-50"
+                        >
+                          <BarChart3 className="h-4 w-4 shrink-0 text-[#0E7A34]" />
+                          <span>Criar enquete</span>
+                        </button>
+                      </>
+                    )}
+                    {!groupInfo && onShowContact && (
                       <button
                         type="button"
                         onClick={() => {
@@ -3962,7 +4095,20 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                         <span>Limpar conversa</span>
                       </button>
                     )}
-                    {onToggleBlockPeer && (
+                    {groupInfo?.onLeaveGroup && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowHeaderMenu(false);
+                          groupInfo.onLeaveGroup?.();
+                        }}
+                        className="flex min-h-[44px] w-full items-center gap-3 border-t border-slate-100 px-4 py-2.5 text-left text-sm font-bold text-red-600 hover:bg-red-50"
+                      >
+                        <LogOut className="h-4 w-4 shrink-0" />
+                        <span>Sair do grupo</span>
+                      </button>
+                    )}
+                    {!groupInfo && onToggleBlockPeer && (
                       <button
                         type="button"
                         onClick={() => {
@@ -3983,6 +4129,32 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
             </div>
           </div>
         </header>
+      )}
+
+      {/* Pinned Notice / Aviso fixado Banner for Groups */}
+      {groupInfo?.group.pinnedNoticeText && (
+        <div className="flex shrink-0 items-start justify-between gap-2 border-b border-amber-200/80 bg-amber-50/95 px-3.5 py-2 text-xs text-amber-950">
+          <button
+            type="button"
+            onClick={() => setPinnedNoticeExpanded((v) => !v)}
+            className="flex min-w-0 flex-1 items-start gap-2 text-left"
+          >
+            <Pin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
+            <div className="min-w-0 flex-1">
+              <span className="font-bold text-amber-900">Aviso fixado: </span>
+              <span className={pinnedNoticeExpanded ? 'whitespace-pre-wrap' : 'line-clamp-1'}>
+                {groupInfo.group.pinnedNoticeText}
+              </span>
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={groupInfo.onOpenGroupInfo}
+            className="shrink-0 rounded-lg px-2 py-0.5 text-[11px] font-bold text-[#0E7A34] hover:bg-amber-100"
+          >
+            Ver grupo
+          </button>
+        </div>
       )}
 
       {/* Discreet Offline Mode Banner inside open chat */}
@@ -4016,10 +4188,12 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
             {renderedMessages.length === 0 ? (
           <div className="mx-auto mt-10 max-w-sm rounded-2xl border border-emerald-900/10 bg-white/92 p-5 text-center shadow-sm backdrop-blur-xs">
             <p className="text-sm font-semibold text-slate-800">
-              Conversa iniciada com {peer.name}
+              {groupInfo ? `Grupo "${groupInfo.group.name}"` : `Conversa iniciada com ${peer.name}`}
             </p>
             <p className="mt-1 text-xs text-slate-500">
-              Envie texto, áudio, fotos da câmera ou galeria, ou inicie uma ligação de voz ou vídeo em tela cheia.
+              {groupInfo
+                ? 'Envie mensagens, áudios, fotos, documentos ou crie uma enquete leve para os participantes.'
+                : 'Envie texto, áudio, fotos da câmera ou galeria, ou inicie uma ligação de voz ou vídeo em tela cheia.'}
             </p>
           </div>
         ) : (
@@ -4430,6 +4604,17 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                     >
                       <ChevronDown className="h-4 w-4" />
                     </button>
+                  )}
+
+                  {/* Group Incoming Sender Label */}
+                  {groupInfo && !isMine && !isDeletedForAll && (
+                    <p
+                      className={`mb-1 pr-7 text-[11px] font-bold leading-tight ${
+                        isStickerReady ? 'rounded-md bg-white/90 px-1.5 py-0.5 w-fit text-[#0E7A34]' : 'text-[#0E7A34]'
+                      }`}
+                    >
+                      {msg.senderName || 'Participante'}
+                    </p>
                   )}
 
                   {/* Universal WhatsApp-style Quoted Message Card (works for Text, Audio, Photo, Video & PDF) */}
@@ -5009,6 +5194,17 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                         Abrir detalhes do pedido
                       </button>
                     </div>
+                  ) : msg.type === 'poll' ? (
+                    <GroupPollCard
+                      poll={groupInfo?.pollsById[msg.pollId || '']}
+                      fallbackQuestion={msg.text}
+                      votes={pollVotesById[msg.pollId || ''] || []}
+                      myUid={myUid}
+                      myName={myName}
+                      isMine={isMine}
+                      isAdmin={Boolean(groupInfo?.isAdmin)}
+                      onNotify={onNotify}
+                    />
                   ) : msg.type === 'billing_reminder' ? (
                     <div
                       className={`mr-6 rounded-xl border p-3 ${
@@ -5489,7 +5685,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
               <X className="h-4 w-4" />
             </button>
           </div>
-          <div className="grid grid-cols-4 gap-2">
+          <div className={`grid gap-2 ${groupInfo ? 'grid-cols-5' : 'grid-cols-4'}`}>
             <button
               type="button"
               onClick={() => {
@@ -5553,6 +5749,24 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                 Contato
               </span>
             </button>
+
+            {groupInfo && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAttachMenu(false);
+                  setShowCreatePollModal(true);
+                }}
+                className="flex flex-col items-center gap-1.5 rounded-2xl border border-slate-100 bg-slate-50/80 px-1.5 py-2.5 transition hover:border-teal-200 hover:bg-teal-50/70 active:scale-95"
+              >
+                <span className="flex h-11 w-11 items-center justify-center rounded-full bg-teal-600 text-white shadow-sm">
+                  <BarChart3 className="h-5 w-5" />
+                </span>
+                <span className="text-center text-[11px] font-bold leading-tight text-slate-800">
+                  Enquete
+                </span>
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -7030,6 +7244,14 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
           location={viewingLocation.location}
           senderName={viewingLocation.senderName}
           onClose={() => setViewingLocation(null)}
+        />
+      )}
+
+      {groupInfo && (
+        <CreateGroupPollModal
+          open={showCreatePollModal}
+          onClose={() => setShowCreatePollModal(false)}
+          onCreatePoll={groupInfo.onCreatePoll}
         />
       )}
     </div>
