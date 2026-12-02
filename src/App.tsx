@@ -6307,6 +6307,7 @@ export default function App() {
   );
 
   const mirroredOrderFactoryRef = useRef<Set<string>>(new Set());
+  const mirroredOrderInFlightRef = useRef<Set<string>>(new Set());
   const mirroredStorageUidRef = useRef<string | null>(null);
 
   const getMirroredStorageKey = (uid: string) => `chatfi_mirrored_orders_v1_${uid}`;
@@ -6345,6 +6346,7 @@ export default function App() {
     if (mirroredStorageUidRef.current !== profile.uid) {
       mirroredStorageUidRef.current = profile.uid;
       mirroredOrderFactoryRef.current = new Set();
+      mirroredOrderInFlightRef.current = new Set();
       try {
         const raw = window.localStorage.getItem(getMirroredStorageKey(profile.uid));
         const parsed = raw ? (JSON.parse(raw) as unknown) : [];
@@ -6358,7 +6360,10 @@ export default function App() {
       }
     }
 
-    const timers: number[] = [];
+    const nowMs = Date.now();
+    const myUid = profile.uid;
+    const myResellerName = profile.storefrontName || profile.name;
+    const myFactoryName = profile.factoryName || profile.name;
 
     for (const order of effectiveOrders) {
       // Never auto-mirror already dispatched, completed, or cancelled orders
@@ -6370,36 +6375,47 @@ export default function App() {
         continue;
       }
       const alreadyMirrored = order.mirroredToFactoryIds || [];
+      const orderAgeMs = order.createdAtMs ? Math.max(0, nowMs - order.createdAtMs) : 10000;
 
       // Case 1: Current user is the Reseller -> automatically mirror partner-advertiser items into Reseller <-> Advertiser chat
-      if (order.resellerId === profile.uid) {
+      if (order.resellerId === myUid) {
         const partnerFactoryIds = Array.from(
-          new Set(order.factoryIds.filter((fid) => fid && fid !== profile.uid))
+          new Set(order.factoryIds.filter((fid) => fid && fid !== myUid))
         );
         for (const factoryId of partnerFactoryIds) {
           const dedupKey = `${order.id}__${factoryId}`;
           if (alreadyMirrored.includes(factoryId)) {
-            markMirroredOrderLocal(profile.uid, dedupKey);
+            markMirroredOrderLocal(myUid, dedupKey);
             continue;
           }
-          if (mirroredOrderFactoryRef.current.has(dedupKey)) continue;
+          if (
+            mirroredOrderFactoryRef.current.has(dedupKey) ||
+            mirroredOrderInFlightRef.current.has(dedupKey)
+          ) {
+            continue;
+          }
 
           // If the chat thread already shows this mirrored order as lastMessage, don't re-send
-          const targetChatId = getDeterministicChatId(profile.uid, factoryId);
+          const targetChatId = getDeterministicChatId(myUid, factoryId);
           const existingChat = chats.find((c) => c.id === targetChatId);
           if (
             existingChat?.lastMessage &&
+            order.orderCode &&
             existingChat.lastMessage.includes(order.orderCode) &&
             existingChat.lastMessage.toLowerCase().includes('pedido espelhado')
           ) {
-            markMirroredOrderLocal(profile.uid, dedupKey);
+            markMirroredOrderLocal(myUid, dedupKey);
             continue;
           }
 
-          // Lock immediately in memory AND localStorage before async work to prevent any loop
-          markMirroredOrderLocal(profile.uid, dedupKey);
-
           const factorySubs = order.subOrders.filter((s) => s.factoryId === factoryId);
+          // On a brand-new order (< 4s old), wait briefly for sub_orders snapshot so box count is accurate
+          if (factorySubs.length === 0 && orderAgeMs < 4000) {
+            continue;
+          }
+
+          mirroredOrderInFlightRef.current.add(dedupKey);
+
           const totalBoxes = factorySubs.reduce(
             (acc, s) => acc + s.items.reduce((sum, i) => sum + i.boxesRequested, 0),
             0
@@ -6414,105 +6430,126 @@ export default function App() {
             factoryDir?.storefrontName ||
             factoryDir?.displayName ||
             'Anunciante';
+          const boxLabel = totalBoxes > 0 ? `${totalBoxes} caixa(s)` : 'itens do pedido';
 
           void (async () => {
             try {
-              await sendMirroredOrderCardOnce({
-                myUid: profile.uid,
-                myName: profile.storefrontName || profile.name,
+              const res = await sendMirroredOrderCardOnce({
+                myUid,
+                myName: myResellerName,
                 otherUid: factoryId,
                 otherName: factoryName,
                 orderId: order.id,
                 orderCode: order.orderCode,
-                text: `Pedido espelhado ${order.orderCode} (${totalBoxes} caixa(s) · aguardando confirmação de estoque)`,
-                orderSummary: `${totalBoxes} caixa(s) · Repasse anunciante ${formatBRL(
+                text: `Pedido espelhado ${order.orderCode} (${boxLabel} · aguardando confirmação de estoque)`,
+                orderSummary: `${boxLabel} · Repasse anunciante ${formatBRL(
                   factoryCost || order.factoryCostTotal
                 )} (valores separados)`.slice(0, 235),
                 orderTotal: factoryCost || order.factoryCostTotal,
                 orderStatusLabel: 'Aguardando confirmação de estoque',
               });
-              const mergedMirrored = Array.from(new Set([...alreadyMirrored, factoryId]));
-              await updateRealOrder(order.id, {
-                mirroredToFactoryIds: mergedMirrored,
-              }).catch(() => {});
+              if (res.sent || res.alreadyExists) {
+                markMirroredOrderLocal(myUid, dedupKey);
+                const mergedMirrored = Array.from(new Set([...alreadyMirrored, factoryId]));
+                await updateRealOrder(order.id, {
+                  mirroredToFactoryIds: mergedMirrored,
+                }).catch(() => {});
+              }
             } catch {
-              // Keep dedupKey locked so transient errors never trigger an infinite send loop
+              // Transient network error — leave unlocked in localStorage so it retries cleanly when online
+            } finally {
+              mirroredOrderInFlightRef.current.delete(dedupKey);
             }
           })();
         }
       }
       // Case 2: Current user is the Partner Advertiser and Reseller hasn't mirrored yet (e.g., Reseller offline)
-      else if (
-        order.factoryIds.includes(profile.uid) &&
-        order.resellerId !== profile.uid
-      ) {
-        const dedupKey = `${order.id}__${profile.uid}`;
-        if (alreadyMirrored.includes(profile.uid)) {
-          markMirroredOrderLocal(profile.uid, dedupKey);
+      else if (order.factoryIds.includes(myUid) && order.resellerId !== myUid) {
+        const dedupKey = `${order.id}__${myUid}`;
+        if (alreadyMirrored.includes(myUid)) {
+          markMirroredOrderLocal(myUid, dedupKey);
           continue;
         }
-        if (mirroredOrderFactoryRef.current.has(dedupKey)) continue;
+        if (
+          mirroredOrderFactoryRef.current.has(dedupKey) ||
+          mirroredOrderInFlightRef.current.has(dedupKey)
+        ) {
+          continue;
+        }
 
-        const targetChatId = getDeterministicChatId(profile.uid, order.resellerId);
+        const targetChatId = getDeterministicChatId(myUid, order.resellerId);
         const existingChat = chats.find((c) => c.id === targetChatId);
         if (
           existingChat?.lastMessage &&
+          order.orderCode &&
           existingChat.lastMessage.includes(order.orderCode) &&
           existingChat.lastMessage.toLowerCase().includes('pedido espelhado')
         ) {
-          markMirroredOrderLocal(profile.uid, dedupKey);
+          markMirroredOrderLocal(myUid, dedupKey);
           continue;
         }
 
-        const timerId = window.setTimeout(() => {
-          if (mirroredOrderFactoryRef.current.has(dedupKey)) return;
-          markMirroredOrderLocal(profile.uid, dedupKey);
+        const factorySubs = order.subOrders.filter((s) => s.factoryId === myUid);
+        if (factorySubs.length === 0 && orderAgeMs < 4000) {
+          continue;
+        }
 
-          const factorySubs = order.subOrders.filter((s) => s.factoryId === profile.uid);
-          const totalBoxes = factorySubs.reduce(
-            (acc, s) => acc + s.items.reduce((sum, i) => sum + i.boxesRequested, 0),
-            0
-          );
-          const factoryCost = factorySubs.reduce(
-            (acc, s) => acc + Number(s.factoryCost || 0),
-            0
-          );
-          const resellerDir = directoryByUid.get(order.resellerId);
-          const resellerLabel =
-            order.storefrontName || resellerDir?.displayName || 'Revendedor';
+        mirroredOrderInFlightRef.current.add(dedupKey);
 
+        const totalBoxes = factorySubs.reduce(
+          (acc, s) => acc + s.items.reduce((sum, i) => sum + i.boxesRequested, 0),
+          0
+        );
+        const factoryCost = factorySubs.reduce(
+          (acc, s) => acc + Number(s.factoryCost || 0),
+          0
+        );
+        const resellerDir = directoryByUid.get(order.resellerId);
+        const resellerLabel =
+          order.storefrontName || resellerDir?.displayName || 'Revendedor';
+        const boxLabel = totalBoxes > 0 ? `${totalBoxes} caixa(s)` : 'itens do pedido';
+        const delayMs = orderAgeMs < 2000 ? 1500 : 200;
+
+        window.setTimeout(() => {
+          if (
+            authUserRef.current?.uid !== myUid ||
+            mirroredOrderFactoryRef.current.has(dedupKey)
+          ) {
+            mirroredOrderInFlightRef.current.delete(dedupKey);
+            return;
+          }
           void (async () => {
             try {
-              await sendMirroredOrderCardOnce({
-                myUid: profile.uid,
-                myName: profile.factoryName || profile.name,
+              const res = await sendMirroredOrderCardOnce({
+                myUid,
+                myName: myFactoryName,
                 otherUid: order.resellerId,
                 otherName: resellerLabel,
                 orderId: order.id,
                 orderCode: order.orderCode,
-                text: `Pedido espelhado ${order.orderCode} (${totalBoxes} caixa(s) · aguardando confirmação de estoque)`,
-                orderSummary: `${totalBoxes} caixa(s) · Repasse anunciante ${formatBRL(
+                text: `Pedido espelhado ${order.orderCode} (${boxLabel} · aguardando confirmação de estoque)`,
+                orderSummary: `${boxLabel} · Repasse anunciante ${formatBRL(
                   factoryCost || order.factoryCostTotal
                 )} (valores separados)`.slice(0, 235),
                 orderTotal: factoryCost || order.factoryCostTotal,
                 orderStatusLabel: 'Aguardando confirmação de estoque',
               });
-              const mergedMirrored = Array.from(new Set([...alreadyMirrored, profile.uid]));
-              await updateRealOrder(order.id, {
-                mirroredToFactoryIds: mergedMirrored,
-              }).catch(() => {});
+              if (res.sent || res.alreadyExists) {
+                markMirroredOrderLocal(myUid, dedupKey);
+                const mergedMirrored = Array.from(new Set([...alreadyMirrored, myUid]));
+                await updateRealOrder(order.id, {
+                  mirroredToFactoryIds: mergedMirrored,
+                }).catch(() => {});
+              }
             } catch {
-              // Keep dedupKey locked so transient errors never trigger an infinite send loop
+              // Transient network error — leave unlocked so it retries cleanly
+            } finally {
+              mirroredOrderInFlightRef.current.delete(dedupKey);
             }
           })();
-        }, 2500);
-        timers.push(timerId);
+        }, delayMs);
       }
     }
-
-    return () => {
-      timers.forEach((t) => window.clearTimeout(t));
-    };
   }, [effectiveOrders, profile, isOnline, ordersLiveSyncedUid, directoryByUid, chats]);
 
   const sentOrderMilestonesRef = useRef<Set<string>>(new Set());

@@ -184,30 +184,36 @@ function subscribeWithIndexFallback(
   primaryQuery: Query<DocumentData>,
   fallbackQuery: Query<DocumentData>,
   onSnap: (snap: QuerySnapshot<DocumentData>) => void,
-  onFatalError: (error: unknown) => void
+  onFatalError: (error: unknown) => void,
+  options?: { includeMetadataChanges?: boolean }
 ): () => void {
   let activeUnsub: (() => void) | null = null;
   let cancelled = false;
   let switchedToFallback = false;
+  const includeMeta = Boolean(options?.includeMetadataChanges);
 
-  activeUnsub = onSnapshot(
-    primaryQuery,
-    (snap) => onSnap(snap),
-    (error) => {
-      if (cancelled) return;
-      if (!switchedToFallback && isMissingIndexError(error)) {
-        switchedToFallback = true;
-        try {
-          activeUnsub?.();
-        } catch {
-          // ignore
-        }
-        activeUnsub = onSnapshot(fallbackQuery, onSnap, onFatalError);
-        return;
+  const attach = (
+    targetQuery: Query<DocumentData>,
+    onError: (error: unknown) => void
+  ): (() => void) =>
+    includeMeta
+      ? onSnapshot(targetQuery, { includeMetadataChanges: true }, (snap) => onSnap(snap), onError)
+      : onSnapshot(targetQuery, (snap) => onSnap(snap), onError);
+
+  activeUnsub = attach(primaryQuery, (error) => {
+    if (cancelled) return;
+    if (!switchedToFallback && isMissingIndexError(error)) {
+      switchedToFallback = true;
+      try {
+        activeUnsub?.();
+      } catch {
+        // ignore
       }
-      onFatalError(error);
+      activeUnsub = attach(fallbackQuery, onFatalError);
+      return;
     }
-  );
+    onFatalError(error);
+  });
 
   return () => {
     cancelled = true;
@@ -2525,10 +2531,23 @@ export async function sendMirroredOrderCardOnce(params: {
       customMessageId: deterministicMsgId,
     });
     return { chatId, sent: true, alreadyExists: false };
-  } catch {
-    // If another device won the race and created `mirror_order_<orderId>` milliseconds earlier,
-    // Firestore rejects overwrite via security rules — treat as already mirrored to prevent retries.
-    return { chatId, sent: false, alreadyExists: true };
+  } catch (err) {
+    // Verify whether another device won the race and already created `mirror_order_<orderId>`
+    try {
+      const checkSnap = await getDoc(
+        doc(db, 'chats', chatId, 'messages', deterministicMsgId)
+      );
+      if (checkSnap.exists()) {
+        return { chatId, sent: false, alreadyExists: true };
+      }
+    } catch {
+      // ignore check error
+    }
+    const errMsg = err instanceof Error ? err.message.toLowerCase() : String(err || '').toLowerCase();
+    if (errMsg.includes('permission-denied') || errMsg.includes('already-exists')) {
+      return { chatId, sent: false, alreadyExists: true };
+    }
+    throw err;
   }
 }
 
@@ -4153,6 +4172,8 @@ export function subscribeOrdersAndSubOrders(
     });
   };
 
+  const metaOpts = { includeMetadataChanges: true };
+
   const unsubs: Array<() => void> = [
     subscribeWithIndexFallback(
       query(
@@ -4163,11 +4184,15 @@ export function subscribeOrdersAndSubOrders(
       ),
       query(collection(db, 'orders'), where('buyerId', '==', uid), limit(pageSize)),
       (s) => {
+        const nextFromCache = Boolean(s.metadata?.fromCache);
+        if (readyState.o1 && fromCacheState.o1 === nextFromCache && s.docChanges().length === 0) {
+          return;
+        }
         o1 = s.docs.map((ds) =>
           parseOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
         );
         readyState.o1 = true;
-        fromCacheState.o1 = Boolean(s.metadata?.fromCache);
+        fromCacheState.o1 = nextFromCache;
         emit();
       },
       (e) => {
@@ -4175,7 +4200,8 @@ export function subscribeOrdersAndSubOrders(
         fromCacheState.o1 = false;
         handleFirestoreError(e, OperationType.LIST, 'orders');
         emit();
-      }
+      },
+      metaOpts
     ),
     subscribeWithIndexFallback(
       query(
@@ -4186,11 +4212,15 @@ export function subscribeOrdersAndSubOrders(
       ),
       query(collection(db, 'sub_orders'), where('buyerId', '==', uid), limit(subPageSize)),
       (s) => {
+        const nextFromCache = Boolean(s.metadata?.fromCache);
+        if (readyState.s1 && fromCacheState.s1 === nextFromCache && s.docChanges().length === 0) {
+          return;
+        }
         s1 = s.docs.map((ds) =>
           parseSubOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
         );
         readyState.s1 = true;
-        fromCacheState.s1 = Boolean(s.metadata?.fromCache);
+        fromCacheState.s1 = nextFromCache;
         emit();
       },
       (e) => {
@@ -4198,7 +4228,8 @@ export function subscribeOrdersAndSubOrders(
         fromCacheState.s1 = false;
         handleFirestoreError(e, OperationType.LIST, 'sub_orders');
         emit();
-      }
+      },
+      metaOpts
     ),
   ];
 
@@ -4213,11 +4244,15 @@ export function subscribeOrdersAndSubOrders(
         ),
         query(collection(db, 'orders'), where('resellerId', '==', uid), limit(pageSize)),
         (s) => {
+          const nextFromCache = Boolean(s.metadata?.fromCache);
+          if (readyState.o2 && fromCacheState.o2 === nextFromCache && s.docChanges().length === 0) {
+            return;
+          }
           o2 = s.docs.map((ds) =>
             parseOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
           );
           readyState.o2 = true;
-          fromCacheState.o2 = Boolean(s.metadata?.fromCache);
+          fromCacheState.o2 = nextFromCache;
           emit();
         },
         (e) => {
@@ -4225,7 +4260,8 @@ export function subscribeOrdersAndSubOrders(
           fromCacheState.o2 = false;
           handleFirestoreError(e, OperationType.LIST, 'orders');
           emit();
-        }
+        },
+        metaOpts
       ),
       subscribeWithIndexFallback(
         query(
@@ -4236,11 +4272,15 @@ export function subscribeOrdersAndSubOrders(
         ),
         query(collection(db, 'sub_orders'), where('resellerId', '==', uid), limit(subPageSize)),
         (s) => {
+          const nextFromCache = Boolean(s.metadata?.fromCache);
+          if (readyState.s2 && fromCacheState.s2 === nextFromCache && s.docChanges().length === 0) {
+            return;
+          }
           s2 = s.docs.map((ds) =>
             parseSubOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
           );
           readyState.s2 = true;
-          fromCacheState.s2 = Boolean(s.metadata?.fromCache);
+          fromCacheState.s2 = nextFromCache;
           emit();
         },
         (e) => {
@@ -4248,7 +4288,8 @@ export function subscribeOrdersAndSubOrders(
           fromCacheState.s2 = false;
           handleFirestoreError(e, OperationType.LIST, 'sub_orders');
           emit();
-        }
+        },
+        metaOpts
       )
     );
   }
@@ -4268,11 +4309,15 @@ export function subscribeOrdersAndSubOrders(
           limit(pageSize)
         ),
         (s) => {
+          const nextFromCache = Boolean(s.metadata?.fromCache);
+          if (readyState.o3 && fromCacheState.o3 === nextFromCache && s.docChanges().length === 0) {
+            return;
+          }
           o3 = s.docs.map((ds) =>
             parseOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
           );
           readyState.o3 = true;
-          fromCacheState.o3 = Boolean(s.metadata?.fromCache);
+          fromCacheState.o3 = nextFromCache;
           emit();
         },
         (e) => {
@@ -4280,7 +4325,8 @@ export function subscribeOrdersAndSubOrders(
           fromCacheState.o3 = false;
           handleFirestoreError(e, OperationType.LIST, 'orders');
           emit();
-        }
+        },
+        metaOpts
       ),
       subscribeWithIndexFallback(
         query(
@@ -4291,11 +4337,15 @@ export function subscribeOrdersAndSubOrders(
         ),
         query(collection(db, 'sub_orders'), where('factoryId', '==', uid), limit(subPageSize)),
         (s) => {
+          const nextFromCache = Boolean(s.metadata?.fromCache);
+          if (readyState.s3 && fromCacheState.s3 === nextFromCache && s.docChanges().length === 0) {
+            return;
+          }
           s3 = s.docs.map((ds) =>
             parseSubOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
           );
           readyState.s3 = true;
-          fromCacheState.s3 = Boolean(s.metadata?.fromCache);
+          fromCacheState.s3 = nextFromCache;
           emit();
         },
         (e) => {
@@ -4303,7 +4353,8 @@ export function subscribeOrdersAndSubOrders(
           fromCacheState.s3 = false;
           handleFirestoreError(e, OperationType.LIST, 'sub_orders');
           emit();
-        }
+        },
+        metaOpts
       )
     );
   }
