@@ -5,15 +5,18 @@ import {
   getDoc,
   getDocs,
   increment,
+  limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
+  Timestamp,
   updateDoc,
   where,
   writeBatch,
   type DocumentReference,
-  type Timestamp,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import type {
@@ -214,7 +217,11 @@ export function subscribeMyGroups(
   myUid: string,
   callback: (groups: ChatGroup[]) => void
 ): () => void {
-  const q = query(collection(db, 'groups'), where('memberIds', 'array-contains', myUid));
+  const q = query(
+    collection(db, 'groups'),
+    where('memberIds', 'array-contains', myUid),
+    limit(60)
+  );
   return onSnapshot(
     q,
     (snap) => {
@@ -301,7 +308,11 @@ export function subscribeMyPendingGroupInvites(
   myUid: string,
   callback: (invites: GroupInvite[]) => void
 ): () => void {
-  const q = query(collection(db, 'group_invites'), where('inviteeUid', '==', myUid));
+  const q = query(
+    collection(db, 'group_invites'),
+    where('inviteeUid', '==', myUid),
+    limit(30)
+  );
   return onSnapshot(
     q,
     (snap) => {
@@ -326,7 +337,11 @@ export function subscribeGroupInvitesByInviter(
   inviterUid: string,
   callback: (invites: GroupInvite[]) => void
 ): () => void {
-  const q = query(collection(db, 'group_invites'), where('inviterUid', '==', inviterUid));
+  const q = query(
+    collection(db, 'group_invites'),
+    where('inviterUid', '==', inviterUid),
+    limit(30)
+  );
   return onSnapshot(
     q,
     (snap) => {
@@ -694,63 +709,132 @@ export async function deleteChatGroup(params: {
   }
 }
 
+function mapGroupMessageDoc(
+  groupId: string,
+  docSnap: { id: string; data: () => Record<string, unknown> }
+): { msg: ChatMessage; ms: number; rawCreatedAtMs: number } {
+  const d = docSnap.data();
+  const rawCreatedAtMs = timestampToMs(d.createdAt as Timestamp | undefined);
+  const ms = rawCreatedAtMs || Date.now();
+  return {
+    ms,
+    rawCreatedAtMs,
+    msg: {
+      id: docSnap.id,
+      chatId: groupId,
+      senderId: String(d.senderId || ''),
+      senderName: String(d.senderName || 'Participante'),
+      type: (d.type as ChatMessage['type']) ?? 'text',
+      text: String(d.text || ''),
+      timestamp: formatShortTime(d.createdAt as Timestamp | undefined),
+      createdAtMs: ms,
+      mediaUrl: d.mediaUrl ? String(d.mediaUrl) : undefined,
+      audioDuration: d.audioDuration ? String(d.audioDuration) : undefined,
+      videoDuration: d.videoDuration ? String(d.videoDuration) : undefined,
+      mediaTransitPath: d.mediaTransitPath ? String(d.mediaTransitPath) : undefined,
+      mediaDelivered: typeof d.mediaDelivered === 'boolean' ? d.mediaDelivered : undefined,
+      mediaSizeBytes: typeof d.mediaSizeBytes === 'number' ? d.mediaSizeBytes : undefined,
+      mediaMimeType: d.mediaMimeType ? String(d.mediaMimeType) : undefined,
+      mediaExpiresAtMs:
+        typeof d.mediaExpiresAtMs === 'number' ? d.mediaExpiresAtMs : undefined,
+      orderId: d.orderId ? String(d.orderId) : undefined,
+      orderCode: d.orderCode ? String(d.orderCode) : undefined,
+      orderSummary: d.orderSummary ? String(d.orderSummary) : undefined,
+      orderTotal: typeof d.orderTotal === 'number' ? d.orderTotal : undefined,
+      orderStatusLabel: d.orderStatusLabel ? String(d.orderStatusLabel) : undefined,
+      pollId: d.pollId ? String(d.pollId) : undefined,
+      deletedForAll: Boolean(d.deletedForAll),
+      deletedAtMs: typeof d.deletedAtMs === 'number' ? d.deletedAtMs : undefined,
+    } satisfies ChatMessage,
+  };
+}
+
+export interface GroupMessagesPageMeta {
+  hasMore: boolean;
+  oldestMs: number | null;
+}
+
 export function subscribeGroupMessages(
   groupId: string,
-  callback: (messages: ChatMessage[]) => void,
-  onPermissionError?: () => void
+  callback: (messages: ChatMessage[], meta?: GroupMessagesPageMeta) => void,
+  onPermissionError?: () => void,
+  pageSize = 35
 ): () => void {
-  return onSnapshot(
+  const qLatest = query(
     collection(db, 'groups', groupId, 'messages'),
+    orderBy('createdAt', 'desc'),
+    limit(pageSize)
+  );
+  return onSnapshot(
+    qLatest,
     (snap) => {
-      const list = snap.docs
-        .map((docSnap) => {
-          const d = docSnap.data();
-          const ms = timestampToMs(d.createdAt as Timestamp | undefined) || Date.now();
-          return {
-            ms,
-            msg: {
-              id: docSnap.id,
-              chatId: groupId,
-              senderId: String(d.senderId || ''),
-              senderName: String(d.senderName || 'Participante'),
-              type: (d.type as ChatMessage['type']) ?? 'text',
-              text: String(d.text || ''),
-              timestamp: formatShortTime(d.createdAt as Timestamp | undefined),
-              createdAtMs: ms,
-              mediaUrl: d.mediaUrl ? String(d.mediaUrl) : undefined,
-              audioDuration: d.audioDuration ? String(d.audioDuration) : undefined,
-              videoDuration: d.videoDuration ? String(d.videoDuration) : undefined,
-              mediaTransitPath: d.mediaTransitPath ? String(d.mediaTransitPath) : undefined,
-              mediaDelivered: typeof d.mediaDelivered === 'boolean' ? d.mediaDelivered : undefined,
-              mediaSizeBytes: typeof d.mediaSizeBytes === 'number' ? d.mediaSizeBytes : undefined,
-              mediaMimeType: d.mediaMimeType ? String(d.mediaMimeType) : undefined,
-              mediaExpiresAtMs:
-                typeof d.mediaExpiresAtMs === 'number' ? d.mediaExpiresAtMs : undefined,
-              orderId: d.orderId ? String(d.orderId) : undefined,
-              orderCode: d.orderCode ? String(d.orderCode) : undefined,
-              orderSummary: d.orderSummary ? String(d.orderSummary) : undefined,
-              orderTotal: typeof d.orderTotal === 'number' ? d.orderTotal : undefined,
-              orderStatusLabel: d.orderStatusLabel ? String(d.orderStatusLabel) : undefined,
-              pollId: d.pollId ? String(d.pollId) : undefined,
-              deletedForAll: Boolean(d.deletedForAll),
-              deletedAtMs: typeof d.deletedAtMs === 'number' ? d.deletedAtMs : undefined,
-            } satisfies ChatMessage,
-          };
-        })
-        .sort((a, b) => a.ms - b.ms)
-        .map((entry) => entry.msg);
-      callback(list);
+      const entries = snap.docs
+        .map((docSnap) => mapGroupMessageDoc(groupId, { id: docSnap.id, data: () => docSnap.data() as Record<string, unknown> }))
+        .sort((a, b) => a.ms - b.ms);
+      const oldestRaw = entries.reduce<number | null>((min, e) => {
+        if (!e.rawCreatedAtMs) return min;
+        return min === null ? e.rawCreatedAtMs : Math.min(min, e.rawCreatedAtMs);
+      }, null);
+      callback(
+        entries.map((e) => e.msg),
+        {
+          hasMore: snap.docs.length >= pageSize,
+          oldestMs: oldestRaw,
+        }
+      );
     },
     (error) => {
       if (isFirestorePermissionDenied(error)) {
         console.warn(`Mensagens do grupo (${groupId}) indisponíveis por permissão do Firestore.`);
-        callback([]);
+        callback([], { hasMore: false, oldestMs: null });
         onPermissionError?.();
         return;
       }
       handleFirestoreError(error, OperationType.LIST, `groups/${groupId}/messages`);
     }
   );
+}
+
+export async function fetchOlderGroupMessages(params: {
+  groupId: string;
+  beforeMs: number;
+  pageSize?: number;
+}): Promise<{ messages: ChatMessage[]; hasMore: boolean; oldestMs: number | null }> {
+  const pageSize = params.pageSize ?? 35;
+  if (!params.groupId || !params.beforeMs) {
+    return { messages: [], hasMore: false, oldestMs: null };
+  }
+  try {
+    const qOlder = query(
+      collection(db, 'groups', params.groupId, 'messages'),
+      orderBy('createdAt', 'desc'),
+      startAfter(Timestamp.fromMillis(params.beforeMs)),
+      limit(pageSize)
+    );
+    const snap = await getDocs(qOlder);
+    const entries = snap.docs
+      .map((docSnap) =>
+        mapGroupMessageDoc(params.groupId, {
+          id: docSnap.id,
+          data: () => docSnap.data() as Record<string, unknown>,
+        })
+      )
+      .sort((a, b) => a.ms - b.ms);
+    const oldestRaw = entries.reduce<number | null>((min, e) => {
+      if (!e.rawCreatedAtMs) return min;
+      return min === null ? e.rawCreatedAtMs : Math.min(min, e.rawCreatedAtMs);
+    }, null);
+    return {
+      messages: entries.map((e) => e.msg),
+      hasMore: snap.docs.length >= pageSize,
+      oldestMs: oldestRaw,
+    };
+  } catch (error) {
+    if (isFirestorePermissionDenied(error)) {
+      return { messages: [], hasMore: false, oldestMs: null };
+    }
+    handleFirestoreError(error, OperationType.LIST, `groups/${params.groupId}/messages`);
+  }
 }
 
 export async function sendGroupMessage(params: {
@@ -960,8 +1044,13 @@ export function subscribeGroupPolls(
   groupId: string,
   callback: (pollsById: Record<string, GroupPoll>) => void
 ): () => void {
-  return onSnapshot(
+  const qPolls = query(
     collection(db, 'groups', groupId, 'polls'),
+    orderBy('createdAt', 'desc'),
+    limit(20)
+  );
+  return onSnapshot(
+    qPolls,
     (snap) => {
       const map: Record<string, GroupPoll> = {};
       snap.docs.forEach((docSnap) => {

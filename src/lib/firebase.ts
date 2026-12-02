@@ -28,19 +28,36 @@ import {
   getDocsFromServer,
   getFirestore,
   initializeFirestore,
+  limit,
   onSnapshot,
+  orderBy,
   persistentLocalCache,
   persistentMultipleTabManager,
   query,
   runTransaction,
   serverTimestamp,
   setDoc,
+  startAfter,
+  Timestamp,
   updateDoc,
   where,
   writeBatch,
+  type DocumentData,
   type Firestore,
-  type Timestamp,
+  type Query,
+  type QuerySnapshot,
 } from 'firebase/firestore';
+import {
+  getCachedDirectorySearch,
+  getCachedStorefrontBundle,
+  getFreshMemoryDirectoryUser,
+  invalidateStorefrontBundleCache,
+  rememberDirectoryUsersInMemory,
+  setCachedDirectorySearch,
+  setCachedStorefrontBundle,
+  writeCachedDirectoryPeers,
+  type StorefrontCatalogBundle,
+} from './lightweightCache';
 import { deleteObject, getStorage, ref, type FirebaseStorage } from 'firebase/storage';
 import appletConfig from '../../firebase-applet-config.json';
 import type {
@@ -150,6 +167,65 @@ export const db: Firestore = initPersistentFirestore(app);
 export const storage: FirebaseStorage = getStorage(app);
 storage.maxUploadRetryTime = 8000;
 storage.maxOperationRetryTime = 8000;
+
+function isMissingIndexError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const msg =
+    error instanceof Error ? error.message.toLowerCase() : String(error || '').toLowerCase();
+  return code.includes('failed-precondition') || msg.includes('requires an index');
+}
+
+function subscribeWithIndexFallback(
+  primaryQuery: Query<DocumentData>,
+  fallbackQuery: Query<DocumentData>,
+  onSnap: (snap: QuerySnapshot<DocumentData>) => void,
+  onFatalError: (error: unknown) => void
+): () => void {
+  let activeUnsub: (() => void) | null = null;
+  let cancelled = false;
+  let switchedToFallback = false;
+
+  activeUnsub = onSnapshot(
+    primaryQuery,
+    (snap) => onSnap(snap),
+    (error) => {
+      if (cancelled) return;
+      if (!switchedToFallback && isMissingIndexError(error)) {
+        switchedToFallback = true;
+        try {
+          activeUnsub?.();
+        } catch {
+          // ignore
+        }
+        activeUnsub = onSnapshot(fallbackQuery, onSnap, onFatalError);
+        return;
+      }
+      onFatalError(error);
+    }
+  );
+
+  return () => {
+    cancelled = true;
+    activeUnsub?.();
+  };
+}
+
+async function getDocsWithIndexFallback(
+  primaryQuery: Query<DocumentData>,
+  fallbackQuery: Query<DocumentData>
+): Promise<QuerySnapshot<DocumentData>> {
+  try {
+    return await getDocs(primaryQuery);
+  } catch (error) {
+    if (isMissingIndexError(error)) {
+      return await getDocs(fallbackQuery);
+    }
+    throw error;
+  }
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -1406,173 +1482,363 @@ export async function updateUserPresencePrivacy(
   }
 }
 
+function parseDirectoryDocSnap(
+  docId: string,
+  d: Record<string, unknown>
+): PublicDirectoryUser {
+  const displayName = String(d.displayName || '');
+  const showOnline = d.showOnlineStatus !== false;
+  const showLastSeen = d.showLastSeen !== false;
+  const isBanned = Boolean(d.commercialBanned);
+  return {
+    uid: String(d.uid || docId),
+    displayName,
+    initials: String(d.initials || getInitials(displayName || 'CF')),
+    statusMessage: sanitizeStatusMessage(String(d.statusMessage || '')),
+    avatarColor: String(d.avatarColor || '#0E7A34'),
+    avatarUrl: d.avatarUrl ? String(d.avatarUrl) : undefined,
+    role: isBanned
+      ? 'normal'
+      : ((d.role as 'normal' | 'reseller' | 'manufacturer') ?? 'normal'),
+    hasStorefront: isBanned ? false : Boolean(d.hasStorefront),
+    storefrontName: String(d.storefrontName || ''),
+    deliveryPolicyLabel: String(d.deliveryPolicyLabel || ''),
+    virtualLine: d.virtualLine ? String(d.virtualLine) : undefined,
+    ratingAverage: Number(d.ratingAverage ?? 0) || 0,
+    ratingCount: Math.max(0, Math.round(Number(d.ratingCount ?? 0) || 0)),
+    commercialBanned: isBanned,
+    showOnlineStatus: showOnline,
+    showLastSeen,
+    isOnline: showOnline ? Boolean(d.isOnline) : false,
+    lastSeenAt: showLastSeen ? Number(d.lastSeenAt || 0) : 0,
+  };
+}
+
+function parseUserFallbackAsDirectory(
+  docId: string,
+  d: Record<string, unknown>
+): PublicDirectoryUser {
+  const displayName = String(d.displayName || '');
+  const isBanned = Boolean(d.commercialBanned);
+  const mode = isBanned ? 'buyer' : String(d.commercialMode || 'buyer');
+  const role: 'normal' | 'reseller' | 'manufacturer' =
+    mode === 'manufacturer'
+      ? 'manufacturer'
+      : mode === 'reseller'
+        ? 'reseller'
+        : 'normal';
+  const storefrontName =
+    mode === 'manufacturer'
+      ? String(d.factoryName || d.storefrontName || displayName)
+      : String(d.storefrontName || '');
+  const showOnline = d.showOnlineStatus !== false;
+  const showLastSeen = d.showLastSeen !== false;
+  return {
+    uid: String(d.uid || docId),
+    displayName,
+    initials: String(d.initials || getInitials(displayName || 'CF')),
+    statusMessage: sanitizeStatusMessage(String(d.statusMessage || '')),
+    avatarColor: String(d.avatarColor || '#0E7A34'),
+    avatarUrl: d.avatarUrl ? String(d.avatarUrl) : undefined,
+    role,
+    hasStorefront:
+      !isBanned &&
+      Boolean(d.hasStorefront) &&
+      String(d.subscriptionStatus || '') !== 'expired',
+    storefrontName,
+    deliveryPolicyLabel: String(d.deliveryPolicyLabel || ''),
+    virtualLine: d.virtualLine ? String(d.virtualLine) : undefined,
+    ratingAverage: Number(d.ratingAverage ?? 0) || 0,
+    ratingCount: Math.max(0, Math.round(Number(d.ratingCount ?? 0) || 0)),
+    commercialBanned: isBanned,
+    showOnlineStatus: showOnline,
+    showLastSeen,
+    isOnline: showOnline ? Boolean(d.isOnline) : false,
+    lastSeenAt: showLastSeen ? Number(d.lastSeenAt || 0) : 0,
+  };
+}
+
+/**
+ * Fetches specific directory peers by UID with in-memory + IndexedDB caching,
+ * avoiding a full-collection download across 500k+ users.
+ */
+export async function fetchDirectoryUsersByUids(
+  uids: string[],
+  options?: { forceRefresh?: boolean; excludeUid?: string }
+): Promise<PublicDirectoryUser[]> {
+  const cleanUids = Array.from(
+    new Set(
+      uids
+        .map((u) => (typeof u === 'string' ? u.trim() : ''))
+        .filter((u) => u && u !== options?.excludeUid)
+    )
+  );
+  if (cleanUids.length === 0) return [];
+
+  const resolved: PublicDirectoryUser[] = [];
+  const missing: string[] = [];
+
+  for (const uid of cleanUids) {
+    if (!options?.forceRefresh) {
+      const mem = getFreshMemoryDirectoryUser(uid);
+      if (mem && mem.displayName) {
+        resolved.push(mem);
+        continue;
+      }
+    }
+    missing.push(uid);
+  }
+
+  if (missing.length === 0) return resolved;
+
+  const fetched: PublicDirectoryUser[] = [];
+  const concurrency = 8;
+  for (let i = 0; i < missing.length; i += concurrency) {
+    const batch = missing.slice(i, i + concurrency);
+    const results = await Promise.all(
+      batch.map(async (uid) => {
+        try {
+          const dirSnap = await getDoc(doc(db, 'public_directory', uid));
+          if (dirSnap.exists()) {
+            const parsed = parseDirectoryDocSnap(
+              dirSnap.id,
+              dirSnap.data() as Record<string, unknown>
+            );
+            if (parsed.displayName) return parsed;
+          }
+          const userSnap = await getDoc(doc(db, 'users', uid));
+          if (userSnap.exists()) {
+            const parsed = parseUserFallbackAsDirectory(
+              userSnap.id,
+              userSnap.data() as Record<string, unknown>
+            );
+            if (parsed.displayName) return parsed;
+          }
+        } catch {
+          // Non-fatal individual peer miss
+        }
+        return null;
+      })
+    );
+    for (const item of results) {
+      if (item) fetched.push(item);
+    }
+  }
+
+  if (fetched.length > 0) {
+    rememberDirectoryUsersInMemory(fetched);
+    void writeCachedDirectoryPeers(fetched);
+  }
+
+  return [...resolved, ...fetched];
+}
+
+/**
+ * Lightweight single-document listener for the currently open 1:1 chat peer.
+ * Reads 1 doc instead of subscribing to all users in the platform.
+ */
+export function subscribeSingleDirectoryUser(
+  uid: string,
+  callback: (user: PublicDirectoryUser | null) => void
+): () => void {
+  if (!uid) {
+    callback(null);
+    return () => {};
+  }
+  return onSnapshot(
+    doc(db, 'public_directory', uid),
+    (snap) => {
+      if (!snap.exists()) {
+        callback(null);
+        return;
+      }
+      const parsed = parseDirectoryDocSnap(
+        snap.id,
+        snap.data() as Record<string, unknown>
+      );
+      rememberDirectoryUsersInMemory([parsed]);
+      void writeCachedDirectoryPeers([parsed]);
+      callback(parsed);
+    },
+    () => {
+      // Non-fatal: keep cached peer info if offline/denied
+    }
+  );
+}
+
+/**
+ * On-demand bounded directory & storefront search.
+ * Replaces global `onSnapshot` over all 500k+ users/public_directory docs.
+ */
+export async function searchPublicDirectory(params: {
+  myUid: string;
+  queryText?: string;
+  storefrontsOnly?: boolean;
+  limitCount?: number;
+  cursorNameLower?: string;
+}): Promise<{
+  users: PublicDirectoryUser[];
+  hasMore: boolean;
+  nextCursorNameLower: string | null;
+}> {
+  const rawQuery = (params.queryText || '').trim();
+  const limitCount = Math.min(40, Math.max(8, params.limitCount ?? 25));
+  const storefrontsOnly = Boolean(params.storefrontsOnly);
+  const cacheKey = `${params.myUid}|${rawQuery.toLowerCase()}|${storefrontsOnly ? '1' : '0'}|${limitCount}|${params.cursorNameLower || ''}`;
+  const cached = getCachedDirectorySearch(cacheKey);
+  if (cached) {
+    return {
+      users: cached,
+      hasMore: cached.length >= limitCount,
+      nextCursorNameLower:
+        cached.length > 0 ? cached[cached.length - 1].displayName.toLowerCase() : null,
+    };
+  }
+
+  const byUid = new Map<string, PublicDirectoryUser>();
+  let gotFullPage = false;
+  let lastNameLower: string | null = null;
+
+  try {
+    // 1. Virtual line exact lookup (CFI-XXXX-XXXX)
+    const upper = rawQuery.toUpperCase();
+    if (upper.startsWith('CFI-') && upper.length >= 6) {
+      const snapVl = await getDocs(
+        query(
+          collection(db, 'public_directory'),
+          where('virtualLine', '==', upper),
+          limit(10)
+        )
+      );
+      for (const ds of snapVl.docs) {
+        const parsed = parseDirectoryDocSnap(ds.id, ds.data() as Record<string, unknown>);
+        if (parsed.uid !== params.myUid && parsed.displayName) {
+          byUid.set(parsed.uid, parsed);
+        }
+      }
+    }
+
+    // 2. Prefix search by displayNameLower (uses single-field auto-index)
+    if (rawQuery.length >= 2) {
+      const qLower = rawQuery.toLowerCase();
+      const qPrefix = query(
+        collection(db, 'public_directory'),
+        orderBy('displayNameLower'),
+        where('displayNameLower', '>=', qLower),
+        where('displayNameLower', '<=', `${qLower}\uf8ff`),
+        limit(limitCount)
+      );
+      const snapPrefix = await getDocs(qPrefix);
+      if (snapPrefix.docs.length >= limitCount) gotFullPage = true;
+      for (const ds of snapPrefix.docs) {
+        const parsed = parseDirectoryDocSnap(ds.id, ds.data() as Record<string, unknown>);
+        if (!parsed.displayName || parsed.uid === params.myUid) continue;
+        if (storefrontsOnly && (!parsed.hasStorefront || parsed.commercialBanned)) continue;
+        byUid.set(parsed.uid, parsed);
+        lastNameLower = parsed.displayName.toLowerCase();
+      }
+    }
+
+    // 3. Storefront listing / fallback search when browsing storefronts or few prefix hits
+    if (storefrontsOnly && byUid.size < limitCount) {
+      const primaryStoreQ = params.cursorNameLower
+        ? query(
+            collection(db, 'public_directory'),
+            where('hasStorefront', '==', true),
+            where('isDiscoverable', '==', true),
+            orderBy('displayNameLower'),
+            startAfter(params.cursorNameLower),
+            limit(limitCount)
+          )
+        : query(
+            collection(db, 'public_directory'),
+            where('hasStorefront', '==', true),
+            where('isDiscoverable', '==', true),
+            orderBy('displayNameLower'),
+            limit(limitCount)
+          );
+      const fallbackStoreQ = query(
+        collection(db, 'public_directory'),
+        where('hasStorefront', '==', true),
+        limit(limitCount)
+      );
+      const snapStores = await getDocsWithIndexFallback(primaryStoreQ, fallbackStoreQ);
+      if (snapStores.docs.length >= limitCount) gotFullPage = true;
+      const qNorm = rawQuery
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+
+      for (const ds of snapStores.docs) {
+        const parsed = parseDirectoryDocSnap(ds.id, ds.data() as Record<string, unknown>);
+        if (!parsed.displayName || parsed.uid === params.myUid || parsed.commercialBanned) {
+          continue;
+        }
+        if (qNorm.length >= 2) {
+          const hay = `${parsed.displayName} ${parsed.storefrontName || ''} ${parsed.virtualLine || ''}`
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase();
+          if (!hay.includes(qNorm)) {
+            lastNameLower = parsed.displayName.toLowerCase();
+            continue;
+          }
+        }
+        byUid.set(parsed.uid, parsed);
+        lastNameLower = parsed.displayName.toLowerCase();
+      }
+    } else if (!storefrontsOnly && rawQuery.length < 2 && byUid.size === 0) {
+      const primaryDirQ = query(
+        collection(db, 'public_directory'),
+        where('isDiscoverable', '==', true),
+        limit(limitCount)
+      );
+      const snapDir = await getDocs(primaryDirQ);
+      if (snapDir.docs.length >= limitCount) gotFullPage = true;
+      for (const ds of snapDir.docs) {
+        const parsed = parseDirectoryDocSnap(ds.id, ds.data() as Record<string, unknown>);
+        if (parsed.uid !== params.myUid && parsed.displayName) {
+          byUid.set(parsed.uid, parsed);
+          lastNameLower = parsed.displayName.toLowerCase();
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[public_directory] On-demand search fallback:', err);
+  }
+
+  const list = Array.from(byUid.values()).sort((a, b) =>
+    a.displayName.localeCompare(b.displayName, 'pt-BR')
+  );
+  if (list.length > 0) {
+    rememberDirectoryUsersInMemory(list);
+    void writeCachedDirectoryPeers(list);
+  }
+  setCachedDirectorySearch(cacheKey, list);
+  return {
+    users: list,
+    hasMore: gotFullPage,
+    nextCursorNameLower: lastNameLower,
+  };
+}
+
+/**
+ * Legacy compatibility alias now bounded safely via on-demand initial fetch instead of global fan-out.
+ */
 export function subscribePublicDirectory(
   myUid: string,
   callback: (users: PublicDirectoryUser[]) => void
 ): () => void {
-  const qDir = query(
-    collection(db, 'public_directory'),
-    where('isDiscoverable', '==', true)
-  );
-  const qUsers = query(
-    collection(db, 'users'),
-    where('commercialMode', 'in', ['buyer', 'manufacturer', 'reseller'])
-  );
-
-  let dirList: PublicDirectoryUser[] = [];
-  let userList: PublicDirectoryUser[] = [];
-
-  const mergeAndEmit = () => {
-    const merged = new Map<string, PublicDirectoryUser>();
-
-    for (const u of userList) {
-      if (u.uid === myUid || !u.displayName) continue;
-      merged.set(u.uid, u);
-    }
-
-    for (const d of dirList) {
-      if (d.uid === myUid || !d.displayName) continue;
-      const prev = merged.get(d.uid);
-      const showOnline =
-        d.showOnlineStatus !== undefined
-          ? d.showOnlineStatus
-          : prev?.showOnlineStatus !== undefined
-            ? prev.showOnlineStatus
-            : true;
-      const showLastSeen =
-        d.showLastSeen !== undefined
-          ? d.showLastSeen
-          : prev?.showLastSeen !== undefined
-            ? prev.showLastSeen
-            : true;
-
-      const isBanned = Boolean(d.commercialBanned || prev?.commercialBanned);
-      merged.set(d.uid, {
-        ...prev,
-        ...d,
-        role: isBanned ? 'normal' : d.role || prev?.role || 'normal',
-        hasStorefront: isBanned ? false : Boolean(d.hasStorefront ?? prev?.hasStorefront),
-        commercialBanned: isBanned,
-        ratingAverage: Math.max(
-          Number(d.ratingAverage ?? 0) || 0,
-          Number(prev?.ratingAverage ?? 0) || 0
-        ),
-        ratingCount: Math.max(
-          Math.round(Number(d.ratingCount ?? 0) || 0),
-          Math.round(Number(prev?.ratingCount ?? 0) || 0)
-        ),
-        avatarUrl: d.avatarUrl || prev?.avatarUrl,
-        storefrontName: d.storefrontName || prev?.storefrontName || '',
-        statusMessage: sanitizeStatusMessage(d.statusMessage || prev?.statusMessage),
-        virtualLine: d.virtualLine || prev?.virtualLine,
-        showOnlineStatus: showOnline,
-        showLastSeen,
-        isOnline: showOnline ? Boolean(d.isOnline ?? prev?.isOnline) : false,
-        lastSeenAt: showLastSeen
-          ? Math.max(Number(d.lastSeenAt || 0), Number(prev?.lastSeenAt || 0))
-          : 0,
-      });
-    }
-
-    const sorted = Array.from(merged.values()).sort((a, b) =>
-      a.displayName.localeCompare(b.displayName, 'pt-BR')
-    );
-    callback(sorted);
-  };
-
-  const unsubDir = onSnapshot(
-    qDir,
-    (snap) => {
-      dirList = snap.docs.map((docSnap) => {
-        const d = docSnap.data();
-        const displayName = String(d.displayName || '');
-        const showOnline = d.showOnlineStatus !== false;
-        const showLastSeen = d.showLastSeen !== false;
-        const isBanned = Boolean(d.commercialBanned);
-        return {
-          uid: String(d.uid || docSnap.id),
-          displayName,
-          initials: String(d.initials || getInitials(displayName || 'CF')),
-          statusMessage: sanitizeStatusMessage(String(d.statusMessage || '')),
-          avatarColor: String(d.avatarColor || '#0E7A34'),
-          avatarUrl: d.avatarUrl ? String(d.avatarUrl) : undefined,
-          role: isBanned
-            ? 'normal'
-            : ((d.role as 'normal' | 'reseller' | 'manufacturer') ?? 'normal'),
-          hasStorefront: isBanned ? false : Boolean(d.hasStorefront),
-          storefrontName: String(d.storefrontName || ''),
-          deliveryPolicyLabel: String(d.deliveryPolicyLabel || ''),
-          virtualLine: d.virtualLine ? String(d.virtualLine) : undefined,
-          ratingAverage: Number(d.ratingAverage ?? 0) || 0,
-          ratingCount: Math.max(0, Math.round(Number(d.ratingCount ?? 0) || 0)),
-          commercialBanned: isBanned,
-          showOnlineStatus: showOnline,
-          showLastSeen,
-          isOnline: showOnline ? Boolean(d.isOnline) : false,
-          lastSeenAt: showLastSeen ? Number(d.lastSeenAt || 0) : 0,
-        };
-      });
-      mergeAndEmit();
-    },
-    (error) => {
-      console.error('Directory listener error (public_directory):', error);
-    }
-  );
-
-  const unsubUsers = onSnapshot(
-    qUsers,
-    (snap) => {
-      userList = snap.docs.map((docSnap) => {
-        const d = docSnap.data();
-        const displayName = String(d.displayName || '');
-        const isBanned = Boolean(d.commercialBanned);
-        const mode = isBanned ? 'buyer' : String(d.commercialMode || 'buyer');
-        const role: 'normal' | 'reseller' | 'manufacturer' =
-          mode === 'manufacturer'
-            ? 'manufacturer'
-            : mode === 'reseller'
-              ? 'reseller'
-              : 'normal';
-        const storefrontName =
-          mode === 'manufacturer'
-            ? String(d.factoryName || d.storefrontName || displayName)
-            : String(d.storefrontName || '');
-        const showOnline = d.showOnlineStatus !== false;
-        const showLastSeen = d.showLastSeen !== false;
-        return {
-          uid: String(d.uid || docSnap.id),
-          displayName,
-          initials: String(d.initials || getInitials(displayName || 'CF')),
-          statusMessage: sanitizeStatusMessage(String(d.statusMessage || '')),
-          avatarColor: String(d.avatarColor || '#0E7A34'),
-          avatarUrl: d.avatarUrl ? String(d.avatarUrl) : undefined,
-          role,
-          hasStorefront:
-            !isBanned &&
-            Boolean(d.hasStorefront) &&
-            String(d.subscriptionStatus || '') !== 'expired',
-          storefrontName,
-          deliveryPolicyLabel: String(d.deliveryPolicyLabel || ''),
-          virtualLine: d.virtualLine ? String(d.virtualLine) : undefined,
-          ratingAverage: Number(d.ratingAverage ?? 0) || 0,
-          ratingCount: Math.max(0, Math.round(Number(d.ratingCount ?? 0) || 0)),
-          commercialBanned: isBanned,
-          showOnlineStatus: showOnline,
-          showLastSeen,
-          isOnline: showOnline ? Boolean(d.isOnline) : false,
-          lastSeenAt: showLastSeen ? Number(d.lastSeenAt || 0) : 0,
-        };
-      });
-      mergeAndEmit();
-    },
-    (error) => {
-      console.error('Directory listener error (users):', error);
-    }
-  );
-
+  let cancelled = false;
+  void searchPublicDirectory({
+    myUid,
+    storefrontsOnly: true,
+    limitCount: 25,
+  }).then((res) => {
+    if (!cancelled) callback(res.users);
+  });
   return () => {
-    unsubDir();
-    unsubUsers();
+    cancelled = true;
   };
 }
 
@@ -1752,10 +2018,11 @@ export function subscribeUserContacts(
 
 export function subscribeUserChats(
   uid: string,
-  callback: (chats: ChatThreadSummary[]) => void
+  callback: (chats: ChatThreadSummary[]) => void,
+  limitPerSide = 60
 ): () => void {
-  const qA = query(collection(db, 'chats'), where('userA', '==', uid));
-  const qB = query(collection(db, 'chats'), where('userB', '==', uid));
+  const qA = query(collection(db, 'chats'), where('userA', '==', uid), limit(limitPerSide));
+  const qB = query(collection(db, 'chats'), where('userB', '==', uid), limit(limitPerSide));
 
   let listA: ChatThreadSummary[] = [];
   let listB: ChatThreadSummary[] = [];
@@ -1826,120 +2093,167 @@ export function subscribeUserChats(
   };
 }
 
+function parseChatMessageSnap(
+  chatId: string,
+  docSnap: { id: string; data: () => Record<string, unknown> }
+): { msg: ChatMessage; ms: number; rawCreatedAtMs: number } {
+  const d = docSnap.data();
+  const rawCreatedAtMs = timestampToMs(d.createdAt as Timestamp | undefined);
+  const ms = rawCreatedAtMs || Date.now();
+  return {
+    ms,
+    rawCreatedAtMs,
+    msg: {
+      id: docSnap.id,
+      chatId,
+      senderId: String(d.senderId),
+      senderName: String(d.senderName || ''),
+      type: (d.type as ChatMessage['type']) ?? 'text',
+      text: String(d.text || ''),
+      timestamp: formatTimestampShort(d.createdAt as Timestamp | undefined) || 'Agora',
+      createdAtMs: ms,
+      mediaUrl: d.mediaUrl ? String(d.mediaUrl) : undefined,
+      audioDuration: d.audioDuration ? String(d.audioDuration) : undefined,
+      videoDuration: d.videoDuration ? String(d.videoDuration) : undefined,
+      mediaTransitPath: d.mediaTransitPath ? String(d.mediaTransitPath) : undefined,
+      mediaDelivered: typeof d.mediaDelivered === 'boolean' ? d.mediaDelivered : undefined,
+      deliveryStatus:
+        d.mediaDelivered === true
+          ? 'delivered'
+          : d.mediaDelivered === false
+            ? 'sent'
+            : undefined,
+      mediaSizeBytes:
+        typeof d.mediaSizeBytes === 'number'
+          ? d.mediaSizeBytes
+          : typeof d.mediaUrl === 'string' && d.mediaUrl.startsWith('local://device-video')
+            ? (() => {
+                const m = d.mediaUrl.match(/[?&]size=(\d+)/);
+                const n = m ? Number(m[1]) : NaN;
+                return Number.isFinite(n) && n > 0 ? n : undefined;
+              })()
+            : undefined,
+      mediaMimeType: d.mediaMimeType ? String(d.mediaMimeType) : undefined,
+      mediaExpiresAtMs: typeof d.mediaExpiresAtMs === 'number' ? d.mediaExpiresAtMs : undefined,
+      orderId: d.orderId ? String(d.orderId) : undefined,
+      orderCode: d.orderCode ? String(d.orderCode) : undefined,
+      orderSummary: d.orderSummary ? String(d.orderSummary) : undefined,
+      orderTotal: typeof d.orderTotal === 'number' ? d.orderTotal : undefined,
+      orderStatusLabel: d.orderStatusLabel ? String(d.orderStatusLabel) : undefined,
+      deletedForAll: Boolean(d.deletedForAll),
+      deletedAtMs: typeof d.deletedAtMs === 'number' ? Number(d.deletedAtMs) : undefined,
+    },
+  };
+}
+
+export interface ChatMessagesPageMeta {
+  hasMore: boolean;
+  oldestMs: number | null;
+}
+
 export function subscribeChatMessages(
   chatId: string,
   uid: string,
-  callback: (messages: ChatMessage[]) => void
+  callback: (messages: ChatMessage[], meta?: ChatMessagesPageMeta) => void,
+  pageSize = 35
 ): () => void {
-  const qA = query(
-    collection(db, 'chats', chatId, 'messages'),
-    where('userA', '==', uid)
+  const parts = chatId.split('__');
+  const participantField =
+    parts.length === 2 && parts[1] === uid && parts[0] !== uid ? 'userB' : 'userA';
+  const msgCol = collection(db, 'chats', chatId, 'messages');
+  const qPrimary = query(
+    msgCol,
+    where(participantField, '==', uid),
+    orderBy('createdAt', 'desc'),
+    limit(pageSize)
   );
-  const qB = query(
-    collection(db, 'chats', chatId, 'messages'),
-    where('userB', '==', uid)
+  const qFallback = query(
+    msgCol,
+    where(participantField, '==', uid),
+    limit(pageSize)
   );
 
-  let msgsA: Array<{ msg: ChatMessage; ms: number }> = [];
-  let msgsB: Array<{ msg: ChatMessage; ms: number }> = [];
-  let readyA = false;
-  let readyB = false;
-
-  const emit = () => {
-    if (!readyA || !readyB) return;
-    const map = new Map<string, { msg: ChatMessage; ms: number }>();
-    for (const entry of [...msgsA, ...msgsB]) {
-      map.set(entry.msg.id, entry);
+  return subscribeWithIndexFallback(
+    qPrimary,
+    qFallback,
+    (snap) => {
+      const entries = snap.docs
+        .map((ds) =>
+          parseChatMessageSnap(chatId, {
+            id: ds.id,
+            data: () => ds.data() as Record<string, unknown>,
+          })
+        )
+        .sort((a, b) => a.ms - b.ms);
+      const oldestRaw = entries.reduce<number | null>((min, e) => {
+        if (!e.rawCreatedAtMs) return min;
+        return min === null ? e.rawCreatedAtMs : Math.min(min, e.rawCreatedAtMs);
+      }, null);
+      callback(
+        entries.map((e) => e.msg),
+        {
+          hasMore: snap.docs.length >= pageSize,
+          oldestMs: oldestRaw,
+        }
+      );
+    },
+    (error) => {
+      callback([], { hasMore: false, oldestMs: null });
+      handleFirestoreError(error, OperationType.LIST, `chats/${chatId}/messages`);
     }
-    const sorted = Array.from(map.values())
-      .sort((a, b) => a.ms - b.ms)
-      .map((entry) => entry.msg);
-    callback(sorted);
-  };
+  );
+}
 
-  const parseMsg = (docSnap: {
-    id: string;
-    data: () => Record<string, unknown>;
-  }): { msg: ChatMessage; ms: number } => {
-    const d = docSnap.data();
-    const ms = timestampToMs(d.createdAt as Timestamp | undefined) || Date.now();
+export async function fetchOlderChatMessages(params: {
+  chatId: string;
+  uid: string;
+  beforeMs: number;
+  pageSize?: number;
+}): Promise<{ messages: ChatMessage[]; hasMore: boolean; oldestMs: number | null }> {
+  const pageSize = params.pageSize ?? 35;
+  if (!params.chatId || !params.uid || !params.beforeMs) {
+    return { messages: [], hasMore: false, oldestMs: null };
+  }
+  const parts = params.chatId.split('__');
+  const participantField =
+    parts.length === 2 && parts[1] === params.uid && parts[0] !== params.uid
+      ? 'userB'
+      : 'userA';
+  const msgCol = collection(db, 'chats', params.chatId, 'messages');
+
+  try {
+    const qOlder = query(
+      msgCol,
+      where(participantField, '==', params.uid),
+      orderBy('createdAt', 'desc'),
+      startAfter(Timestamp.fromMillis(params.beforeMs)),
+      limit(pageSize)
+    );
+    const snap = await getDocs(qOlder);
+    const entries = snap.docs
+      .map((ds) =>
+        parseChatMessageSnap(params.chatId, {
+          id: ds.id,
+          data: () => ds.data() as Record<string, unknown>,
+        })
+      )
+      .sort((a, b) => a.ms - b.ms);
+    const oldestRaw = entries.reduce<number | null>((min, e) => {
+      if (!e.rawCreatedAtMs) return min;
+      return min === null ? e.rawCreatedAtMs : Math.min(min, e.rawCreatedAtMs);
+    }, null);
     return {
-      ms,
-      msg: {
-        id: docSnap.id,
-        chatId,
-        senderId: String(d.senderId),
-        senderName: String(d.senderName || ''),
-        type: (d.type as ChatMessage['type']) ?? 'text',
-        text: String(d.text || ''),
-        timestamp: formatTimestampShort(d.createdAt as Timestamp | undefined) || 'Agora',
-        createdAtMs: ms,
-        mediaUrl: d.mediaUrl ? String(d.mediaUrl) : undefined,
-        audioDuration: d.audioDuration ? String(d.audioDuration) : undefined,
-        videoDuration: d.videoDuration ? String(d.videoDuration) : undefined,
-        mediaTransitPath: d.mediaTransitPath ? String(d.mediaTransitPath) : undefined,
-        mediaDelivered: typeof d.mediaDelivered === 'boolean' ? d.mediaDelivered : undefined,
-        deliveryStatus:
-          d.mediaDelivered === true
-            ? 'delivered'
-            : d.mediaDelivered === false
-              ? 'sent'
-              : undefined,
-        mediaSizeBytes:
-          typeof d.mediaSizeBytes === 'number'
-            ? d.mediaSizeBytes
-            : typeof d.mediaUrl === 'string' && d.mediaUrl.startsWith('local://device-video')
-              ? (() => {
-                  const m = d.mediaUrl.match(/[?&]size=(\d+)/);
-                  const n = m ? Number(m[1]) : NaN;
-                  return Number.isFinite(n) && n > 0 ? n : undefined;
-                })()
-              : undefined,
-        mediaMimeType: d.mediaMimeType ? String(d.mediaMimeType) : undefined,
-        mediaExpiresAtMs: typeof d.mediaExpiresAtMs === 'number' ? d.mediaExpiresAtMs : undefined,
-        orderId: d.orderId ? String(d.orderId) : undefined,
-        orderCode: d.orderCode ? String(d.orderCode) : undefined,
-        orderSummary: d.orderSummary ? String(d.orderSummary) : undefined,
-        orderTotal: typeof d.orderTotal === 'number' ? d.orderTotal : undefined,
-        orderStatusLabel: d.orderStatusLabel ? String(d.orderStatusLabel) : undefined,
-        deletedForAll: Boolean(d.deletedForAll),
-        deletedAtMs: typeof d.deletedAtMs === 'number' ? Number(d.deletedAtMs) : undefined,
-      },
+      messages: entries.map((e) => e.msg),
+      hasMore: snap.docs.length >= pageSize,
+      oldestMs: oldestRaw,
     };
-  };
-
-  const unsubA = onSnapshot(
-    qA,
-    (snap) => {
-      msgsA = snap.docs.map((ds) => parseMsg({ id: ds.id, data: () => ds.data() }));
-      readyA = true;
-      emit();
-    },
-    (error) => {
-      readyA = true;
-      emit();
-      handleFirestoreError(error, OperationType.LIST, `chats/${chatId}/messages`);
+  } catch (error) {
+    if (isMissingIndexError(error)) {
+      // Without composite index (userA/userB + createdAt desc), older history comes seamlessly from local IndexedDB cache
+      return { messages: [], hasMore: false, oldestMs: null };
     }
-  );
-
-  const unsubB = onSnapshot(
-    qB,
-    (snap) => {
-      msgsB = snap.docs.map((ds) => parseMsg({ id: ds.id, data: () => ds.data() }));
-      readyB = true;
-      emit();
-    },
-    (error) => {
-      readyB = true;
-      emit();
-      handleFirestoreError(error, OperationType.LIST, `chats/${chatId}/messages`);
-    }
-  );
-
-  return () => {
-    unsubA();
-    unsubB();
-  };
+    handleFirestoreError(error, OperationType.LIST, `chats/${params.chatId}/messages`);
+  }
 }
 
 const knownExistingChatIds = new Set<string>();
@@ -2447,10 +2761,31 @@ export async function deleteChatMessagesForAll(params: {
 
 export function subscribeUserCalls(
   uid: string,
-  callback: (calls: CallSessionRecord[]) => void
+  callback: (calls: CallSessionRecord[]) => void,
+  limitCount = 30
 ): () => void {
-  const qCaller = query(collection(db, 'calls'), where('callerId', '==', uid));
-  const qCallee = query(collection(db, 'calls'), where('calleeId', '==', uid));
+  const qCallerPrimary = query(
+    collection(db, 'calls'),
+    where('callerId', '==', uid),
+    orderBy('createdAt', 'desc'),
+    limit(limitCount)
+  );
+  const qCallerFallback = query(
+    collection(db, 'calls'),
+    where('callerId', '==', uid),
+    limit(limitCount)
+  );
+  const qCalleePrimary = query(
+    collection(db, 'calls'),
+    where('calleeId', '==', uid),
+    orderBy('createdAt', 'desc'),
+    limit(limitCount)
+  );
+  const qCalleeFallback = query(
+    collection(db, 'calls'),
+    where('calleeId', '==', uid),
+    limit(limitCount)
+  );
 
   let listCaller: CallSessionRecord[] = [];
   let listCallee: CallSessionRecord[] = [];
@@ -2486,19 +2821,21 @@ export function subscribeUserCalls(
     };
   };
 
-  const unsub1 = onSnapshot(
-    qCaller,
+  const unsub1 = subscribeWithIndexFallback(
+    qCallerPrimary,
+    qCallerFallback,
     (snap) => {
-      listCaller = snap.docs.map((ds) => mapCall({ id: ds.id, data: () => ds.data() }));
+      listCaller = snap.docs.map((ds) => mapCall({ id: ds.id, data: () => ds.data() as Record<string, unknown> }));
       emit();
     },
     (error) => handleFirestoreError(error, OperationType.LIST, 'calls')
   );
 
-  const unsub2 = onSnapshot(
-    qCallee,
+  const unsub2 = subscribeWithIndexFallback(
+    qCalleePrimary,
+    qCalleeFallback,
     (snap) => {
-      listCallee = snap.docs.map((ds) => mapCall({ id: ds.id, data: () => ds.data() }));
+      listCallee = snap.docs.map((ds) => mapCall({ id: ds.id, data: () => ds.data() as Record<string, unknown> }));
       emit();
     },
     (error) => handleFirestoreError(error, OperationType.LIST, 'calls')
@@ -2563,85 +2900,336 @@ export async function deleteCallHistoryRecord(
 
 // --- REAL PRODUCTS, CONNECTIONS, ORDERS, SUB_ORDERS, PAYMENTS ---
 
+function parseProductDocSnap(docSnap: {
+  id: string;
+  data: () => Record<string, unknown>;
+}): Product {
+  const d = docSnap.data();
+  return {
+    id: docSnap.id,
+    factoryId: String(d.factoryId),
+    factoryName: String(d.factoryName || ''),
+    name: String(d.name || ''),
+    sku: String(d.sku || ''),
+    category: (d.category as ProductCategory) ?? 'Calçados & Acessórios',
+    subcategory: d.subcategory ? String(d.subcategory) : undefined,
+    unitType:
+      d.unitType === 'par' || d.unitType === 'unidade' || d.unitType === 'kit'
+        ? (d.unitType as ProductUnitType)
+        : undefined,
+    quantityPerPack:
+      typeof d.quantityPerPack === 'number' && Number.isFinite(d.quantityPerPack)
+        ? Number(d.quantityPerPack)
+        : undefined,
+    packLabel: d.packLabel ? String(d.packLabel) : undefined,
+    specsSummary: d.specsSummary ? String(d.specsSummary) : undefined,
+    factoryPrice: Number(d.factoryPrice ?? 0),
+    stockBoxes: Number(d.stockBoxes ?? 0),
+    gradeRaw: String(d.gradeRaw || ''),
+    imageUrl: String(d.imageUrl || ''),
+    imageUrls: Array.isArray(d.imageUrls)
+      ? (d.imageUrls as unknown[])
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          .slice(0, 3)
+      : d.imageUrl
+        ? [String(d.imageUrl)]
+        : [],
+    isSoldOutToday: Boolean(d.isSoldOutToday),
+    moderationStatus: (d.moderationStatus as 'approved' | 'flagged') ?? 'approved',
+    createdAt: formatTimestampShort(d.createdAt as Timestamp | undefined) || 'Agora',
+  };
+}
+
+function parseConnectionDocSnap(docSnap: {
+  id: string;
+  data: () => Record<string, unknown>;
+}): FactoryConnection {
+  const d = docSnap.data();
+  const rawStatus = d.approvalStatus;
+  const approvalStatus: ConnectionApprovalStatus =
+    rawStatus === 'pending' || rawStatus === 'approved' || rawStatus === 'rejected'
+      ? rawStatus
+      : 'approved';
+  return {
+    id: docSnap.id,
+    resellerId: String(d.resellerId),
+    resellerName: typeof d.resellerName === 'string' ? d.resellerName : undefined,
+    resellerStorefrontName:
+      typeof d.resellerStorefrontName === 'string' ? d.resellerStorefrontName : undefined,
+    factoryId: String(d.factoryId),
+    factoryName: String(d.factoryName || ''),
+    approvalStatus,
+    deliveryPolicy: {
+      type: (d.deliveryPolicyType as MinimumDeliveryPolicy['type']) ?? 'pieces',
+      value: Number(d.deliveryPolicyValue ?? 1),
+      allowCounterPickup: Boolean(d.deliveryPolicyPickup ?? false),
+      label: String(d.deliveryPolicyLabel || ''),
+    },
+    reviewPhotos: Boolean(d.reviewPhotos),
+    paused: Boolean(d.paused),
+    margins: cloneMarginsMap(d.margins as Record<string, CategoryMargin> | undefined),
+    approvedProductIds: Array.isArray(d.approvedProductIds)
+      ? (d.approvedProductIds as string[])
+      : [],
+    rejectedProductIds: Array.isArray(d.rejectedProductIds)
+      ? (d.rejectedProductIds as string[])
+      : [],
+  };
+}
+
+/**
+ * Scoped product listener: subscribes ONLY to the user's own products (plus optional
+ * partner factory IDs when actively curating in the Reseller hub), instead of
+ * downloading every product on the entire 500k+ platform at login.
+ */
+export function subscribeScopedProducts(
+  uid: string,
+  partnerFactoryIds: string[],
+  callback: (products: Product[]) => void
+): () => void {
+  const qMine = query(
+    collection(db, 'products'),
+    where('factoryId', '==', uid),
+    limit(80)
+  );
+
+  const uniqueFactories = Array.from(
+    new Set(partnerFactoryIds.filter((id) => id && id !== uid))
+  ).slice(0, 30);
+
+  let mine: Product[] = [];
+  const partnerBuckets = new Map<number, Product[]>();
+
+  const emit = () => {
+    const map = new Map<string, Product>();
+    partnerBuckets.forEach((arr) => {
+      for (const p of arr) map.set(p.id, p);
+    });
+    for (const p of mine) map.set(p.id, p);
+    callback(Array.from(map.values()));
+  };
+
+  const unsubs: Array<() => void> = [];
+  unsubs.push(
+    onSnapshot(
+      qMine,
+      (snap) => {
+        mine = snap.docs.map((ds) =>
+          parseProductDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
+        );
+        emit();
+      },
+      (error) => handleFirestoreError(error, OperationType.LIST, 'products')
+    )
+  );
+
+  for (let i = 0; i < uniqueFactories.length; i += 10) {
+    const chunkIdx = Math.floor(i / 10);
+    const chunk = uniqueFactories.slice(i, i + 10);
+    const qPartners = query(
+      collection(db, 'products'),
+      where('factoryId', 'in', chunk),
+      limit(100)
+    );
+    unsubs.push(
+      onSnapshot(
+        qPartners,
+        (snap) => {
+          partnerBuckets.set(
+            chunkIdx,
+            snap.docs
+              .map((ds) =>
+                parseProductDocSnap({
+                  id: ds.id,
+                  data: () => ds.data() as Record<string, unknown>,
+                })
+              )
+              .filter((p) => p.moderationStatus === 'approved')
+          );
+          emit();
+        },
+        (error) => handleFirestoreError(error, OperationType.LIST, 'products')
+      )
+    );
+  }
+
+  return () => unsubs.forEach((u) => u());
+}
+
+/**
+ * Legacy-compatible alias now scoped to the user's own products (zero global fan-out).
+ */
 export function subscribeProducts(
   uid: string,
   callback: (products: Product[]) => void
 ): () => void {
-  const qMine = query(collection(db, 'products'), where('factoryId', '==', uid));
-  const qApproved = query(
-    collection(db, 'products'),
-    where('moderationStatus', '==', 'approved')
-  );
+  return subscribeScopedProducts(uid, [], callback);
+}
 
-  let mine: Product[] = [];
-  let approved: Product[] = [];
+/**
+ * On-demand storefront catalog loader: fetches a single storefront's own products,
+ * its approved reseller partnerships, and partner factory products (cached 2 min).
+ */
+export async function fetchStorefrontCatalogBundle(
+  ownerUid: string,
+  options?: { forceRefresh?: boolean }
+): Promise<StorefrontCatalogBundle> {
+  if (!ownerUid) {
+    return { ownerUid: '', products: [], connections: [], fetchedAtMs: Date.now() };
+  }
+  if (!options?.forceRefresh) {
+    const cached = getCachedStorefrontBundle(ownerUid);
+    if (cached) return cached;
+  }
 
-  const emit = () => {
-    const map = new Map<string, Product>();
-    for (const p of [...approved, ...mine]) {
-      map.set(p.id, p);
+  const productMap = new Map<string, Product>();
+  const connMap = new Map<string, FactoryConnection>();
+
+  try {
+    const [ownProdSnap, connSnap] = await Promise.all([
+      getDocs(query(collection(db, 'products'), where('factoryId', '==', ownerUid), limit(80))),
+      getDocsWithIndexFallback(
+        query(
+          collection(db, 'connections'),
+          where('resellerId', '==', ownerUid),
+          where('approvalStatus', '==', 'approved'),
+          limit(30)
+        ),
+        query(collection(db, 'connections'), where('resellerId', '==', ownerUid), limit(30))
+      ),
+    ]);
+
+    for (const ds of ownProdSnap.docs) {
+      const p = parseProductDocSnap({
+        id: ds.id,
+        data: () => ds.data() as Record<string, unknown>,
+      });
+      if (p.moderationStatus === 'approved') {
+        productMap.set(p.id, p);
+      }
     }
-    callback(Array.from(map.values()));
+
+    const approvedFactoryIds: string[] = [];
+    for (const ds of connSnap.docs) {
+      const conn = parseConnectionDocSnap({
+        id: ds.id,
+        data: () => ds.data() as Record<string, unknown>,
+      });
+      if (conn.approvalStatus === 'approved') {
+        connMap.set(conn.id, conn);
+        if (conn.factoryId && conn.factoryId !== ownerUid && !conn.paused) {
+          approvedFactoryIds.push(conn.factoryId);
+        }
+      }
+    }
+
+    const uniqueFactories = Array.from(new Set(approvedFactoryIds)).slice(0, 30);
+    for (let i = 0; i < uniqueFactories.length; i += 10) {
+      const chunk = uniqueFactories.slice(i, i + 10);
+      const partnerProdSnap = await getDocs(
+        query(collection(db, 'products'), where('factoryId', 'in', chunk), limit(100))
+      );
+      for (const ds of partnerProdSnap.docs) {
+        const p = parseProductDocSnap({
+          id: ds.id,
+          data: () => ds.data() as Record<string, unknown>,
+        });
+        if (p.moderationStatus === 'approved') {
+          productMap.set(p.id, p);
+        }
+      }
+    }
+  } catch (error) {
+    console.warn(`[storefront] Failed loading bundle for ${ownerUid}:`, error);
+  }
+
+  const bundle: StorefrontCatalogBundle = {
+    ownerUid,
+    products: Array.from(productMap.values()),
+    connections: Array.from(connMap.values()),
+    fetchedAtMs: Date.now(),
   };
+  setCachedStorefrontBundle(bundle);
+  return bundle;
+}
 
-  const parse = (docSnap: { id: string; data: () => Record<string, unknown> }): Product => {
-    const d = docSnap.data();
-    return {
-      id: docSnap.id,
-      factoryId: String(d.factoryId),
-      factoryName: String(d.factoryName || ''),
-      name: String(d.name || ''),
-      sku: String(d.sku || ''),
-      category: (d.category as ProductCategory) ?? 'Calçados & Acessórios',
-      subcategory: d.subcategory ? String(d.subcategory) : undefined,
-      unitType:
-        d.unitType === 'par' || d.unitType === 'unidade' || d.unitType === 'kit'
-          ? (d.unitType as ProductUnitType)
-          : undefined,
-      quantityPerPack:
-        typeof d.quantityPerPack === 'number' && Number.isFinite(d.quantityPerPack)
-          ? Number(d.quantityPerPack)
-          : undefined,
-      packLabel: d.packLabel ? String(d.packLabel) : undefined,
-      specsSummary: d.specsSummary ? String(d.specsSummary) : undefined,
-      factoryPrice: Number(d.factoryPrice ?? 0),
-      stockBoxes: Number(d.stockBoxes ?? 0),
-      gradeRaw: String(d.gradeRaw || ''),
-      imageUrl: String(d.imageUrl || ''),
-      imageUrls: Array.isArray(d.imageUrls)
-        ? (d.imageUrls as unknown[])
-            .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-            .slice(0, 3)
-        : d.imageUrl
-          ? [String(d.imageUrl)]
-          : [],
-      isSoldOutToday: Boolean(d.isSoldOutToday),
-      moderationStatus: (d.moderationStatus as 'approved' | 'flagged') ?? 'approved',
-      createdAt: formatTimestampShort(d.createdAt as Timestamp | undefined) || 'Agora',
-    };
-  };
+/**
+ * On-demand bounded product & storefront lookup for category browsing / directory search.
+ */
+export async function searchStorefrontCatalogOnDemand(params: {
+  myUid: string;
+  category?: ProductCategory | 'Todas' | null;
+  queryText?: string;
+  limitCount?: number;
+}): Promise<{
+  users: PublicDirectoryUser[];
+  products: Product[];
+  connections: FactoryConnection[];
+}> {
+  const limitCount = Math.min(40, Math.max(10, params.limitCount ?? 24));
+  const prodMap = new Map<string, Product>();
+  const connMap = new Map<string, FactoryConnection>();
+  const userMap = new Map<string, PublicDirectoryUser>();
 
-  const unsubMine = onSnapshot(
-    qMine,
-    (snap) => {
-      mine = snap.docs.map((ds) => parse({ id: ds.id, data: () => ds.data() }));
-      emit();
-    },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'products')
-  );
+  try {
+    // 1. Fetch storefronts matching optional text query (bounded)
+    const dirRes = await searchPublicDirectory({
+      myUid: params.myUid,
+      queryText: params.queryText,
+      storefrontsOnly: true,
+      limitCount: 20,
+    });
+    for (const u of dirRes.users) userMap.set(u.uid, u);
 
-  const unsubApproved = onSnapshot(
-    qApproved,
-    (snap) => {
-      approved = snap.docs.map((ds) => parse({ id: ds.id, data: () => ds.data() }));
-      emit();
-    },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'products')
-  );
+    // 2. If a specific category is selected, fetch bounded approved products in that category
+    if (params.category && params.category !== 'Todas') {
+      const catSnap = await getDocsWithIndexFallback(
+        query(
+          collection(db, 'products'),
+          where('moderationStatus', '==', 'approved'),
+          where('category', '==', params.category),
+          limit(limitCount)
+        ),
+        query(collection(db, 'products'), where('category', '==', params.category), limit(limitCount))
+      );
+      const factoryIds: string[] = [];
+      for (const ds of catSnap.docs) {
+        const p = parseProductDocSnap({
+          id: ds.id,
+          data: () => ds.data() as Record<string, unknown>,
+        });
+        if (p.moderationStatus === 'approved') {
+          prodMap.set(p.id, p);
+          if (p.factoryId && p.factoryId !== params.myUid) factoryIds.push(p.factoryId);
+        }
+      }
+      if (factoryIds.length > 0) {
+        const owners = await fetchDirectoryUsersByUids(factoryIds, { excludeUid: params.myUid });
+        for (const u of owners) userMap.set(u.uid, u);
+      }
+    }
 
-  return () => {
-    unsubMine();
-    unsubApproved();
+    // 3. Hydrate bundles for the top discovered storefront owners (cached 2 min in memory)
+    const storefrontUids = Array.from(userMap.values())
+      .filter((u) => u.hasStorefront && !u.commercialBanned && u.uid !== params.myUid)
+      .slice(0, 12)
+      .map((u) => u.uid);
+
+    const bundles = await Promise.all(
+      storefrontUids.map((uid) => fetchStorefrontCatalogBundle(uid))
+    );
+    for (const b of bundles) {
+      for (const p of b.products) prodMap.set(p.id, p);
+      for (const c of b.connections) connMap.set(c.id, c);
+    }
+  } catch (err) {
+    console.warn('[storefronts] On-demand search warning:', err);
+  }
+
+  return {
+    users: Array.from(userMap.values()),
+    products: Array.from(prodMap.values()),
+    connections: Array.from(connMap.values()),
   };
 }
 
@@ -2709,6 +3297,7 @@ export async function createRealProduct(params: {
   }
   try {
     await setDoc(doc(db, 'products', id), payload);
+    invalidateStorefrontBundleCache();
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `products/${id}`);
   }
@@ -2779,6 +3368,7 @@ export async function updateRealProduct(
 
   try {
     await updateDoc(doc(db, 'products', productId), payload);
+    invalidateStorefrontBundleCache();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `products/${productId}`);
   }
@@ -2795,6 +3385,7 @@ export async function updateRealProductStock(
       isSoldOutToday,
       updatedAt: serverTimestamp(),
     });
+    invalidateStorefrontBundleCache();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `products/${productId}`);
   }
@@ -2803,6 +3394,7 @@ export async function updateRealProductStock(
 export async function deleteRealProduct(productId: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'products', productId));
+    invalidateStorefrontBundleCache();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `products/${productId}`);
   }
@@ -2812,66 +3404,34 @@ export function subscribeConnections(
   uid: string,
   callback: (connections: FactoryConnection[]) => void
 ): () => void {
-  const qReseller = query(collection(db, 'connections'), where('resellerId', '==', uid));
-  const qFactory = query(collection(db, 'connections'), where('factoryId', '==', uid));
-  const qApproved = query(
+  const qReseller = query(
     collection(db, 'connections'),
-    where('approvalStatus', '==', 'approved')
+    where('resellerId', '==', uid),
+    limit(60)
+  );
+  const qFactory = query(
+    collection(db, 'connections'),
+    where('factoryId', '==', uid),
+    limit(80)
   );
 
   let mineAsReseller: FactoryConnection[] = [];
   let mineAsFactory: FactoryConnection[] = [];
-  let publicApproved: FactoryConnection[] = [];
 
   const emit = () => {
     const map = new Map<string, FactoryConnection>();
-    for (const c of [...publicApproved, ...mineAsFactory, ...mineAsReseller]) {
+    for (const c of [...mineAsFactory, ...mineAsReseller]) {
       map.set(c.id, c);
     }
     callback(Array.from(map.values()));
   };
 
-  const parse = (docSnap: {
-    id: string;
-    data: () => Record<string, unknown>;
-  }): FactoryConnection => {
-    const d = docSnap.data();
-    const rawStatus = d.approvalStatus;
-    const approvalStatus: ConnectionApprovalStatus =
-      rawStatus === 'pending' || rawStatus === 'approved' || rawStatus === 'rejected'
-        ? rawStatus
-        : 'approved';
-    return {
-      id: docSnap.id,
-      resellerId: String(d.resellerId),
-      resellerName: typeof d.resellerName === 'string' ? d.resellerName : undefined,
-      resellerStorefrontName:
-        typeof d.resellerStorefrontName === 'string' ? d.resellerStorefrontName : undefined,
-      factoryId: String(d.factoryId),
-      factoryName: String(d.factoryName || ''),
-      approvalStatus,
-      deliveryPolicy: {
-        type: (d.deliveryPolicyType as MinimumDeliveryPolicy['type']) ?? 'pieces',
-        value: Number(d.deliveryPolicyValue ?? 1),
-        allowCounterPickup: Boolean(d.deliveryPolicyPickup ?? false),
-        label: String(d.deliveryPolicyLabel || ''),
-      },
-      reviewPhotos: Boolean(d.reviewPhotos),
-      paused: Boolean(d.paused),
-      margins: cloneMarginsMap(d.margins as Record<string, CategoryMargin> | undefined),
-      approvedProductIds: Array.isArray(d.approvedProductIds)
-        ? (d.approvedProductIds as string[])
-        : [],
-      rejectedProductIds: Array.isArray(d.rejectedProductIds)
-        ? (d.rejectedProductIds as string[])
-        : [],
-    };
-  };
-
   const u1 = onSnapshot(
     qReseller,
     (snap) => {
-      mineAsReseller = snap.docs.map((ds) => parse({ id: ds.id, data: () => ds.data() }));
+      mineAsReseller = snap.docs.map((ds) =>
+        parseConnectionDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
+      );
       emit();
     },
     (error) => handleFirestoreError(error, OperationType.LIST, 'connections')
@@ -2880,16 +3440,9 @@ export function subscribeConnections(
   const u2 = onSnapshot(
     qFactory,
     (snap) => {
-      mineAsFactory = snap.docs.map((ds) => parse({ id: ds.id, data: () => ds.data() }));
-      emit();
-    },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'connections')
-  );
-
-  const u3 = onSnapshot(
-    qApproved,
-    (snap) => {
-      publicApproved = snap.docs.map((ds) => parse({ id: ds.id, data: () => ds.data() }));
+      mineAsFactory = snap.docs.map((ds) =>
+        parseConnectionDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
+      );
       emit();
     },
     (error) => handleFirestoreError(error, OperationType.LIST, 'connections')
@@ -2898,7 +3451,6 @@ export function subscribeConnections(
   return () => {
     u1();
     u2();
-    u3();
   };
 }
 
@@ -3111,20 +3663,250 @@ export async function deleteOwnStorefrontByOwner(params: {
   }
 }
 
+function parseOrderDocSnap(docSnap: {
+  id: string;
+  data: () => Record<string, unknown>;
+}): MixedOrder {
+  const d = docSnap.data();
+  const createdMs =
+    timestampToMs(d.createdAt as Timestamp | undefined) ||
+    (typeof d.createdAtMs === 'number' ? d.createdAtMs : undefined);
+  return {
+    id: docSnap.id,
+    orderCode: String(d.orderCode),
+    buyerId: String(d.buyerId),
+    buyerName: String(d.buyerName || ''),
+    resellerId: String(d.resellerId),
+    storefrontName: String(d.storefrontName || ''),
+    factoryIds: Array.isArray(d.factoryIds) ? (d.factoryIds as string[]) : [],
+    createdAt: formatTimestampShort(d.createdAt as Timestamp | undefined) || 'Agora',
+    status: (d.status as OrderStatus) ?? 'pending_inquiry',
+    subOrders: [],
+    discountMode: (d.discountMode as 'fixed' | 'percent') ?? 'fixed',
+    discountValue: Number(d.discountValue ?? 0),
+    discountAmount: Number(d.discountAmount ?? 0),
+    buyerSubtotal: Number(d.buyerSubtotal ?? 0),
+    buyerFinalTotal: Number(d.buyerFinalTotal ?? 0),
+    factoryCostTotal: Number(d.factoryCostTotal ?? 0),
+    paymentMethod:
+      d.paymentMethod === 'credit_card' || d.paymentMethod === 'pix'
+        ? d.paymentMethod
+        : undefined,
+    installments: typeof d.installments === 'number' ? d.installments : undefined,
+    buyerChargedTotal: typeof d.buyerChargedTotal === 'number' ? d.buyerChargedTotal : undefined,
+    gatewayFee: typeof d.gatewayFee === 'number' ? d.gatewayFee : undefined,
+    platformFeeGross: typeof d.platformFeeGross === 'number' ? d.platformFeeGross : undefined,
+    platformFeeNet: typeof d.platformFeeNet === 'number' ? d.platformFeeNet : undefined,
+    minimumFeeApplied:
+      typeof d.minimumFeeApplied === 'boolean' ? d.minimumFeeApplied : undefined,
+    splitFactoryNet: typeof d.splitFactoryNet === 'number' ? d.splitFactoryNet : undefined,
+    splitResellerNet: typeof d.splitResellerNet === 'number' ? d.splitResellerNet : undefined,
+    asaasChargeId: d.asaasChargeId ? String(d.asaasChargeId) : undefined,
+    asaasChargeStatus: d.asaasChargeStatus ? String(d.asaasChargeStatus) : undefined,
+    asaasInvoiceUrl: d.asaasInvoiceUrl ? String(d.asaasInvoiceUrl) : undefined,
+    asaasPixPayload: d.asaasPixPayload ? String(d.asaasPixPayload) : undefined,
+    createdAtMs: createdMs,
+    stockReserved: typeof d.stockReserved === 'boolean' ? d.stockReserved : undefined,
+    stockRestored: typeof d.stockRestored === 'boolean' ? d.stockRestored : undefined,
+    reservationExpiresAtMs:
+      typeof d.reservationExpiresAtMs === 'number' ? d.reservationExpiresAtMs : undefined,
+    cancelledAtMs: typeof d.cancelledAtMs === 'number' ? d.cancelledAtMs : undefined,
+    cancelReason: d.cancelReason ? String(d.cancelReason) : undefined,
+    cancelledByUid: d.cancelledByUid ? String(d.cancelledByUid) : undefined,
+    resellerReleasePreference:
+      d.resellerReleasePreference === 'after_account_release' ||
+      d.resellerReleasePreference === 'upon_carrier_receipt' ||
+      d.resellerReleasePreference === 'after_delivery_confirmation'
+        ? (d.resellerReleasePreference as ResellerReleasePreference)
+        : undefined,
+    resellerReleaseNote: d.resellerReleaseNote ? String(d.resellerReleaseNote) : undefined,
+    buyerReleaseOption:
+      d.buyerReleaseOption === 'upon_carrier_receipt' ||
+      d.buyerReleaseOption === 'upon_product_in_hand'
+        ? (d.buyerReleaseOption as BuyerReleaseOption)
+        : undefined,
+    mutualAwarenessConfirmed:
+      typeof d.mutualAwarenessConfirmed === 'boolean'
+        ? d.mutualAwarenessConfirmed
+        : undefined,
+    resellerShareReleaseStatus:
+      d.resellerShareReleaseStatus === 'awaiting_payment' ||
+      d.resellerShareReleaseStatus === 'held' ||
+      d.resellerShareReleaseStatus === 'released_on_receipt' ||
+      d.resellerShareReleaseStatus === 'released_on_delivery'
+        ? (d.resellerShareReleaseStatus as ResellerShareReleaseStatus)
+        : undefined,
+    resellerShareReleasedAtMs:
+      typeof d.resellerShareReleasedAtMs === 'number'
+        ? d.resellerShareReleasedAtMs
+        : undefined,
+    resellerShareReleasedByUid: d.resellerShareReleasedByUid
+      ? String(d.resellerShareReleasedByUid)
+      : undefined,
+    orderAgreementHistory: Array.isArray(d.orderAgreementHistory)
+      ? (d.orderAgreementHistory as OrderAgreementHistoryEntry[])
+      : undefined,
+    deliveryAddress: d.deliveryAddress ? String(d.deliveryAddress) : undefined,
+    volumeMarkingNote: d.volumeMarkingNote ? String(d.volumeMarkingNote) : undefined,
+    deliveryAddressSubmittedAtMs:
+      typeof d.deliveryAddressSubmittedAtMs === 'number'
+        ? d.deliveryAddressSubmittedAtMs
+        : undefined,
+    factoryDeliveryMode:
+      d.factoryDeliveryMode === 'customer_address' ||
+      d.factoryDeliveryMode === 'reseller_address'
+        ? (d.factoryDeliveryMode as 'reseller_address' | 'customer_address')
+        : undefined,
+    factoryDeliveryAddress: d.factoryDeliveryAddress
+      ? String(d.factoryDeliveryAddress)
+      : undefined,
+    factoryVolumeMarkingNote: d.factoryVolumeMarkingNote
+      ? String(d.factoryVolumeMarkingNote)
+      : undefined,
+    factoryDeliverySubmittedAtMs:
+      typeof d.factoryDeliverySubmittedAtMs === 'number'
+        ? d.factoryDeliverySubmittedAtMs
+        : undefined,
+    factoryShippingReceiptNote: d.factoryShippingReceiptNote
+      ? String(d.factoryShippingReceiptNote)
+      : undefined,
+    factoryShippingReceiptUrl: d.factoryShippingReceiptUrl
+      ? String(d.factoryShippingReceiptUrl)
+      : undefined,
+    factoryShippingDispatchedAtMs:
+      typeof d.factoryShippingDispatchedAtMs === 'number'
+        ? d.factoryShippingDispatchedAtMs
+        : undefined,
+    shippingReceiptNote: d.shippingReceiptNote ? String(d.shippingReceiptNote) : undefined,
+    shippingReceiptUrl: d.shippingReceiptUrl ? String(d.shippingReceiptUrl) : undefined,
+    shippingDispatchedAtMs:
+      typeof d.shippingDispatchedAtMs === 'number' ? d.shippingDispatchedAtMs : undefined,
+    mirroredToFactoryIds: Array.isArray(d.mirroredToFactoryIds)
+      ? (d.mirroredToFactoryIds as string[])
+      : undefined,
+  };
+}
+
+function parseSubOrderDocSnap(docSnap: {
+  id: string;
+  data: () => Record<string, unknown>;
+}): SubOrder {
+  const d = docSnap.data();
+  return {
+    id: docSnap.id,
+    parentOrderId: String(d.parentOrderId),
+    subOrderCode: String(d.subOrderCode),
+    factoryId: String(d.factoryId),
+    factoryName: String(d.factoryName || ''),
+    resellerId: String(d.resellerId),
+    buyerId: String(d.buyerId),
+    anonymousGroupLabel: String(d.anonymousGroupLabel || 'Lote A'),
+    deliveryPolicyLabel: String(d.deliveryPolicyLabel || ''),
+    items: Array.isArray(d.items) ? (d.items as SubOrderLineItem[]) : [],
+    status: (d.status as OrderStatus) ?? 'pending_inquiry',
+    factoryCost: Number(d.factoryCost ?? 0),
+    buyerSubtotal: Number(d.buyerSubtotal ?? 0),
+    logisticsType: (d.logisticsType as LogisticsType) ?? 'none',
+    logisticsCompany: String(d.logisticsCompany || ''),
+    logisticsAddress: String(d.logisticsAddress || ''),
+    receiptNote: d.receiptNote ? String(d.receiptNote) : undefined,
+    receiptUrl: d.receiptUrl ? String(d.receiptUrl) : undefined,
+    receiptAttached: Boolean(d.receiptAttached),
+    carrierDeadlineDays:
+      typeof d.carrierDeadlineDays === 'number' ? d.carrierDeadlineDays : undefined,
+    carrierDeadlineAtMs:
+      typeof d.carrierDeadlineAtMs === 'number' ? d.carrierDeadlineAtMs : undefined,
+    carrierDeadlineExtensions:
+      typeof d.carrierDeadlineExtensions === 'number' ? d.carrierDeadlineExtensions : undefined,
+    carrierLastExtendedAtMs:
+      typeof d.carrierLastExtendedAtMs === 'number' ? d.carrierLastExtendedAtMs : undefined,
+    updatedAt: formatTimestampShort(d.updatedAt as Timestamp | undefined) || 'Agora',
+  };
+}
+
+export interface OrdersPaginationMeta {
+  hasMore: boolean;
+  oldestMs: number | null;
+}
+
 export function subscribeOrdersAndSubOrders(
   uid: string,
-  callback: (orders: MixedOrder[]) => void
+  callback: (orders: MixedOrder[], meta?: OrdersPaginationMeta) => void,
+  pageSize = 25
 ): () => void {
-  const qBuyerO = query(collection(db, 'orders'), where('buyerId', '==', uid));
-  const qResellerO = query(collection(db, 'orders'), where('resellerId', '==', uid));
-  const qFactoryO = query(
+  const subPageSize = Math.min(80, pageSize * 2);
+
+  const qBuyerOPrimary = query(
     collection(db, 'orders'),
-    where('factoryIds', 'array-contains', uid)
+    where('buyerId', '==', uid),
+    orderBy('createdAt', 'desc'),
+    limit(pageSize)
+  );
+  const qBuyerOFallback = query(
+    collection(db, 'orders'),
+    where('buyerId', '==', uid),
+    limit(pageSize)
   );
 
-  const qBuyerS = query(collection(db, 'sub_orders'), where('buyerId', '==', uid));
-  const qResellerS = query(collection(db, 'sub_orders'), where('resellerId', '==', uid));
-  const qFactoryS = query(collection(db, 'sub_orders'), where('factoryId', '==', uid));
+  const qResellerOPrimary = query(
+    collection(db, 'orders'),
+    where('resellerId', '==', uid),
+    orderBy('createdAt', 'desc'),
+    limit(pageSize)
+  );
+  const qResellerOFallback = query(
+    collection(db, 'orders'),
+    where('resellerId', '==', uid),
+    limit(pageSize)
+  );
+
+  const qFactoryOPrimary = query(
+    collection(db, 'orders'),
+    where('factoryIds', 'array-contains', uid),
+    orderBy('createdAt', 'desc'),
+    limit(pageSize)
+  );
+  const qFactoryOFallback = query(
+    collection(db, 'orders'),
+    where('factoryIds', 'array-contains', uid),
+    limit(pageSize)
+  );
+
+  const qBuyerSPrimary = query(
+    collection(db, 'sub_orders'),
+    where('buyerId', '==', uid),
+    orderBy('createdAt', 'desc'),
+    limit(subPageSize)
+  );
+  const qBuyerSFallback = query(
+    collection(db, 'sub_orders'),
+    where('buyerId', '==', uid),
+    limit(subPageSize)
+  );
+
+  const qResellerSPrimary = query(
+    collection(db, 'sub_orders'),
+    where('resellerId', '==', uid),
+    orderBy('createdAt', 'desc'),
+    limit(subPageSize)
+  );
+  const qResellerSFallback = query(
+    collection(db, 'sub_orders'),
+    where('resellerId', '==', uid),
+    limit(subPageSize)
+  );
+
+  const qFactorySPrimary = query(
+    collection(db, 'sub_orders'),
+    where('factoryId', '==', uid),
+    orderBy('createdAt', 'desc'),
+    limit(subPageSize)
+  );
+  const qFactorySFallback = query(
+    collection(db, 'sub_orders'),
+    where('factoryId', '==', uid),
+    limit(subPageSize)
+  );
 
   let o1: MixedOrder[] = [];
   let o2: MixedOrder[] = [];
@@ -3145,171 +3927,200 @@ export function subscribeOrdersAndSubOrders(
         subOrders: Array.from(subMap.values()).filter((sub) => sub.parentOrderId === o.id),
       });
     }
-    callback(Array.from(orderMap.values()));
-  };
-
-  const parseOrder = (docSnap: { id: string; data: () => Record<string, unknown> }): MixedOrder => {
-    const d = docSnap.data();
-    return {
-      id: docSnap.id,
-      orderCode: String(d.orderCode),
-      buyerId: String(d.buyerId),
-      buyerName: String(d.buyerName || ''),
-      resellerId: String(d.resellerId),
-      storefrontName: String(d.storefrontName || ''),
-      factoryIds: Array.isArray(d.factoryIds) ? (d.factoryIds as string[]) : [],
-      createdAt: formatTimestampShort(d.createdAt as Timestamp | undefined) || 'Agora',
-      status: (d.status as OrderStatus) ?? 'pending_inquiry',
-      subOrders: [],
-      discountMode: (d.discountMode as 'fixed' | 'percent') ?? 'fixed',
-      discountValue: Number(d.discountValue ?? 0),
-      discountAmount: Number(d.discountAmount ?? 0),
-      buyerSubtotal: Number(d.buyerSubtotal ?? 0),
-      buyerFinalTotal: Number(d.buyerFinalTotal ?? 0),
-      factoryCostTotal: Number(d.factoryCostTotal ?? 0),
-      paymentMethod:
-        d.paymentMethod === 'credit_card' || d.paymentMethod === 'pix'
-          ? d.paymentMethod
-          : undefined,
-      installments: typeof d.installments === 'number' ? d.installments : undefined,
-      buyerChargedTotal: typeof d.buyerChargedTotal === 'number' ? d.buyerChargedTotal : undefined,
-      gatewayFee: typeof d.gatewayFee === 'number' ? d.gatewayFee : undefined,
-      platformFeeGross: typeof d.platformFeeGross === 'number' ? d.platformFeeGross : undefined,
-      platformFeeNet: typeof d.platformFeeNet === 'number' ? d.platformFeeNet : undefined,
-      minimumFeeApplied:
-        typeof d.minimumFeeApplied === 'boolean' ? d.minimumFeeApplied : undefined,
-      splitFactoryNet: typeof d.splitFactoryNet === 'number' ? d.splitFactoryNet : undefined,
-      splitResellerNet: typeof d.splitResellerNet === 'number' ? d.splitResellerNet : undefined,
-      asaasChargeId: d.asaasChargeId ? String(d.asaasChargeId) : undefined,
-      asaasChargeStatus: d.asaasChargeStatus ? String(d.asaasChargeStatus) : undefined,
-      asaasInvoiceUrl: d.asaasInvoiceUrl ? String(d.asaasInvoiceUrl) : undefined,
-      asaasPixPayload: d.asaasPixPayload ? String(d.asaasPixPayload) : undefined,
-      createdAtMs: typeof d.createdAtMs === 'number' ? d.createdAtMs : undefined,
-      stockReserved: typeof d.stockReserved === 'boolean' ? d.stockReserved : undefined,
-      stockRestored: typeof d.stockRestored === 'boolean' ? d.stockRestored : undefined,
-      reservationExpiresAtMs:
-        typeof d.reservationExpiresAtMs === 'number' ? d.reservationExpiresAtMs : undefined,
-      cancelledAtMs: typeof d.cancelledAtMs === 'number' ? d.cancelledAtMs : undefined,
-      cancelReason: d.cancelReason ? String(d.cancelReason) : undefined,
-      cancelledByUid: d.cancelledByUid ? String(d.cancelledByUid) : undefined,
-      resellerReleasePreference:
-        d.resellerReleasePreference === 'after_account_release' ||
-        d.resellerReleasePreference === 'upon_carrier_receipt' ||
-        d.resellerReleasePreference === 'after_delivery_confirmation'
-          ? (d.resellerReleasePreference as ResellerReleasePreference)
-          : undefined,
-      resellerReleaseNote: d.resellerReleaseNote ? String(d.resellerReleaseNote) : undefined,
-      buyerReleaseOption:
-        d.buyerReleaseOption === 'upon_carrier_receipt' ||
-        d.buyerReleaseOption === 'upon_product_in_hand'
-          ? (d.buyerReleaseOption as BuyerReleaseOption)
-          : undefined,
-      mutualAwarenessConfirmed:
-        typeof d.mutualAwarenessConfirmed === 'boolean'
-          ? d.mutualAwarenessConfirmed
-          : undefined,
-      resellerShareReleaseStatus:
-        d.resellerShareReleaseStatus === 'awaiting_payment' ||
-        d.resellerShareReleaseStatus === 'held' ||
-        d.resellerShareReleaseStatus === 'released_on_receipt' ||
-        d.resellerShareReleaseStatus === 'released_on_delivery'
-          ? (d.resellerShareReleaseStatus as ResellerShareReleaseStatus)
-          : undefined,
-      resellerShareReleasedAtMs:
-        typeof d.resellerShareReleasedAtMs === 'number'
-          ? d.resellerShareReleasedAtMs
-          : undefined,
-      resellerShareReleasedByUid: d.resellerShareReleasedByUid
-        ? String(d.resellerShareReleasedByUid)
-        : undefined,
-      orderAgreementHistory: Array.isArray(d.orderAgreementHistory)
-        ? (d.orderAgreementHistory as OrderAgreementHistoryEntry[])
-        : undefined,
-      deliveryAddress: d.deliveryAddress ? String(d.deliveryAddress) : undefined,
-      volumeMarkingNote: d.volumeMarkingNote ? String(d.volumeMarkingNote) : undefined,
-      deliveryAddressSubmittedAtMs:
-        typeof d.deliveryAddressSubmittedAtMs === 'number'
-          ? d.deliveryAddressSubmittedAtMs
-          : undefined,
-      factoryDeliveryMode:
-        d.factoryDeliveryMode === 'customer_address' ||
-        d.factoryDeliveryMode === 'reseller_address'
-          ? (d.factoryDeliveryMode as 'reseller_address' | 'customer_address')
-          : undefined,
-      factoryDeliveryAddress: d.factoryDeliveryAddress
-        ? String(d.factoryDeliveryAddress)
-        : undefined,
-      factoryVolumeMarkingNote: d.factoryVolumeMarkingNote
-        ? String(d.factoryVolumeMarkingNote)
-        : undefined,
-      factoryDeliverySubmittedAtMs:
-        typeof d.factoryDeliverySubmittedAtMs === 'number'
-          ? d.factoryDeliverySubmittedAtMs
-          : undefined,
-      factoryShippingReceiptNote: d.factoryShippingReceiptNote
-        ? String(d.factoryShippingReceiptNote)
-        : undefined,
-      factoryShippingReceiptUrl: d.factoryShippingReceiptUrl
-        ? String(d.factoryShippingReceiptUrl)
-        : undefined,
-      factoryShippingDispatchedAtMs:
-        typeof d.factoryShippingDispatchedAtMs === 'number'
-          ? d.factoryShippingDispatchedAtMs
-          : undefined,
-      shippingReceiptNote: d.shippingReceiptNote ? String(d.shippingReceiptNote) : undefined,
-      shippingReceiptUrl: d.shippingReceiptUrl ? String(d.shippingReceiptUrl) : undefined,
-      shippingDispatchedAtMs:
-        typeof d.shippingDispatchedAtMs === 'number' ? d.shippingDispatchedAtMs : undefined,
-      mirroredToFactoryIds: Array.isArray(d.mirroredToFactoryIds)
-        ? (d.mirroredToFactoryIds as string[])
-        : undefined,
-    };
-  };
-
-  const parseSub = (docSnap: { id: string; data: () => Record<string, unknown> }): SubOrder => {
-    const d = docSnap.data();
-    return {
-      id: docSnap.id,
-      parentOrderId: String(d.parentOrderId),
-      subOrderCode: String(d.subOrderCode),
-      factoryId: String(d.factoryId),
-      factoryName: String(d.factoryName || ''),
-      resellerId: String(d.resellerId),
-      buyerId: String(d.buyerId),
-      anonymousGroupLabel: String(d.anonymousGroupLabel || 'Lote A'),
-      deliveryPolicyLabel: String(d.deliveryPolicyLabel || ''),
-      items: Array.isArray(d.items) ? (d.items as SubOrderLineItem[]) : [],
-      status: (d.status as OrderStatus) ?? 'pending_inquiry',
-      factoryCost: Number(d.factoryCost ?? 0),
-      buyerSubtotal: Number(d.buyerSubtotal ?? 0),
-      logisticsType: (d.logisticsType as LogisticsType) ?? 'none',
-      logisticsCompany: String(d.logisticsCompany || ''),
-      logisticsAddress: String(d.logisticsAddress || ''),
-      receiptNote: d.receiptNote ? String(d.receiptNote) : undefined,
-      receiptUrl: d.receiptUrl ? String(d.receiptUrl) : undefined,
-      receiptAttached: Boolean(d.receiptAttached),
-      carrierDeadlineDays:
-        typeof d.carrierDeadlineDays === 'number' ? d.carrierDeadlineDays : undefined,
-      carrierDeadlineAtMs:
-        typeof d.carrierDeadlineAtMs === 'number' ? d.carrierDeadlineAtMs : undefined,
-      carrierDeadlineExtensions:
-        typeof d.carrierDeadlineExtensions === 'number' ? d.carrierDeadlineExtensions : undefined,
-      carrierLastExtendedAtMs:
-        typeof d.carrierLastExtendedAtMs === 'number' ? d.carrierLastExtendedAtMs : undefined,
-      updatedAt: formatTimestampShort(d.updatedAt as Timestamp | undefined) || 'Agora',
-    };
+    const sortedOrders = Array.from(orderMap.values()).sort(
+      (a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)
+    );
+    const oldestMs = sortedOrders.reduce<number | null>((min, o) => {
+      if (!o.createdAtMs) return min;
+      return min === null ? o.createdAtMs : Math.min(min, o.createdAtMs);
+    }, null);
+    const hasMore = o1.length >= pageSize || o2.length >= pageSize || o3.length >= pageSize;
+    callback(sortedOrders, { hasMore, oldestMs });
   };
 
   const unsubs = [
-    onSnapshot(qBuyerO, (s) => { o1 = s.docs.map((ds) => parseOrder({ id: ds.id, data: () => ds.data() })); emit(); }, (e) => handleFirestoreError(e, OperationType.LIST, 'orders')),
-    onSnapshot(qResellerO, (s) => { o2 = s.docs.map((ds) => parseOrder({ id: ds.id, data: () => ds.data() })); emit(); }, (e) => handleFirestoreError(e, OperationType.LIST, 'orders')),
-    onSnapshot(qFactoryO, (s) => { o3 = s.docs.map((ds) => parseOrder({ id: ds.id, data: () => ds.data() })); emit(); }, (e) => handleFirestoreError(e, OperationType.LIST, 'orders')),
-    onSnapshot(qBuyerS, (s) => { s1 = s.docs.map((ds) => parseSub({ id: ds.id, data: () => ds.data() })); emit(); }, (e) => handleFirestoreError(e, OperationType.LIST, 'sub_orders')),
-    onSnapshot(qResellerS, (s) => { s2 = s.docs.map((ds) => parseSub({ id: ds.id, data: () => ds.data() })); emit(); }, (e) => handleFirestoreError(e, OperationType.LIST, 'sub_orders')),
-    onSnapshot(qFactoryS, (s) => { s3 = s.docs.map((ds) => parseSub({ id: ds.id, data: () => ds.data() })); emit(); }, (e) => handleFirestoreError(e, OperationType.LIST, 'sub_orders')),
+    subscribeWithIndexFallback(
+      qBuyerOPrimary,
+      qBuyerOFallback,
+      (s) => {
+        o1 = s.docs.map((ds) =>
+          parseOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
+        );
+        emit();
+      },
+      (e) => handleFirestoreError(e, OperationType.LIST, 'orders')
+    ),
+    subscribeWithIndexFallback(
+      qResellerOPrimary,
+      qResellerOFallback,
+      (s) => {
+        o2 = s.docs.map((ds) =>
+          parseOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
+        );
+        emit();
+      },
+      (e) => handleFirestoreError(e, OperationType.LIST, 'orders')
+    ),
+    subscribeWithIndexFallback(
+      qFactoryOPrimary,
+      qFactoryOFallback,
+      (s) => {
+        o3 = s.docs.map((ds) =>
+          parseOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
+        );
+        emit();
+      },
+      (e) => handleFirestoreError(e, OperationType.LIST, 'orders')
+    ),
+    subscribeWithIndexFallback(
+      qBuyerSPrimary,
+      qBuyerSFallback,
+      (s) => {
+        s1 = s.docs.map((ds) =>
+          parseSubOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
+        );
+        emit();
+      },
+      (e) => handleFirestoreError(e, OperationType.LIST, 'sub_orders')
+    ),
+    subscribeWithIndexFallback(
+      qResellerSPrimary,
+      qResellerSFallback,
+      (s) => {
+        s2 = s.docs.map((ds) =>
+          parseSubOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
+        );
+        emit();
+      },
+      (e) => handleFirestoreError(e, OperationType.LIST, 'sub_orders')
+    ),
+    subscribeWithIndexFallback(
+      qFactorySPrimary,
+      qFactorySFallback,
+      (s) => {
+        s3 = s.docs.map((ds) =>
+          parseSubOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
+        );
+        emit();
+      },
+      (e) => handleFirestoreError(e, OperationType.LIST, 'sub_orders')
+    ),
   ];
 
   return () => unsubs.forEach((u) => u());
+}
+
+export async function fetchOlderOrdersPage(params: {
+  uid: string;
+  beforeMs: number;
+  pageSize?: number;
+}): Promise<{ orders: MixedOrder[]; hasMore: boolean; oldestMs: number | null }> {
+  const pageSize = params.pageSize ?? 25;
+  if (!params.uid || !params.beforeMs) {
+    return { orders: [], hasMore: false, oldestMs: null };
+  }
+  const cursorTs = Timestamp.fromMillis(params.beforeMs);
+  const subPageSize = Math.min(80, pageSize * 2);
+
+  try {
+    const [bO, rO, fO, bS, rS, fS] = await Promise.all([
+      getDocs(
+        query(
+          collection(db, 'orders'),
+          where('buyerId', '==', params.uid),
+          orderBy('createdAt', 'desc'),
+          startAfter(cursorTs),
+          limit(pageSize)
+        )
+      ),
+      getDocs(
+        query(
+          collection(db, 'orders'),
+          where('resellerId', '==', params.uid),
+          orderBy('createdAt', 'desc'),
+          startAfter(cursorTs),
+          limit(pageSize)
+        )
+      ),
+      getDocs(
+        query(
+          collection(db, 'orders'),
+          where('factoryIds', 'array-contains', params.uid),
+          orderBy('createdAt', 'desc'),
+          startAfter(cursorTs),
+          limit(pageSize)
+        )
+      ),
+      getDocs(
+        query(
+          collection(db, 'sub_orders'),
+          where('buyerId', '==', params.uid),
+          orderBy('createdAt', 'desc'),
+          startAfter(cursorTs),
+          limit(subPageSize)
+        )
+      ),
+      getDocs(
+        query(
+          collection(db, 'sub_orders'),
+          where('resellerId', '==', params.uid),
+          orderBy('createdAt', 'desc'),
+          startAfter(cursorTs),
+          limit(subPageSize)
+        )
+      ),
+      getDocs(
+        query(
+          collection(db, 'sub_orders'),
+          where('factoryId', '==', params.uid),
+          orderBy('createdAt', 'desc'),
+          startAfter(cursorTs),
+          limit(subPageSize)
+        )
+      ),
+    ]);
+
+    const subMap = new Map<string, SubOrder>();
+    for (const snap of [bS, rS, fS]) {
+      for (const ds of snap.docs) {
+        subMap.set(
+          ds.id,
+          parseSubOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
+        );
+      }
+    }
+
+    const orderMap = new Map<string, MixedOrder>();
+    for (const snap of [bO, rO, fO]) {
+      for (const ds of snap.docs) {
+        const parsed = parseOrderDocSnap({
+          id: ds.id,
+          data: () => ds.data() as Record<string, unknown>,
+        });
+        orderMap.set(parsed.id, {
+          ...parsed,
+          subOrders: Array.from(subMap.values()).filter((sub) => sub.parentOrderId === parsed.id),
+        });
+      }
+    }
+
+    const sorted = Array.from(orderMap.values()).sort(
+      (a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)
+    );
+    const oldestMs = sorted.reduce<number | null>((min, o) => {
+      if (!o.createdAtMs) return min;
+      return min === null ? o.createdAtMs : Math.min(min, o.createdAtMs);
+    }, null);
+    const hasMore =
+      bO.docs.length >= pageSize || rO.docs.length >= pageSize || fO.docs.length >= pageSize;
+
+    return { orders: sorted, hasMore, oldestMs };
+  } catch (error) {
+    if (isMissingIndexError(error)) {
+      return { orders: [], hasMore: false, oldestMs: null };
+    }
+    handleFirestoreError(error, OperationType.LIST, 'orders');
+  }
 }
 
 export async function createRealMixedOrder(params: {
@@ -3644,10 +4455,31 @@ export async function updateRealSubOrder(
 
 export function subscribePayments(
   uid: string,
-  callback: (payments: DualPaymentRecord[]) => void
+  callback: (payments: DualPaymentRecord[]) => void,
+  limitCount = 30
 ): () => void {
-  const qOwner = query(collection(db, 'payments'), where('ownerId', '==', uid));
-  const qCounter = query(collection(db, 'payments'), where('counterpartyId', '==', uid));
+  const qOwnerPrimary = query(
+    collection(db, 'payments'),
+    where('ownerId', '==', uid),
+    orderBy('updatedAt', 'desc'),
+    limit(limitCount)
+  );
+  const qOwnerFallback = query(
+    collection(db, 'payments'),
+    where('ownerId', '==', uid),
+    limit(limitCount)
+  );
+  const qCounterPrimary = query(
+    collection(db, 'payments'),
+    where('counterpartyId', '==', uid),
+    orderBy('updatedAt', 'desc'),
+    limit(limitCount)
+  );
+  const qCounterFallback = query(
+    collection(db, 'payments'),
+    where('counterpartyId', '==', uid),
+    limit(limitCount)
+  );
 
   let p1: DualPaymentRecord[] = [];
   let p2: DualPaymentRecord[] = [];
@@ -3687,19 +4519,21 @@ export function subscribePayments(
     };
   };
 
-  const u1 = onSnapshot(
-    qOwner,
+  const u1 = subscribeWithIndexFallback(
+    qOwnerPrimary,
+    qOwnerFallback,
     (snap) => {
-      p1 = snap.docs.map((ds) => parse({ id: ds.id, data: () => ds.data() }));
+      p1 = snap.docs.map((ds) => parse({ id: ds.id, data: () => ds.data() as Record<string, unknown> }));
       emit();
     },
     (error) => handleFirestoreError(error, OperationType.LIST, 'payments')
   );
 
-  const u2 = onSnapshot(
-    qCounter,
+  const u2 = subscribeWithIndexFallback(
+    qCounterPrimary,
+    qCounterFallback,
     (snap) => {
-      p2 = snap.docs.map((ds) => parse({ id: ds.id, data: () => ds.data() }));
+      p2 = snap.docs.map((ds) => parse({ id: ds.id, data: () => ds.data() as Record<string, unknown> }));
       emit();
     },
     (error) => handleFirestoreError(error, OperationType.LIST, 'payments')
@@ -4897,9 +5731,20 @@ export function subscribeUserSupportTickets(
   set.add(emitMerged);
   emitMerged();
 
-  const qTickets = query(collection(db, 'support_tickets'), where('userId', '==', uid));
-  const unsubRemote = onSnapshot(
-    qTickets,
+  const qTicketsPrimary = query(
+    collection(db, 'support_tickets'),
+    where('userId', '==', uid),
+    orderBy('createdAt', 'desc'),
+    limit(25)
+  );
+  const qTicketsFallback = query(
+    collection(db, 'support_tickets'),
+    where('userId', '==', uid),
+    limit(25)
+  );
+  const unsubRemote = subscribeWithIndexFallback(
+    qTicketsPrimary,
+    qTicketsFallback,
     (snap) => {
       remoteTickets = snap.docs.map((docSnap) => {
         const d = docSnap.data();
@@ -5525,15 +6370,27 @@ function mapDocToCommercialReview(
 
 export function subscribeReviewsForTarget(
   targetUid: string,
-  callback: (reviews: CommercialReview[]) => void
+  callback: (reviews: CommercialReview[]) => void,
+  limitCount = 30
 ): () => void {
   if (!targetUid) {
     callback([]);
     return () => {};
   }
-  const q = query(collection(db, 'reviews'), where('targetUid', '==', targetUid));
-  return onSnapshot(
-    q,
+  const qPrimary = query(
+    collection(db, 'reviews'),
+    where('targetUid', '==', targetUid),
+    orderBy('createdAt', 'desc'),
+    limit(limitCount)
+  );
+  const qFallback = query(
+    collection(db, 'reviews'),
+    where('targetUid', '==', targetUid),
+    limit(limitCount)
+  );
+  return subscribeWithIndexFallback(
+    qPrimary,
+    qFallback,
     (snap) => {
       const list = snap.docs
         .map((docSnap) => mapDocToCommercialReview(docSnap.id, docSnap.data()))
@@ -5546,15 +6403,27 @@ export function subscribeReviewsForTarget(
 
 export function subscribeMyWrittenReviews(
   reviewerUid: string,
-  callback: (reviews: CommercialReview[]) => void
+  callback: (reviews: CommercialReview[]) => void,
+  limitCount = 30
 ): () => void {
   if (!reviewerUid) {
     callback([]);
     return () => {};
   }
-  const q = query(collection(db, 'reviews'), where('reviewerId', '==', reviewerUid));
-  return onSnapshot(
-    q,
+  const qPrimary = query(
+    collection(db, 'reviews'),
+    where('reviewerId', '==', reviewerUid),
+    orderBy('createdAt', 'desc'),
+    limit(limitCount)
+  );
+  const qFallback = query(
+    collection(db, 'reviews'),
+    where('reviewerId', '==', reviewerUid),
+    limit(limitCount)
+  );
+  return subscribeWithIndexFallback(
+    qPrimary,
+    qFallback,
     (snap) => {
       const list = snap.docs
         .map((docSnap) => mapDocToCommercialReview(docSnap.id, docSnap.data()))
@@ -5668,7 +6537,7 @@ export function subscribeDeliveryReports(
 
   if (isAdminUser) {
     return onSnapshot(
-      collection(db, 'delivery_reports'),
+      query(collection(db, 'delivery_reports'), orderBy('createdAt', 'desc'), limit(50)),
       (snap) => {
         const list = snap.docs
           .map((docSnap) => mapDocToDeliveryReport(docSnap.id, docSnap.data()))
@@ -5689,7 +6558,7 @@ export function subscribeDeliveryReports(
   };
 
   const u1 = onSnapshot(
-    query(collection(db, 'delivery_reports'), where('reporterId', '==', uid)),
+    query(collection(db, 'delivery_reports'), where('reporterId', '==', uid), limit(25)),
     (snap) => {
       asReporter = snap.docs.map((docSnap) => mapDocToDeliveryReport(docSnap.id, docSnap.data()));
       emitMerged();
@@ -5697,7 +6566,7 @@ export function subscribeDeliveryReports(
     () => {}
   );
   const u2 = onSnapshot(
-    query(collection(db, 'delivery_reports'), where('reportedUid', '==', uid)),
+    query(collection(db, 'delivery_reports'), where('reportedUid', '==', uid), limit(25)),
     (snap) => {
       asReported = snap.docs.map((docSnap) => mapDocToDeliveryReport(docSnap.id, docSnap.data()));
       emitMerged();
@@ -5720,7 +6589,7 @@ export function subscribeAllSupportTicketsForAdmin(
     return () => {};
   }
   return onSnapshot(
-    collection(db, 'support_tickets'),
+    query(collection(db, 'support_tickets'), orderBy('createdAt', 'desc'), limit(60)),
     (snap) => {
       const list = snap.docs
         .map((docSnap) => {
@@ -5762,7 +6631,7 @@ export function subscribeCommercialBansForAdmin(
     return () => {};
   }
   return onSnapshot(
-    collection(db, 'commercial_bans'),
+    query(collection(db, 'commercial_bans'), limit(60)),
     (snap) => {
       const list: CommercialBanRecord[] = snap.docs.map((docSnap) => {
         const d = docSnap.data();
@@ -6179,7 +7048,8 @@ export function subscribeAllUsersForAdmin(
     if (disposed) return;
     const filteredQuery = query(
       collection(db, 'users'),
-      where('commercialMode', 'in', ['buyer', 'manufacturer', 'reseller'])
+      where('commercialMode', 'in', ['buyer', 'manufacturer', 'reseller']),
+      limit(60)
     );
     activeUnsub = onSnapshot(
       filteredQuery,
@@ -6194,7 +7064,7 @@ export function subscribeAllUsersForAdmin(
   };
 
   activeUnsub = onSnapshot(
-    collection(db, 'users'),
+    query(collection(db, 'users'), orderBy('createdAt', 'desc'), limit(60)),
     (snap) => {
       if (!disposed) callback(mapSnapshot(snap));
     },
@@ -6348,7 +7218,7 @@ export function subscribeAllOrdersForAdmin(
   };
 
   const uOrders = onSnapshot(
-    collection(db, 'orders'),
+    query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(60)),
     (snap) => {
       allOrders = snap.docs.map((docSnap) => {
         const d = docSnap.data();
@@ -6454,7 +7324,7 @@ export function subscribeAllOrdersForAdmin(
   );
 
   const uSubs = onSnapshot(
-    collection(db, 'sub_orders'),
+    query(collection(db, 'sub_orders'), limit(100)),
     (snap) => {
       allSubs = snap.docs.map((docSnap) => {
         const d = docSnap.data();
@@ -6504,7 +7374,7 @@ export function subscribeAllPaymentsForAdmin(
     return () => {};
   }
   return onSnapshot(
-    collection(db, 'payments'),
+    query(collection(db, 'payments'), limit(60)),
     (snap) => {
       const list: DualPaymentRecord[] = snap.docs.map((docSnap) => {
         const d = docSnap.data();

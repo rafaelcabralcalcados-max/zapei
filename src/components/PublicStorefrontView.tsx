@@ -12,6 +12,7 @@ import {
   ExternalLink,
   FileWarning,
   HelpCircle,
+  History,
   Images,
   Loader2,
   MapPin,
@@ -208,6 +209,9 @@ interface PublicStorefrontViewProps {
   }) => Promise<{ reportCode: string; ticketCode: string }>;
   onDeleteOwnListing?: (listing: CatalogListing) => Promise<void>;
   onOpenHelp?: (ctx: HelpCenterContext) => void;
+  hasMoreOrders?: boolean;
+  loadingMoreOrders?: boolean;
+  onLoadMoreOrders?: () => void;
 }
 
 export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
@@ -229,6 +233,9 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   onSubmitDeliveryReport,
   onDeleteOwnListing,
   onOpenHelp,
+  hasMoreOrders = false,
+  loadingMoreOrders = false,
+  onLoadMoreOrders,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<'Todas' | MainCategoryId>('Todas');
   const [selectedSubcategory, setSelectedSubcategory] = useState<string>('Todas');
@@ -2751,6 +2758,21 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                     </div>
                   );
                 })
+              )}
+              {hasMoreOrders && onLoadMoreOrders && (
+                <div className="flex justify-center pt-1">
+                  <button
+                    type="button"
+                    disabled={loadingMoreOrders}
+                    onClick={onLoadMoreOrders}
+                    className="inline-flex min-h-[38px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-[#0D2B3E] shadow-xs transition hover:bg-slate-50 disabled:opacity-60"
+                  >
+                    <History className="h-3.5 w-3.5 text-[#0E7A34]" />
+                    {loadingMoreOrders
+                      ? 'Carregando pedidos antigos...'
+                      : 'Carregar pedidos mais antigos'}
+                  </button>
+                </div>
               )}
             </div>
           )}

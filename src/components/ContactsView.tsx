@@ -120,6 +120,14 @@ interface ContactsViewProps {
     type: 'audio' | 'video'
   ) => Promise<void>;
   onBrowseStorefronts?: () => void;
+  onSearchDirectory?: (params: {
+    queryText: string;
+    category: MainCategoryId | 'Todas' | null;
+    storefrontsOnly: boolean;
+  }) => Promise<void> | void;
+  onLoadMoreDirectory?: () => Promise<void> | void;
+  directoryLoading?: boolean;
+  directoryHasMore?: boolean;
   onPreviewAvatar?: (target: AvatarPreviewTarget) => void;
   storefrontItemCountByUid?: Map<string, number>;
 }
@@ -200,6 +208,10 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
   onOpenDirectFoundChat,
   onStartDirectFoundCall,
   onBrowseStorefronts,
+  onSearchDirectory,
+  onLoadMoreDirectory,
+  directoryLoading = false,
+  directoryHasMore = false,
   onPreviewAvatar,
   storefrontItemCountByUid,
 }) => {
@@ -445,10 +457,24 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
     (!looksLikePhoneQuery && normalizedQuery.length >= 2);
 
   useEffect(() => {
-    if (showStorefrontDirectoryResults) {
-      onBrowseStorefronts?.();
-    }
-  }, [showStorefrontDirectoryResults, onBrowseStorefronts]);
+    if (!showStorefrontDirectoryResults) return undefined;
+    onBrowseStorefronts?.();
+    if (!onSearchDirectory) return undefined;
+    const timer = window.setTimeout(() => {
+      void onSearchDirectory({
+        queryText: search.trim(),
+        category: selectedDirectoryCategory,
+        storefrontsOnly: true,
+      });
+    }, 280);
+    return () => window.clearTimeout(timer);
+  }, [
+    showStorefrontDirectoryResults,
+    onBrowseStorefronts,
+    onSearchDirectory,
+    search,
+    selectedDirectoryCategory,
+  ]);
 
   const filteredDirectoryStorefronts = useMemo(() => {
     if (!showStorefrontDirectoryResults) return [];
@@ -1219,6 +1245,25 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                   </div>
                 </div>
               ))}
+              {directoryHasMore && onLoadMoreDirectory && (
+                <div className="flex justify-center bg-slate-50/60 p-3">
+                  <button
+                    type="button"
+                    disabled={directoryLoading}
+                    onClick={() => void onLoadMoreDirectory()}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-1.5 text-xs font-semibold text-[#0D2B3E] transition hover:bg-slate-50 disabled:opacity-60"
+                  >
+                    {directoryLoading ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0E7A34]" />
+                    ) : (
+                      <Store className="h-3.5 w-3.5 text-[#0E7A34]" />
+                    )}
+                    <span>
+                      {directoryLoading ? 'Buscando mais vitrines...' : 'Carregar mais vitrines'}
+                    </span>
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </section>

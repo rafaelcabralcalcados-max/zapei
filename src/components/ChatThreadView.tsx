@@ -252,6 +252,9 @@ interface ChatThreadViewProps {
   onSendVideo: (blob: Blob, durationLabel: string, caption: string) => Promise<void>;
   onSendPdf?: (blob: Blob, fileName: string) => Promise<void>;
   isLoadingInitialMessages?: boolean;
+  hasOlderMessages?: boolean;
+  loadingOlderMessages?: boolean;
+  onLoadOlderMessages?: () => Promise<void> | void;
   onForwardMessage?: (target: ForwardTarget, msg: ChatMessage) => Promise<void>;
   onDeleteMessagesForMe?: (messageIds: string[]) => Promise<void> | void;
   onDeleteMessagesForAll?: (messages: ChatMessage[]) => Promise<void> | void;
@@ -919,6 +922,9 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   onSendVideo,
   onSendPdf,
   isLoadingInitialMessages = false,
+  hasOlderMessages = false,
+  loadingOlderMessages = false,
+  onLoadOlderMessages,
   onForwardMessage,
   onDeleteMessagesForMe,
   onDeleteMessagesForAll,
@@ -1143,6 +1149,12 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   const lastChatKeyRef = useRef<string | null>(null);
   const prevMessageCountRef = useRef<number>(0);
   const prevLastMsgIdRef = useRef<string | null>(null);
+  const prevFirstMsgIdRef = useRef<string | null>(null);
+  const pendingPrependRef = useRef<{
+    prevScrollHeight: number;
+    prevScrollTop: number;
+    prevFirstId: string | null;
+  } | null>(null);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [pendingNewMessagesCount, setPendingNewMessagesCount] = useState(0);
   const [initialScrollReady, setInitialScrollReady] = useState(false);
@@ -1400,6 +1412,20 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     touchStartYRef.current = null;
   }, []);
 
+  const triggerLoadOlderMessages = useCallback(() => {
+    if (!hasOlderMessages || loadingOlderMessages || !onLoadOlderMessages) return;
+    const container = messagesContainerRef.current;
+    const firstId = renderedMessagesRef.current.length > 0 ? renderedMessagesRef.current[0].id : null;
+    if (container && !pendingPrependRef.current) {
+      pendingPrependRef.current = {
+        prevScrollHeight: container.scrollHeight,
+        prevScrollTop: container.scrollTop,
+        prevFirstId: firstId,
+      };
+    }
+    void onLoadOlderMessages();
+  }, [hasOlderMessages, loadingOlderMessages, onLoadOlderMessages]);
+
   const handleMessagesScroll = useCallback(() => {
     const el = messagesContainerRef.current;
     if (!el) return;
@@ -1410,9 +1436,22 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     lastScrollTopRef.current = currentTop;
     lastScrollHeightRef.current = currentHeight;
 
+    const scrolledUp = currentTop < prevTop - 6;
+    if (
+      scrolledUp &&
+      currentTop <= 36 &&
+      initialScrollReadyRef.current &&
+      hasOlderMessages &&
+      !loadingOlderMessages &&
+      onLoadOlderMessages &&
+      !pendingPrependRef.current
+    ) {
+      triggerLoadOlderMessages();
+    }
+
     const distanceFromBottom = currentHeight - currentTop - el.clientHeight;
     const nearBottom = distanceFromBottom <= 80;
-    if (nearBottom) {
+    if (nearBottom && !pendingPrependRef.current) {
       programmaticScrollUntilRef.current = 0;
       isNearBottomRef.current = true;
       userManuallyScrolledRef.current = false;
@@ -1422,13 +1461,17 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     }
 
     const now = Date.now();
-    const scrolledUp = currentTop < prevTop - 6;
     const recentUpIntent = now - lastUserUpIntentAtRef.current < 1200;
     const heightGrew = currentHeight > prevHeight + 2;
 
     // If the user hasn't explicitly scrolled upward and scrollHeight simply grew
     // (Firestore hydration, images/stickers/PDFs/order cards decoding), stay pinned at the bottom!
-    if (!userManuallyScrolledRef.current && !scrolledUp && (heightGrew || isNearBottomRef.current)) {
+    if (
+      !pendingPrependRef.current &&
+      !userManuallyScrolledRef.current &&
+      !scrolledUp &&
+      (heightGrew || isNearBottomRef.current)
+    ) {
       el.scrollTop = el.scrollHeight;
       lastScrollTopRef.current = el.scrollTop;
       lastScrollHeightRef.current = el.scrollHeight;
@@ -1473,7 +1516,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     userManuallyScrolledRef.current = true;
     isNearBottomRef.current = false;
     setShowScrollToBottom(true);
-  }, []);
+  }, [hasOlderMessages, loadingOlderMessages, onLoadOlderMessages, triggerLoadOlderMessages]);
 
   // Keep bottom pinned when media, order cards, fonts, or viewport finish sizing
   // whenever the user hasn't manually scrolled upward.
@@ -1560,10 +1603,14 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       };
     };
 
+    const firstMsgId = count > 0 ? renderedMessages[0].id : null;
+
     if (chatChanged) {
       lastChatKeyRef.current = activeChatId;
       prevMessageCountRef.current = count;
       prevLastMsgIdRef.current = lastMsgId;
+      prevFirstMsgIdRef.current = firstMsgId;
+      pendingPrependRef.current = null;
       hasHydratedInitialMessagesRef.current = !isLoadingInitialMessages && count > 0;
       userManuallyScrolledRef.current = false;
       isNearBottomRef.current = true;
@@ -1587,15 +1634,44 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     if (isLoadingInitialMessages) {
       prevMessageCountRef.current = count;
       prevLastMsgIdRef.current = lastMsgId;
+      prevFirstMsgIdRef.current = firstMsgId;
       return undefined;
     }
 
     const prevCount = prevMessageCountRef.current;
     const prevLastId = prevLastMsgIdRef.current;
-    const hasNewMessages = count > prevCount || (lastMsgId !== null && lastMsgId !== prevLastId);
+    const prevFirstId = prevFirstMsgIdRef.current;
+    const olderPrepended =
+      Boolean(pendingPrependRef.current) &&
+      firstMsgId !== null &&
+      firstMsgId !== prevFirstId &&
+      lastMsgId === prevLastId;
+
+    if (olderPrepended || (pendingPrependRef.current && count > prevCount && lastMsgId === prevLastId)) {
+      const container = messagesContainerRef.current;
+      const pending = pendingPrependRef.current;
+      if (container && pending) {
+        const heightDelta = container.scrollHeight - pending.prevScrollHeight;
+        if (heightDelta > 0) {
+          container.scrollTop = pending.prevScrollTop + heightDelta;
+          lastScrollTopRef.current = container.scrollTop;
+          lastScrollHeightRef.current = container.scrollHeight;
+        }
+        pendingPrependRef.current = null;
+      }
+      prevMessageCountRef.current = count;
+      prevLastMsgIdRef.current = lastMsgId;
+      prevFirstMsgIdRef.current = firstMsgId;
+      return undefined;
+    }
+
+    const hasNewMessages =
+      (count > prevCount && !(prevFirstId && firstMsgId && firstMsgId !== prevFirstId && lastMsgId === prevLastId)) ||
+      (lastMsgId !== null && lastMsgId !== prevLastId);
 
     prevMessageCountRef.current = count;
     prevLastMsgIdRef.current = lastMsgId;
+    prevFirstMsgIdRef.current = firstMsgId;
 
     // Cloud hydration finished for the first time (or first non-empty batch arrived)
     if (!initialScrollReadyRef.current || (!hasHydratedInitialMessagesRef.current && count > 0)) {
@@ -4525,6 +4601,27 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
             ref={messagesContentRef}
             className={`space-y-2.5 ${initialScrollReady ? 'opacity-100' : 'opacity-0'}`}
           >
+            {hasOlderMessages && onLoadOlderMessages && (
+              <div className="flex justify-center pb-1 pt-0.5">
+                <button
+                  type="button"
+                  disabled={loadingOlderMessages}
+                  onClick={triggerLoadOlderMessages}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full border border-slate-200/90 bg-white/95 px-3.5 py-1 text-xs font-semibold text-[#0D2B3E] shadow-xs transition hover:bg-slate-50 disabled:opacity-60"
+                >
+                  {loadingOlderMessages ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0E7A34]" />
+                  ) : (
+                    <Clock className="h-3.5 w-3.5 text-[#0E7A34]" />
+                  )}
+                  <span>
+                    {loadingOlderMessages
+                      ? 'Carregando mensagens anteriores...'
+                      : 'Carregar mensagens anteriores'}
+                  </span>
+                </button>
+              </div>
+            )}
             {renderedMessages.length === 0 ? (
           <div className="mx-auto mt-10 max-w-sm rounded-2xl border border-emerald-900/10 bg-white/92 p-5 text-center shadow-sm backdrop-blur-xs">
             <p className="text-sm font-semibold text-slate-800">

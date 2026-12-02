@@ -187,6 +187,9 @@ interface ManufacturerPanelProps {
   onDeleteOwnStorefront?: (confirmText: string) => Promise<void>;
   onOpenBilling: () => void;
   onOpenHelp?: (ctx: HelpCenterContext) => void;
+  hasMoreOrders?: boolean;
+  loadingMoreOrders?: boolean;
+  onLoadMoreOrders?: () => void;
 }
 
 type FactoryTab = 'catalog' | 'resellers' | 'conference' | 'dispatch' | 'finance' | 'policy';
@@ -219,6 +222,9 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
   onDeleteOwnStorefront,
   onOpenBilling,
   onOpenHelp,
+  hasMoreOrders = false,
+  loadingMoreOrders = false,
+  onLoadMoreOrders,
 }) => {
   const [activeTab, setActiveTab] = useState<FactoryTab>('catalog');
   const [feedback, setFeedback] = useState('');
@@ -2943,6 +2949,19 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                 </div>
               );
             })
+          )}
+          {hasMoreOrders && onLoadMoreOrders && (
+            <div className="flex justify-center pt-1">
+              <button
+                type="button"
+                disabled={loadingMoreOrders}
+                onClick={onLoadMoreOrders}
+                className="inline-flex min-h-[38px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-[#0D2B3E] shadow-xs transition hover:bg-slate-50 disabled:opacity-60"
+              >
+                <History className="h-3.5 w-3.5 text-[#0E7A34]" />
+                {loadingMoreOrders ? 'Carregando pedidos antigos...' : 'Carregar pedidos mais antigos'}
+              </button>
+            </div>
           )}
         </div>
       )}
