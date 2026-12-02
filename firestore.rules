@@ -319,6 +319,8 @@ service cloud.firestore {
           'mutualAwarenessConfirmed', 'resellerShareReleaseStatus',
           'resellerShareReleasedAtMs', 'resellerShareReleasedByUid',
           'orderAgreementHistory',
+          'deliveryAddress', 'deliveryAddressSubmittedAtMs',
+          'shippingReceiptNote', 'shippingReceiptUrl', 'shippingDispatchedAtMs',
           'createdAt', 'updatedAt'
         ])
         && data.orderCode is string && data.orderCode.size() >= 2 && data.orderCode.size() <= 32
@@ -362,6 +364,11 @@ service cloud.firestore {
         && (!('resellerShareReleasedAtMs' in data) || (data.resellerShareReleasedAtMs is number && data.resellerShareReleasedAtMs >= 0))
         && (!('resellerShareReleasedByUid' in data) || isValidId(data.resellerShareReleasedByUid))
         && (!('orderAgreementHistory' in data) || (data.orderAgreementHistory is list && data.orderAgreementHistory.size() <= 30 && (data.orderAgreementHistory.size() == 0 || data.orderAgreementHistory[0] is map)))
+        && (!('deliveryAddress' in data) || (data.deliveryAddress is string && data.deliveryAddress.size() <= 400))
+        && (!('deliveryAddressSubmittedAtMs' in data) || (data.deliveryAddressSubmittedAtMs is number && data.deliveryAddressSubmittedAtMs >= 0))
+        && (!('shippingReceiptNote' in data) || (data.shippingReceiptNote is string && data.shippingReceiptNote.size() <= 240))
+        && (!('shippingReceiptUrl' in data) || (data.shippingReceiptUrl is string && data.shippingReceiptUrl.size() <= 350000))
+        && (!('shippingDispatchedAtMs' in data) || (data.shippingDispatchedAtMs is number && data.shippingDispatchedAtMs >= 0))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -1289,7 +1296,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action: Reseller forwards inquiry, updates release preference/history, applies commission-only discount, or attaches Asaas split charge
+          // Action: Reseller forwards inquiry, updates order/receipt/dispatch, applies commission-only discount, or attaches Asaas split charge
           (existing().resellerId == request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'discountMode', 'discountValue', 'discountAmount',
@@ -1300,6 +1307,7 @@ service cloud.firestore {
               'asaasChargeId', 'asaasChargeStatus', 'asaasInvoiceUrl', 'asaasPixPayload',
               'resellerReleasePreference', 'resellerReleaseNote',
               'resellerShareReleaseStatus', 'orderAgreementHistory',
+              'shippingReceiptNote', 'shippingReceiptUrl', 'shippingDispatchedAtMs',
               'updatedAt'
             ])) ||
           // Action: Participating manufacturer recalculates totals after partial cut / dispatch or logs logistics deadline/receipt history
@@ -1308,9 +1316,11 @@ service cloud.firestore {
               'status', 'buyerFinalTotal', 'buyerSubtotal', 'factoryCostTotal', 'discountAmount',
               'buyerChargedTotal', 'gatewayFee', 'platformFeeGross', 'platformFeeNet',
               'minimumFeeApplied', 'splitFactoryNet', 'splitResellerNet', 'stockReserved',
-              'orderAgreementHistory', 'updatedAt'
+              'orderAgreementHistory',
+              'shippingReceiptNote', 'shippingReceiptUrl', 'shippingDispatchedAtMs',
+              'updatedAt'
             ])) ||
-          // Action: Buyer records generated Asaas charge details, updates optional release choice, or releases reseller share
+          // Action: Buyer records generated Asaas charge details, submits delivery address, or releases reseller share
           (existing().buyerId == request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'paymentMethod', 'installments', 'buyerChargedTotal', 'gatewayFee',
@@ -1320,6 +1330,7 @@ service cloud.firestore {
               'buyerReleaseOption', 'mutualAwarenessConfirmed',
               'resellerShareReleaseStatus', 'resellerShareReleasedAtMs', 'resellerShareReleasedByUid',
               'orderAgreementHistory',
+              'deliveryAddress', 'deliveryAddressSubmittedAtMs',
               'updatedAt'
             ])) ||
           // Action: Buyer confirms delivery on a dispatched order
@@ -1382,10 +1393,11 @@ service cloud.firestore {
               'receiptAttached', 'carrierDeadlineDays', 'carrierDeadlineAtMs',
               'carrierDeadlineExtensions', 'carrierLastExtendedAtMs', 'updatedAt'
             ])) ||
-          // Action: Reseller forwards inquiry or attaches post-confirmation logistics & carrier deadline
+          // Action: Reseller forwards inquiry, attaches post-confirmation logistics/carrier deadline, or records posting receipt
           (existing().resellerId == request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'logisticsType', 'logisticsCompany', 'logisticsAddress',
+              'receiptNote', 'receiptUrl', 'receiptAttached',
               'carrierDeadlineDays', 'carrierDeadlineAtMs',
               'carrierDeadlineExtensions', 'carrierLastExtendedAtMs', 'updatedAt'
             ])) ||

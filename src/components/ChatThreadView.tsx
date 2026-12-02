@@ -62,8 +62,8 @@ import type {
   GroupMember,
   GroupPoll,
   GroupPollVote,
+  MixedOrder,
 } from '../types/zapei';
-import { formatBRL } from '../lib/gradeParser';
 import { getDeterministicChatId } from '../lib/firebase';
 import {
   formatBytesPtBr,
@@ -136,6 +136,7 @@ import { PdfViewerCanvas, renderPdfToPrintHtml } from './PdfViewerCanvas';
 import { StarRatingBadge } from './StarRatingBadge';
 import { StickerPickerDrawer } from './StickerPickerDrawer';
 import { CreateGroupPollModal, GroupPollCard } from './GroupPollCard';
+import { ChatOrderFlowCard } from './ChatOrderFlowCard';
 import { subscribePollVotes } from '../lib/groupService';
 
 const LazyStickerCreatorModal = React.lazy(() =>
@@ -257,6 +258,16 @@ interface ChatThreadViewProps {
   onStartCall: (type: 'audio' | 'video') => void;
   onOpenStorefront: () => void;
   onInspectOrder: (orderId?: string) => void;
+  ordersById?: Map<string, MixedOrder>;
+  onConfirmOrderInChat?: (order: MixedOrder) => Promise<void>;
+  onPayOrderInChat?: (order: MixedOrder) => Promise<void>;
+  onRefreshOrderPaymentInChat?: (order: MixedOrder) => Promise<void>;
+  onSubmitOrderAddressInChat?: (order: MixedOrder, address: string) => Promise<void>;
+  onSubmitOrderReceiptInChat?: (
+    order: MixedOrder,
+    payload: { receiptNote: string; receiptUrl?: string }
+  ) => Promise<void>;
+  onConfirmOrderDeliveredInChat?: (order: MixedOrder) => Promise<void>;
   onPreviewAvatar?: (target: AvatarPreviewTarget) => void;
   prefilledDraft?: { id: string; text: string } | null;
   isPeerBlocked?: boolean;
@@ -899,6 +910,13 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   onStartCall,
   onOpenStorefront,
   onInspectOrder,
+  ordersById,
+  onConfirmOrderInChat,
+  onPayOrderInChat,
+  onRefreshOrderPaymentInChat,
+  onSubmitOrderAddressInChat,
+  onSubmitOrderReceiptInChat,
+  onConfirmOrderDeliveredInChat,
   onPreviewAvatar,
   prefilledDraft,
   isPeerBlocked = false,
@@ -5297,43 +5315,20 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                       )}
                     </div>
                   ) : msg.type === 'order_card' ? (
-                    <div
-                      className={`mr-6 rounded-xl border p-3 ${
-                        isMine
-                          ? 'border-white/20 bg-white/10 text-white'
-                          : 'border-slate-200 bg-slate-50 text-slate-900'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-3">
-                        <span className="text-xs font-bold uppercase tracking-wide">
-                          Pedido {msg.orderCode || ''}
-                        </span>
-                        {typeof msg.orderTotal === 'number' && (
-                          <span className="font-mono text-sm font-bold tabular-nums">
-                            {formatBRL(msg.orderTotal)}
-                          </span>
-                        )}
-                      </div>
-                      {msg.orderSummary && (
-                        <p className="mt-1 text-xs opacity-90">{msg.orderSummary}</p>
-                      )}
-                      {msg.orderStatusLabel && (
-                        <p className="mt-1.5 text-[11px] font-medium opacity-80">
-                          Status: {msg.orderStatusLabel}
-                        </p>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => onInspectOrder(msg.orderId)}
-                        className={`mt-2.5 w-full rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                          isMine
-                            ? 'bg-white text-[#0E7A34] hover:bg-slate-100'
-                            : 'bg-[#0D2B3E] text-white hover:bg-[#143d57]'
-                        }`}
-                      >
-                        Abrir detalhes do pedido
-                      </button>
-                    </div>
+                    <ChatOrderFlowCard
+                      msg={msg}
+                      order={msg.orderId ? ordersById?.get(msg.orderId) : undefined}
+                      myUid={myUid}
+                      isMine={isMine}
+                      onInspectOrder={onInspectOrder}
+                      onConfirmOrder={onConfirmOrderInChat}
+                      onPayOrder={onPayOrderInChat}
+                      onRefreshPaymentStatus={onRefreshOrderPaymentInChat}
+                      onSubmitDeliveryAddress={onSubmitOrderAddressInChat}
+                      onSubmitShippingReceipt={onSubmitOrderReceiptInChat}
+                      onConfirmDelivered={onConfirmOrderDeliveredInChat}
+                      onNotify={onNotify}
+                    />
                   ) : msg.type === 'poll' ? (
                     <GroupPollCard
                       poll={groupInfo?.pollsById[msg.pollId || '']}

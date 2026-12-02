@@ -10,11 +10,8 @@ import {
   Copy,
   CreditCard,
   ExternalLink,
-  FileCheck2,
   FileWarning,
-  Handshake,
   HelpCircle,
-  History,
   Images,
   Minus,
   Package,
@@ -104,14 +101,7 @@ import {
   type ReportModalTarget,
   type ReviewModalTarget,
 } from './RatingAndReportModal';
-import {
-  BUYER_RELEASE_OPTIONS,
-  formatCarrierDeadlineSummary,
-  getBuyerReleaseOptionMeta,
-  getResellerReleaseOptionMeta,
-  getResellerShareReleaseStatusLabel,
-  hasPreferenceDivergence,
-} from '../lib/orderAgreement';
+import { formatCarrierDeadlineSummary } from '../lib/orderAgreement';
 import { StarRatingBadge } from './StarRatingBadge';
 
 export interface PublicStorefrontOwner {
@@ -219,8 +209,6 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   initialSubView = 'catalog',
   onClose,
   onCheckoutMixedOrder,
-  onUpdateBuyerReleaseOption,
-  onReleaseResellerShareOnReceipt,
   onGenerateOrderCharge,
   onSyncOrderStatus,
   onCancelOrder,
@@ -243,15 +231,6 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   const [confirmDeleteListingId, setConfirmDeleteListingId] = useState<string | null>(null);
   const [deletingListingId, setDeletingListingId] = useState<string | null>(null);
   const [orderNotice, setOrderNotice] = useState('');
-  const [buyerReleaseOption, setBuyerReleaseOption] = useState<BuyerReleaseOption>(() =>
-    owner.resellerReleasePreference === 'upon_carrier_receipt'
-      ? 'upon_carrier_receipt'
-      : 'upon_product_in_hand'
-  );
-  const [mutualAwarenessChecked, setMutualAwarenessChecked] = useState(true);
-  const [releasingShareOrderId, setReleasingShareOrderId] = useState<string | null>(null);
-  const [updatingOptionOrderId, setUpdatingOptionOrderId] = useState<string | null>(null);
-  const [expandedHistoryOrderIds, setExpandedHistoryOrderIds] = useState<Record<string, boolean>>({});
   const [confirmDeliveryOrderId, setConfirmDeliveryOrderId] = useState<string | null>(null);
   const [reviewTarget, setReviewTarget] = useState<ReviewModalTarget | null>(null);
   const [reportTarget, setReportTarget] = useState<ReportModalTarget | null>(null);
@@ -357,13 +336,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     setSelectedCategory('Todas');
     setSelectedSubcategory('Todas');
     setCatalogSearch('');
-    setBuyerReleaseOption(
-      owner.resellerReleasePreference === 'upon_carrier_receipt'
-        ? 'upon_carrier_receipt'
-        : 'upon_product_in_hand'
-    );
-    setMutualAwarenessChecked(true);
-  }, [owner.uid, owner.resellerReleasePreference, initialSubView]);
+  }, [owner.uid, initialSubView]);
 
   const isStorefrontAvailable =
     owner.hasStorefront &&
@@ -536,6 +509,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         totalBoxes: number;
         totalPieces: number;
         buyerSubtotal: number;
+        displaySubtotal: number;
         factoryCost: number;
         meetsMinimum: boolean;
       }
@@ -554,6 +528,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
           totalBoxes: 0,
           totalPieces: 0,
           buyerSubtotal: 0,
+          displaySubtotal: 0,
           factoryCost: 0,
           meetsMinimum: true,
         };
@@ -564,6 +539,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       grp.totalBoxes += item.boxes;
       grp.totalPieces += item.boxes * pairsPerBox;
       grp.buyerSubtotal += listing.publicPrice * item.boxes;
+      grp.displaySubtotal = roundBRL(grp.displaySubtotal + listing.buyerDisplayPrice * item.boxes);
       grp.factoryCost += listing.factoryPrice * item.boxes;
     }
 
@@ -709,8 +685,8 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         splitBreakdown: cartBreakdown,
         resellerReleasePreference: owner.resellerReleasePreference,
         resellerReleaseNote: owner.resellerReleaseNote,
-        buyerReleaseOption,
-        mutualAwarenessConfirmed: mutualAwarenessChecked,
+        buyerReleaseOption: 'upon_product_in_hand',
+        mutualAwarenessConfirmed: true,
       });
 
       setLastChargeResult(chargeResult);
@@ -766,9 +742,6 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
               </div>
               <p className="text-xs text-slate-500">
                 Vitrine Comercial ChatFi · Compra gratuita para clientes
-                {owner.commercialMode === 'reseller' && owner.resellerReleasePreference
-                  ? ` · ${getResellerReleaseOptionMeta(owner.resellerReleasePreference).shortLabel}`
-                  : ''}
               </p>
             </div>
           </div>
@@ -1311,7 +1284,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                           )}
                         </div>
                         <span className="font-mono text-sm font-bold text-[#0E7A34] tabular-nums">
-                          {formatBRL(group.buyerSubtotal)}
+                          {formatBRL(group.displaySubtotal)}
                         </span>
                       </div>
 
@@ -1496,154 +1469,6 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                     )}
                   </div>
 
-                  {/* Explicit Payment Release Rules & Mutual Awareness before Confirming */}
-                  {(() => {
-                    const resellerMeta = getResellerReleaseOptionMeta(
-                      owner.resellerReleasePreference
-                    );
-                    const buyerMeta = getBuyerReleaseOptionMeta(buyerReleaseOption);
-                    const divergence = hasPreferenceDivergence(
-                      owner.resellerReleasePreference,
-                      buyerReleaseOption
-                    );
-
-                    return (
-                      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
-                        <div className="flex flex-wrap items-start justify-between gap-2">
-                          <div>
-                            <h3 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
-                              <Handshake className="h-4 w-4 text-[#0E7A34]" />
-                              Regras de Liberação do Pagamento &amp; Ciência Mútua
-                            </h3>
-                            <p className="mt-0.5 text-xs text-slate-500">
-                              Veja a condição informada pelo vendedor e escolha como deseja liberar a parcela comercial. Tudo fica registrado no histórico do pedido.
-                            </p>
-                          </div>
-                        </div>
-
-                        {/* Reseller's Declared Condition */}
-                        <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-1.5">
-                          <span className="inline-block text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                            Condição informada pelo vendedor / vitrine
-                          </span>
-                          <p className="text-xs font-bold text-slate-900">
-                            {resellerMeta.title}
-                          </p>
-                          <p className="text-[11px] text-slate-600">
-                            {resellerMeta.description}
-                          </p>
-                          {owner.resellerReleaseNote && (
-                            <p className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] text-slate-700">
-                              <strong>Observação do vendedor:</strong> {owner.resellerReleaseNote}
-                            </p>
-                          )}
-                          {owner.defaultCarrierDeadlineDays && (
-                            <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#0D2B3E]">
-                              <CalendarClock className="h-3.5 w-3.5" />
-                              Prazo estimado padrão da transportadora: {owner.defaultCarrierDeadlineDays} dia(s) (com possibilidade de prorrogação de +5 dias em imprevistos).
-                            </p>
-                          )}
-                        </div>
-
-                        {/* Optional Buyer Choice */}
-                        <div className="space-y-2">
-                          <span className="block text-xs font-bold text-slate-800">
-                            Como você (Cliente) deseja liberar a parcela do pagamento? (Opcional)
-                          </span>
-                          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                            {BUYER_RELEASE_OPTIONS.map((opt) => {
-                              const selected = buyerReleaseOption === opt.id;
-                              return (
-                                <button
-                                  key={opt.id}
-                                  type="button"
-                                  onClick={() => setBuyerReleaseOption(opt.id)}
-                                  className={`flex flex-col justify-between rounded-xl border p-3.5 text-left transition ${
-                                    selected
-                                      ? 'border-[#0E7A34] bg-emerald-50/70 ring-1 ring-[#0E7A34]'
-                                      : 'border-slate-200 bg-white hover:bg-slate-50'
-                                  }`}
-                                >
-                                  <div className="space-y-1">
-                                    <div className="flex items-start justify-between gap-2">
-                                      <span className="text-xs font-bold text-slate-900">
-                                        {opt.title}
-                                      </span>
-                                      <span
-                                        className={`mt-0.5 h-4 w-4 shrink-0 rounded-full border flex items-center justify-center ${
-                                          selected
-                                            ? 'border-[#0E7A34] bg-[#0E7A34] text-white'
-                                            : 'border-slate-300 bg-white'
-                                        }`}
-                                      >
-                                        {selected && (
-                                          <span className="h-1.5 w-1.5 rounded-full bg-white" />
-                                        )}
-                                      </span>
-                                    </div>
-                                    <p className="text-[11px] leading-relaxed text-slate-600">
-                                      {opt.description}
-                                    </p>
-                                  </div>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        {/* Mutual Awareness Summary Before Order Confirmation */}
-                        <div
-                          className={`rounded-xl border p-3.5 space-y-2 ${
-                            divergence
-                              ? 'border-amber-200 bg-amber-50/70'
-                              : 'border-emerald-200 bg-emerald-50/50'
-                          }`}
-                        >
-                          <p className="text-xs font-bold text-slate-900">
-                            Resumo de Ciência Mútua (antes da confirmação)
-                          </p>
-                          <div className="grid grid-cols-1 gap-2 text-[11px] sm:grid-cols-2">
-                            <div className="rounded-lg bg-white/90 p-2.5 border border-slate-200/80">
-                              <span className="block font-semibold text-slate-500">
-                                Condição do vendedor:
-                              </span>
-                              <span className="font-bold text-slate-900">
-                                {resellerMeta.shortLabel}
-                              </span>
-                            </div>
-                            <div className="rounded-lg bg-white/90 p-2.5 border border-slate-200/80">
-                              <span className="block font-semibold text-slate-500">
-                                Sua escolha (Cliente):
-                              </span>
-                              <span className="font-bold text-[#0E7A34]">
-                                {buyerMeta.shortLabel}
-                              </span>
-                            </div>
-                          </div>
-                          {divergence && (
-                            <div className="flex items-start gap-2 rounded-lg border border-amber-300/70 bg-amber-100/60 px-2.5 py-2 text-[11px] text-amber-950">
-                              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
-                              <span>
-                                <strong>Atenção à combinação:</strong> o vendedor informou preferência por &ldquo;{resellerMeta.shortLabel}&rdquo;, e sua opção está definida como &ldquo;{buyerMeta.shortLabel}&rdquo;. Ambas as posições ficarão registradas no histórico do pedido para ciência mútua.
-                              </span>
-                            </div>
-                          )}
-                          <label className="flex cursor-pointer items-start gap-2 pt-1 text-xs text-slate-800">
-                            <input
-                              type="checkbox"
-                              checked={mutualAwarenessChecked}
-                              onChange={(e) => setMutualAwarenessChecked(e.target.checked)}
-                              className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-[#0E7A34]"
-                            />
-                            <span>
-                              Estou ciente das condições de liberação e envio exibidas acima e concordo em registrá-las no histórico deste pedido.
-                            </span>
-                          </label>
-                        </div>
-                      </div>
-                    );
-                  })()}
-
                   <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-2">
                     <div className="flex items-center justify-between text-xs text-slate-500">
                       <span>
@@ -1710,12 +1535,12 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                       </div>
                     </div>
                     <p className="text-xs text-slate-500">
-                      Ao confirmar, seu pedido entra em conferência de estoque e um cartão interativo com as regras combinadas é enviado na conversa.
+                      Ao finalizar, seu pedido vai direto para a conversa em quadros práticos: confirmação do produto, pagamento + endereço de entrega e comprovante da postagem.
                     </p>
                     <button
                       type="button"
                       onClick={() => void handleCheckout()}
-                      disabled={submitting || !mutualAwarenessChecked}
+                      disabled={submitting}
                       className="mt-2 h-12 w-full rounded-xl bg-[#0E7A34] text-sm font-semibold text-white hover:bg-[#0B5D27] disabled:opacity-50"
                     >
                       {submitting
@@ -2239,184 +2064,70 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                         </section>
                       )}
 
-                      {/* Mutual Awareness & Payment Release Terms on Order */}
+                      {/* Clean 3-Stage Order Progress Summary */}
                       {(() => {
-                        const resellerMeta = getResellerReleaseOptionMeta(
-                          order.resellerReleasePreference
-                        );
-                        const buyerMeta = getBuyerReleaseOptionMeta(order.buyerReleaseOption);
-                        const shareStatusMeta = getResellerShareReleaseStatusLabel(
-                          order.resellerShareReleaseStatus
-                        );
-                        const divergence = hasPreferenceDivergence(
-                          order.resellerReleasePreference,
-                          order.buyerReleaseOption
-                        );
-                        const canChangeBuyerOpt =
-                          Boolean(onUpdateBuyerReleaseOption) &&
-                          order.status !== 'completed' &&
-                          order.status !== 'cancelled' &&
-                          order.resellerShareReleaseStatus !== 'released_on_receipt' &&
-                          order.resellerShareReleaseStatus !== 'released_on_delivery';
-                        const hasAnyReceiptOrDispatch = order.subOrders.some(
-                          (s) =>
-                            Boolean(s.receiptAttached || s.receiptUrl || s.receiptNote) ||
-                            s.status === 'dispatched' ||
-                            s.status === 'completed'
-                        );
-                        const canReleaseOnReceipt =
-                          Boolean(onReleaseResellerShareOnReceipt) &&
-                          order.buyerReleaseOption === 'upon_carrier_receipt' &&
-                          hasAnyReceiptOrDispatch &&
-                          order.status !== 'cancelled' &&
-                          order.status !== 'completed' &&
-                          order.resellerShareReleaseStatus !== 'released_on_receipt' &&
-                          order.resellerShareReleaseStatus !== 'released_on_delivery';
-                        const historyList = order.orderAgreementHistory || [];
-                        const historyExpanded = Boolean(expandedHistoryOrderIds[order.id]);
+                        const isPaidNow =
+                          order.asaasChargeStatus === 'RECEIVED' ||
+                          order.asaasChargeStatus === 'CONFIRMED' ||
+                          order.asaasChargeStatus === 'RECEIVED_IN_CASH';
+                        const hasAddress = Boolean(order.deliveryAddress?.trim());
+                        const isSent =
+                          order.status === 'dispatched' || order.status === 'completed';
+                        const isConfirmed =
+                          order.status !== 'pending_inquiry' &&
+                          order.status !== 'checking_stock' &&
+                          order.status !== 'cancelled';
 
                         return (
-                          <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 space-y-2.5 text-xs">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="inline-flex items-center gap-1.5 font-bold text-slate-900">
-                                <Handshake className="h-3.5 w-3.5 text-[#0E7A34]" />
-                                Acordo de Liberação &amp; Ciência Mútua
-                              </span>
-                              <span
-                                className={`rounded-lg px-2 py-0.5 text-[10px] font-bold ${
-                                  shareStatusMeta.tone === 'green'
-                                    ? 'bg-emerald-100 text-[#0E7A34]'
-                                    : shareStatusMeta.tone === 'amber'
-                                      ? 'bg-amber-100 text-amber-800'
-                                      : 'bg-slate-200 text-slate-700'
-                                }`}
-                              >
-                                {shareStatusMeta.label}
-                              </span>
-                            </div>
-
-                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                              <div className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-0.5">
-                                <span className="block text-[10px] font-semibold uppercase text-slate-400">
-                                  Condição do vendedor
+                          <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-2 text-xs">
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                              <div className="rounded-lg border border-slate-200 bg-white p-2.5">
+                                <span className="block text-[10px] font-bold uppercase text-slate-400">
+                                  1. Produto escolhido
                                 </span>
-                                <span className="block font-bold text-slate-900">
-                                  {resellerMeta.title}
-                                </span>
-                                {order.resellerReleaseNote && (
-                                  <span className="block text-[11px] text-slate-600">
-                                    Obs.: {order.resellerReleaseNote}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-1">
-                                <span className="block text-[10px] font-semibold uppercase text-slate-400">
-                                  Sua escolha (Cliente)
-                                </span>
-                                <span className="block font-bold text-[#0E7A34]">
-                                  {buyerMeta.title}
-                                </span>
-                                {canChangeBuyerOpt && onUpdateBuyerReleaseOption && (
-                                  <div className="flex flex-wrap gap-1 pt-1">
-                                    {BUYER_RELEASE_OPTIONS.map((opt) => (
-                                      <button
-                                        key={opt.id}
-                                        type="button"
-                                        disabled={updatingOptionOrderId === order.id}
-                                        onClick={async () => {
-                                          if (order.buyerReleaseOption === opt.id) return;
-                                          setUpdatingOptionOrderId(order.id);
-                                          try {
-                                            await onUpdateBuyerReleaseOption(order, opt.id);
-                                            setOrderNotice(
-                                              `Regra de liberação atualizada para "${opt.shortLabel}" e registrada no histórico.`
-                                            );
-                                          } finally {
-                                            setUpdatingOptionOrderId(null);
-                                          }
-                                        }}
-                                        className={`rounded-md px-2 py-1 text-[10px] font-semibold transition ${
-                                          order.buyerReleaseOption === opt.id
-                                            ? 'bg-[#0E7A34] text-white'
-                                            : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                                        }`}
-                                      >
-                                        {opt.shortLabel}
-                                      </button>
-                                    ))}
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-
-                            {divergence && (
-                              <div className="flex items-start gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900">
-                                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
-                                <span>
-                                  Divergência registrada para ciência mútua: vendedor ({resellerMeta.shortLabel}) × cliente ({buyerMeta.shortLabel}).
+                                <span className="mt-0.5 block font-bold text-slate-900">
+                                  {order.status === 'cancelled'
+                                    ? 'Cancelado'
+                                    : isConfirmed
+                                      ? 'Confirmado'
+                                      : 'Aguardando confirmação'}
                                 </span>
                               </div>
-                            )}
-
-                            {canReleaseOnReceipt && onReleaseResellerShareOnReceipt && (
-                              <button
-                                type="button"
-                                disabled={releasingShareOrderId === order.id}
-                                onClick={async () => {
-                                  setReleasingShareOrderId(order.id);
-                                  try {
-                                    await onReleaseResellerShareOnReceipt(order);
-                                    setOrderNotice(
-                                      `Parcela do vendedor liberada mediante conferência do comprovante no pedido ${order.orderCode}.`
-                                    );
-                                  } finally {
-                                    setReleasingShareOrderId(null);
-                                  }
-                                }}
-                                className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl bg-[#0E7A34] px-3 text-xs font-semibold text-white transition hover:bg-[#0B5D27] disabled:opacity-60"
-                              >
-                                <FileCheck2 className="h-4 w-4" />
-                                {releasingShareOrderId === order.id
-                                  ? 'Registrando liberação...'
-                                  : 'Liberar Parcela do Vendedor (Comprovante Conferido)'}
-                              </button>
-                            )}
-
-                            {historyList.length > 0 && (
-                              <div className="border-t border-slate-200/80 pt-2">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setExpandedHistoryOrderIds((p) => ({
-                                      ...p,
-                                      [order.id]: !p[order.id],
-                                    }))
-                                  }
-                                  className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#0D2B3E] hover:underline"
+                              <div className="rounded-lg border border-slate-200 bg-white p-2.5">
+                                <span className="block text-[10px] font-bold uppercase text-slate-400">
+                                  2. Pagamento + Endereço
+                                </span>
+                                <span className="mt-0.5 block font-bold text-slate-900">
+                                  {isPaidNow ? 'Pagamento realizado' : 'Aguardando pagamento'}
+                                  {hasAddress ? ' · Endereço enviado' : ''}
+                                </span>
+                              </div>
+                              <div className="rounded-lg border border-slate-200 bg-white p-2.5">
+                                <span className="block text-[10px] font-bold uppercase text-slate-400">
+                                  3. Postagem
+                                </span>
+                                <span
+                                  className={`mt-0.5 block font-bold ${
+                                    isSent ? 'text-[#0E7A34]' : 'text-slate-900'
+                                  }`}
                                 >
-                                  <History className="h-3.5 w-3.5" />
-                                  {historyExpanded
-                                    ? `Ocultar histórico de condições e envios (${historyList.length})`
-                                    : `Ver histórico registrado do pedido (${historyList.length})`}
-                                </button>
-                                {historyExpanded && (
-                                  <div className="mt-2 space-y-1.5">
-                                    {historyList.map((entry) => (
-                                      <div
-                                        key={entry.id}
-                                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px]"
-                                      >
-                                        <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400">
-                                          <span className="font-semibold text-slate-600">
-                                            {entry.actorName}
-                                          </span>
-                                          <span className="font-mono">{entry.dateLabel}</span>
-                                        </div>
-                                        <p className="mt-0.5 text-slate-700">{entry.summary}</p>
-                                      </div>
-                                    ))}
-                                  </div>
-                                )}
+                                  {order.status === 'completed'
+                                    ? 'Entregue'
+                                    : isSent
+                                      ? 'Enviado'
+                                      : 'Aguardando comprovante'}
+                                </span>
+                              </div>
+                            </div>
+                            {order.deliveryAddress && (
+                              <p className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] text-slate-700">
+                                <strong>Endereço de entrega:</strong> {order.deliveryAddress}
+                              </p>
+                            )}
+                            {(order.shippingReceiptNote || order.shippingReceiptUrl) && (
+                              <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 text-[11px] text-emerald-950">
+                                <strong>Comprovante da postagem:</strong>{' '}
+                                {order.shippingReceiptNote || 'Comprovante anexado na conversa'}
                               </div>
                             )}
                           </div>

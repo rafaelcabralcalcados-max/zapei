@@ -350,6 +350,11 @@ import {
   type ContactDetailsTarget,
 } from './components/ChatActionsModals';
 import {
+  AsaasChargeModal,
+  toAsaasChargeModalData,
+  type AsaasChargeModalData,
+} from './components/AsaasChargeModal';
+import {
   ChatThreadView,
   type ActiveChatPeer,
   type ForwardTarget,
@@ -523,6 +528,8 @@ export default function App() {
   const [products, setProducts] = useState<Product[]>([]);
   const [connections, setConnections] = useState<FactoryConnection[]>([]);
   const [orders, setOrders] = useState<MixedOrder[]>([]);
+  const [chatOrderModalCharge, setChatOrderModalCharge] =
+    useState<AsaasChargeModalData | null>(null);
   const [localCancelledOrders, setLocalCancelledOrders] = useState<
     Record<string, CancelledOrderOverride>
   >({});
@@ -4446,6 +4453,186 @@ export default function App() {
     [profile?.uid, showToast]
   );
 
+  const ordersById = useMemo(
+    () => new Map(effectiveOrders.map((o) => [o.id, o])),
+    [effectiveOrders]
+  );
+
+  const handleConfirmOrderInChat = useCallback(
+    async (order: MixedOrder) => {
+      if (!profile) return;
+      try {
+        await updateRealOrder(order.id, { status: 'confirmed' });
+        for (const sub of order.subOrders) {
+          if (sub.resellerId === profile.uid || sub.factoryId === profile.uid) {
+            await updateRealSubOrder(sub.id, { status: 'confirmed' }).catch(() => {});
+          }
+        }
+        showToast(
+          `Pedido ${order.orderCode} confirmado! Aguardando pagamento e endereço de entrega.`
+        );
+      } catch (err) {
+        showToast(
+          formatUserFacingFirestoreError(err, 'Não foi possível confirmar o pedido agora.')
+        );
+      }
+    },
+    [profile, showToast]
+  );
+
+  const handlePayOrderInChat = useCallback(
+    async (order: MixedOrder) => {
+      if (!profile) return;
+      const isDirectMfg =
+        order.factoryIds.length === 1 && order.factoryIds[0] === order.resellerId;
+      const method: SplitPaymentMethod = order.paymentMethod || 'pix';
+      const installments = method === 'credit_card' ? order.installments || 1 : 1;
+      try {
+        if (order.asaasChargeId && (order.asaasPixPayload || order.asaasInvoiceUrl)) {
+          const breakdown = calculateOrderSplit({
+            orderTotal: order.buyerFinalTotal,
+            factoryCostTotal: order.factoryCostTotal,
+            paymentMethod: method,
+            installments,
+            isDirectManufacturerSale: isDirectMfg,
+          });
+          setChatOrderModalCharge({
+            orderId: order.id,
+            orderCode: order.orderCode,
+            mode: order.asaasInvoiceUrl ? 'live' : 'preview',
+            chargeId: order.asaasChargeId,
+            asaasStatus: order.asaasChargeStatus || 'PENDING',
+            invoiceUrl: order.asaasInvoiceUrl,
+            pixCopyPaste: order.asaasPixPayload,
+            splitBreakdown: breakdown,
+            hideResellerShare: isDirectMfg,
+            hideSplitExtract: true,
+          });
+          return;
+        }
+        const chargeRes = await handleGenerateAsaasChargeForOrder(
+          order,
+          method,
+          installments
+        );
+        setChatOrderModalCharge(
+          toAsaasChargeModalData(chargeRes, order.orderCode, order.id, isDirectMfg, true)
+        );
+      } catch (err) {
+        showToast(
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível abrir o pagamento deste pedido.'
+        );
+      }
+    },
+    [profile, handleGenerateAsaasChargeForOrder, showToast]
+  );
+
+  const handleRefreshOrderPaymentInChat = useCallback(
+    async (order: MixedOrder) => {
+      try {
+        const res = await handleSyncAsaasOrderStatus(order);
+        if (!res || !res.found) return;
+        const st = (res.asaasStatus || '').toUpperCase();
+        if (
+          st === 'RECEIVED' ||
+          st === 'CONFIRMED' ||
+          st === 'RECEIVED_IN_CASH' ||
+          res.mappedPaymentStatus === 'Quitado'
+        ) {
+          showToast(`Pagamento realizado no pedido ${order.orderCode}!`);
+        } else {
+          showToast(`Status do pagamento atualizado (${order.orderCode}).`);
+        }
+      } catch (err) {
+        showToast(
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível atualizar o status do pagamento.'
+        );
+      }
+    },
+    [handleSyncAsaasOrderStatus, showToast]
+  );
+
+  const handleSubmitOrderAddressInChat = useCallback(
+    async (order: MixedOrder, address: string) => {
+      if (!profile) return;
+      const cleanAddress = address.trim().slice(0, 400);
+      if (cleanAddress.length < 8) return;
+      try {
+        await updateRealOrder(order.id, {
+          deliveryAddress: cleanAddress,
+          deliveryAddressSubmittedAtMs: Date.now(),
+        });
+        showToast(`Endereço de entrega enviado no pedido ${order.orderCode}!`);
+      } catch (err) {
+        showToast(
+          formatUserFacingFirestoreError(err, 'Não foi possível salvar o endereço agora.')
+        );
+      }
+    },
+    [profile, showToast]
+  );
+
+  const handleSubmitOrderReceiptInChat = useCallback(
+    async (
+      order: MixedOrder,
+      payload: { receiptNote: string; receiptUrl?: string }
+    ) => {
+      if (!profile) return;
+      const cleanNote = payload.receiptNote.trim().slice(0, 240) || 'Comprovante da postagem';
+      try {
+        await updateRealOrder(order.id, {
+          status: 'dispatched',
+          shippingReceiptNote: cleanNote,
+          ...(payload.receiptUrl ? { shippingReceiptUrl: payload.receiptUrl } : {}),
+          shippingDispatchedAtMs: Date.now(),
+        });
+        for (const sub of order.subOrders) {
+          if (sub.resellerId === profile.uid || sub.factoryId === profile.uid) {
+            await updateRealSubOrder(sub.id, {
+              status: 'dispatched',
+              receiptNote: cleanNote,
+              ...(payload.receiptUrl ? { receiptUrl: payload.receiptUrl } : {}),
+              receiptAttached: true,
+            }).catch(() => {});
+          }
+        }
+        showToast(
+          `Comprovante da postagem salvo! Pedido ${order.orderCode} atualizado para Enviado.`
+        );
+      } catch (err) {
+        showToast(
+          formatUserFacingFirestoreError(
+            err,
+            'Não foi possível registrar o comprovante da postagem.'
+          )
+        );
+      }
+    },
+    [profile, showToast]
+  );
+
+  const handleConfirmOrderDeliveredInChat = useCallback(
+    async (order: MixedOrder) => {
+      if (!profile) return;
+      try {
+        await markOrderCompletedByParticipant({
+          orderId: order.id,
+          actorName: profile.name,
+        });
+        showToast(`Recebimento do pedido ${order.orderCode} confirmado!`);
+      } catch (err) {
+        showToast(
+          formatUserFacingFirestoreError(err, 'Não foi possível confirmar o recebimento agora.')
+        );
+      }
+    },
+    [profile, showToast]
+  );
+
   const handleUpdateOrderReleasePreference = useCallback(
     async (
       order: MixedOrder,
@@ -8007,6 +8194,13 @@ export default function App() {
                         void openStorefrontByUid(selectedPeer.uid, 'orders');
                       }
                     }}
+                    ordersById={ordersById}
+                    onConfirmOrderInChat={handleConfirmOrderInChat}
+                    onPayOrderInChat={handlePayOrderInChat}
+                    onRefreshOrderPaymentInChat={handleRefreshOrderPaymentInChat}
+                    onSubmitOrderAddressInChat={handleSubmitOrderAddressInChat}
+                    onSubmitOrderReceiptInChat={handleSubmitOrderReceiptInChat}
+                    onConfirmOrderDeliveredInChat={handleConfirmOrderDeliveredInChat}
                     isPeerBlocked={chatPrefs.blockedUids.includes(selectedPeer.uid)}
                     isChatMuted={chatPrefs.mutedChatIds.includes(
                       getDeterministicChatId(profile.uid, selectedPeer.uid)
@@ -9009,12 +9203,11 @@ export default function App() {
                     acc + s.items.reduce((sum, i) => sum + i.boxesRequested, 0),
                   0
                 );
-                const buyerRuleLabel = getBuyerReleaseOptionMeta(buyerReleaseOption).shortLabel;
                 const summaryRaw = `${totalBoxes} caixa(s) · ${
                   paymentMethod === 'credit_card'
                     ? `Cartão ${installments}x de ${formatBRL(splitBreakdown.installmentValue)}`
                     : `Pix ${formatBRL(splitBreakdown.buyerChargedTotal)}`
-                } · Regra: ${buyerRuleLabel}`;
+                }`;
                 await sendRealChatMessage({
                   myUid: profile.uid,
                   myName: profile.name,
@@ -9023,12 +9216,12 @@ export default function App() {
                   type: 'order_card',
                   text: `Novo pedido ${orderCode} enviado (${totalBoxes} caixas · ${
                     paymentMethod === 'credit_card' ? `Cartão ${installments}x` : 'Pix'
-                  }) · Liberação: ${buyerRuleLabel}`,
+                  })`,
                   orderId,
                   orderCode,
                   orderSummary: summaryRaw.slice(0, 235),
                   orderTotal: splitBreakdown.buyerChargedTotal,
-                  orderStatusLabel: 'Aguardando conferência de estoque',
+                  orderStatusLabel: 'Aguardando confirmação',
                 });
               }
             }
@@ -9772,6 +9965,31 @@ export default function App() {
           </div>
         </div>
       )}
+      <AsaasChargeModal
+        isOpen={Boolean(chatOrderModalCharge)}
+        data={chatOrderModalCharge}
+        onClose={() => setChatOrderModalCharge(null)}
+        onCopySuccess={(msg) => showToast(msg)}
+        onVerifyStatus={async (orderId: string) => {
+          const target = ordersById.get(orderId);
+          if (!target) return null;
+          const res = await handleSyncAsaasOrderStatus(target);
+          if (res?.found) {
+            setChatOrderModalCharge((prev) =>
+              prev && prev.orderId === orderId
+                ? {
+                    ...prev,
+                    asaasStatus: res.asaasStatus || prev.asaasStatus,
+                    invoiceUrl: res.invoiceUrl || prev.invoiceUrl,
+                    pixCopyPaste: res.pixCopyPaste || prev.pixCopyPaste,
+                    pixQrCode: res.pixQrCode || prev.pixQrCode,
+                  }
+                : prev
+            );
+          }
+          return res;
+        }}
+      />
     </div>
   );
 }
