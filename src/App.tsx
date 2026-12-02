@@ -269,6 +269,7 @@ import {
   AsaasChargeError,
   isAsaasChargePaid,
   isAsaasSplitDisabledMessage,
+  isRealPixCopyPastePayload,
   type AsaasOrderStatusResult,
   type CancelledOrderOverride,
   type CancelOrderResult,
@@ -4433,7 +4434,9 @@ export default function App() {
         asaasChargeId: chargeResult.chargeId,
         asaasChargeStatus: chargeResult.status,
         ...(chargeResult.invoiceUrl ? { asaasInvoiceUrl: chargeResult.invoiceUrl } : {}),
-        ...(chargeResult.pixCopyPaste ? { asaasPixPayload: chargeResult.pixCopyPaste } : {}),
+        ...(isRealPixCopyPastePayload(chargeResult.pixCopyPaste)
+          ? { asaasPixPayload: chargeResult.pixCopyPaste }
+          : {}),
       }).catch(() => {});
       if (profile?.uid === order.resellerId) {
         await updateRealPayment(`pay_rb_${order.id}`, {
@@ -4479,7 +4482,9 @@ export default function App() {
           ...(statusRes.chargeId ? { asaasChargeId: statusRes.chargeId } : {}),
           ...(nextAsaasStatus ? { asaasChargeStatus: nextAsaasStatus } : {}),
           ...(statusRes.invoiceUrl ? { asaasInvoiceUrl: statusRes.invoiceUrl } : {}),
-          ...(statusRes.pixCopyPaste ? { asaasPixPayload: statusRes.pixCopyPaste } : {}),
+          ...(isRealPixCopyPastePayload(statusRes.pixCopyPaste)
+            ? { asaasPixPayload: statusRes.pixCopyPaste }
+            : {}),
           ...(shouldMarkHeld ? { resellerShareReleaseStatus: 'held' } : {}),
         }).catch(() => {});
       }
@@ -4717,10 +4722,13 @@ export default function App() {
         isDirectManufacturerSale: isDirectMfg,
       });
 
+      const storedRealPixPayload = isRealPixCopyPastePayload(order.asaasPixPayload)
+        ? order.asaasPixPayload
+        : undefined;
       if (
         !overrideOptions?.forceRegenerate &&
         order.asaasChargeId &&
-        (order.asaasPixPayload || order.asaasInvoiceUrl)
+        (storedRealPixPayload || order.asaasInvoiceUrl)
       ) {
         setChatOrderModalCharge({
           orderId: order.id,
@@ -4729,7 +4737,7 @@ export default function App() {
           chargeId: order.asaasChargeId,
           asaasStatus: order.asaasChargeStatus || 'PENDING',
           invoiceUrl: order.asaasInvoiceUrl,
-          pixCopyPaste: order.asaasPixPayload,
+          pixCopyPaste: storedRealPixPayload,
           splitBreakdown: breakdown,
           hideResellerShare: isDirectMfg,
           hideSplitExtract: true,

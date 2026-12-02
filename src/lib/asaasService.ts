@@ -68,6 +68,27 @@ export class AsaasChargeError extends Error {
   }
 }
 
+export function isRealPixCopyPastePayload(value?: string | null): boolean {
+  const trimmed = (value || '').trim();
+  if (!trimmed) return false;
+  if (/^(PIX-PEDIDO|ASAAS-SPLIT-PREVIEW):/i.test(trimmed)) return false;
+  // Real Brazilian EMV Pix Copia e Cola payloads start with "000201" and are >= 32 chars
+  return trimmed.startsWith('000201') && trimmed.length >= 32;
+}
+
+export function normalizePixQrImageSrc(value?: string | null): string {
+  const trimmed = (value || '').trim();
+  if (!trimmed) return '';
+  if (/^data:image\/(png|jpeg|jpg|webp);base64,/i.test(trimmed)) {
+    return trimmed;
+  }
+  // Raw base64 encodedImage returned by Asaas /pixQrCode
+  if (/^[A-Za-z0-9+/=\s]{64,}$/.test(trimmed)) {
+    return `data:image/png;base64,${trimmed.replace(/\s+/g, '')}`;
+  }
+  return '';
+}
+
 export function isAsaasSplitDisabledMessage(
   message?: string,
   errorCode?: string

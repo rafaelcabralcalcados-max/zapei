@@ -18,6 +18,8 @@ import { formatBRL } from '../lib/gradeParser';
 import {
   formatAsaasStatusLabel,
   isAsaasSplitDisabledMessage,
+  isRealPixCopyPastePayload,
+  normalizePixQrImageSrc,
   type AsaasOrderStatusResult,
   type CreateAsaasChargeResult,
 } from '../lib/asaasService';
@@ -91,9 +93,14 @@ export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
   }, [data?.orderId, data?.chargeId, data?.splitBreakdown?.paymentMethod, data?.splitBreakdown?.installments]);
 
   const effectiveStatus = liveOverride?.asaasStatus ?? data?.asaasStatus;
-  const effectiveInvoiceUrl = liveOverride?.invoiceUrl ?? data?.invoiceUrl;
-  const effectivePixQr = liveOverride?.pixQrCode ?? data?.pixQrCode;
-  const effectivePixCopyPaste = liveOverride?.pixCopyPaste ?? data?.pixCopyPaste;
+  const rawInvoiceUrl = (liveOverride?.invoiceUrl ?? data?.invoiceUrl ?? '').trim();
+  const effectiveInvoiceUrl = /^https?:\/\//i.test(rawInvoiceUrl) ? rawInvoiceUrl : '';
+  const effectivePixQr = normalizePixQrImageSrc(liveOverride?.pixQrCode ?? data?.pixQrCode);
+  const rawPixCopyPaste = liveOverride?.pixCopyPaste ?? data?.pixCopyPaste;
+  const effectivePixCopyPaste = isRealPixCopyPastePayload(rawPixCopyPaste)
+    ? String(rawPixCopyPaste).trim()
+    : '';
+  const hasRealPixPayload = effectivePixCopyPaste.length > 0;
 
   useEffect(() => {
     let active = true;
@@ -134,14 +141,16 @@ export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
   const breakdown = data.splitBreakdown;
 
   const handleCopyPix = async () => {
-    const fallbackPrefix = data.hideSplitExtract ? 'PIX-PEDIDO' : 'ASAAS-SPLIT-PREVIEW';
-    const payload =
-      effectivePixCopyPaste ||
-      `${fallbackPrefix}:${data.chargeId}|ORDER:${data.orderCode}|TOTAL:${breakdown.buyerChargedTotal.toFixed(2)}`;
+    if (!hasRealPixPayload) {
+      setStatusFeedback(
+        'O Pix Copia e Cola não foi retornado pelo gateway Asaas para esta cobrança. Use "Abrir Fatura / Pagar com Cartão".'
+      );
+      return;
+    }
     try {
-      await navigator.clipboard.writeText(payload);
+      await navigator.clipboard.writeText(effectivePixCopyPaste);
       setCopiedPix(true);
-      onCopySuccess?.('Código Pix Copia e Cola copiado!');
+      onCopySuccess?.('Código Pix Copia e Cola real copiado!');
       window.setTimeout(() => setCopiedPix(false), 2500);
     } catch {
       setStatusFeedback('Não foi possível acessar a área de transferência.');
@@ -448,52 +457,80 @@ export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
                     <p className="text-xs font-medium text-slate-600">
                       Aponte a câmera do app do seu banco para pagar via Pix.
                     </p>
+                    {hasRealPixPayload && (
+                      <div className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-left">
+                        <span className="block text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                          Pix Copia e Cola (Asaas)
+                        </span>
+                        <p className="mt-0.5 truncate font-mono text-[11px] text-slate-800 select-all">
+                          {effectivePixCopyPaste}
+                        </p>
+                      </div>
+                    )}
                   </>
                 ) : (
-                  <div className="flex flex-col items-center py-4 space-y-2">
-                    <div className="flex h-20 w-20 items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-slate-50 text-slate-400">
-                      <QrCode className="h-10 w-10" />
+                  <div className="flex flex-col items-center py-3 space-y-2">
+                    <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-slate-50 text-slate-400">
+                      {breakdown.paymentMethod === 'credit_card' ? (
+                        <CreditCard className="h-8 w-8" />
+                      ) : (
+                        <QrCode className="h-8 w-8" />
+                      )}
                     </div>
-                    <p className="text-xs font-semibold text-slate-800">
+                    <p className="text-xs font-bold text-slate-900">
                       {data.mode === 'preview'
-                        ? 'QR Code Pix em modo de preparação (aguardando chave Asaas ativa no servidor)'
+                        ? 'Cobrança em modo de preparação (aguardando chave Asaas ativa no servidor)'
                         : breakdown.paymentMethod === 'credit_card'
                           ? 'Pagamento via Cartão de Crédito selecionado'
-                          : 'QR Code Pix indisponível para esta cobrança'}
+                          : 'Pix Copia e Cola não retornado pelo gateway Asaas'}
                     </p>
-                    <p className="max-w-xs text-[11px] text-slate-500">
-                      Use o botão &ldquo;Abrir Fatura / Pagar com Cartão&rdquo; ou copie o código Pix abaixo quando emitido em produção/sandbox Asaas.
+                    <p className="max-w-xs text-[11px] leading-relaxed text-slate-600">
+                      {breakdown.paymentMethod === 'credit_card'
+                        ? 'Toque em "Abrir Fatura / Pagar com Cartão" abaixo para concluir o pagamento com segurança no Asaas.'
+                        : effectiveInvoiceUrl
+                          ? 'O Asaas não retornou o QR Code/código Pix direto para esta cobrança. Use o botão "Abrir Fatura / Pagar com Cartão" abaixo para pagar pela fatura oficial do Asaas.'
+                          : 'O gateway Asaas não forneceu QR Code nem código Pix Copia e Cola para esta cobrança. Verifique o status ou tente gerar uma nova cobrança.'}
                     </p>
                   </div>
                 )}
               </div>
 
               {/* Primary Action Buttons */}
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <button
-                  type="button"
-                  onClick={() => void handleCopyPix()}
-                  className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[#0E7A34] px-4 text-xs font-semibold text-white transition hover:bg-[#0B5D27]"
-                >
-                  {copiedPix ? (
-                    <>
-                      <CheckCircle2 className="h-4 w-4" />
-                      Código Pix Copiado!
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-4 w-4" />
-                      Copiar Código Pix
-                    </>
-                  )}
-                </button>
+              <div
+                className={`grid grid-cols-1 gap-2.5 ${
+                  hasRealPixPayload ? 'sm:grid-cols-2' : ''
+                }`}
+              >
+                {hasRealPixPayload && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyPix()}
+                    className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[#0E7A34] px-4 text-xs font-semibold text-white transition hover:bg-[#0B5D27]"
+                  >
+                    {copiedPix ? (
+                      <>
+                        <CheckCircle2 className="h-4 w-4" />
+                        Código Pix Copiado!
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-4 w-4" />
+                        Copiar Código Pix
+                      </>
+                    )}
+                  </button>
+                )}
 
                 {effectiveInvoiceUrl ? (
                   <a
                     href={effectiveInvoiceUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[#0D2B3E] px-4 text-xs font-semibold text-white transition hover:bg-[#143d57]"
+                    className={`inline-flex h-11 items-center justify-center gap-2 rounded-xl px-4 text-xs font-semibold text-white transition ${
+                      hasRealPixPayload
+                        ? 'bg-[#0D2B3E] hover:bg-[#143d57]'
+                        : 'bg-[#0E7A34] hover:bg-[#0B5D27]'
+                    }`}
                   >
                     <CreditCard className="h-4 w-4" />
                     Abrir Fatura / Pagar com Cartão
@@ -503,7 +540,7 @@ export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
                   <button
                     type="button"
                     disabled
-                    title="Link da fatura disponível após configurar ASAAS_API_KEY no servidor"
+                    title="Link da fatura indisponível para esta cobrança"
                     className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-100 px-4 text-xs font-semibold text-slate-500 cursor-not-allowed"
                   >
                     <CreditCard className="h-4 w-4" />
@@ -511,6 +548,18 @@ export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
                   </button>
                 )}
               </div>
+
+              {!hasRealPixPayload && breakdown.paymentMethod === 'pix' && (
+                <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-[11px] leading-relaxed text-amber-950">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                  <span>
+                    O código Pix Copia e Cola bancário só é exibido quando retornado oficialmente
+                    pelo Asaas. Enquanto indisponível, utilize{' '}
+                    <strong>Abrir Fatura / Pagar com Cartão</strong> ou toque em{' '}
+                    <strong>Já paguei / Verificar Status</strong> para consultar novamente.
+                  </span>
+                </div>
+              )}
 
               {/* Real-time Status Polling Button */}
               <button

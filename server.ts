@@ -3155,22 +3155,51 @@ async function startServer(): Promise<void> {
 
         let pixQrCode = '';
         let pixCopyPaste = '';
+        let pixUnavailableMessage = '';
         if (paymentMethod === 'pix') {
-          const pixRes = await fetch(`${asaasBaseUrl}/payments/${encodeURIComponent(chargeJson.id)}/pixQrCode`, {
-            headers: {
-              access_token: asaasApiKey,
-              'User-Agent': 'ChatFi/1.0',
-            },
-          });
-          if (pixRes.ok) {
+          try {
+            const pixRes = await fetch(
+              `${asaasBaseUrl}/payments/${encodeURIComponent(chargeJson.id)}/pixQrCode`,
+              {
+                headers: {
+                  access_token: asaasApiKey,
+                  'User-Agent': 'ChatFi/1.0',
+                },
+              }
+            );
             const pixData = (await pixRes.json().catch(() => ({}))) as {
               encodedImage?: string;
               payload?: string;
+              errors?: Array<{ description?: string }>;
             };
-            pixQrCode = pixData.encodedImage
-              ? `data:image/png;base64,${pixData.encodedImage}`
-              : '';
-            pixCopyPaste = String(pixData.payload || '');
+            if (pixRes.ok) {
+              const rawImg = String(pixData.encodedImage || '').trim();
+              if (rawImg) {
+                pixQrCode = rawImg.startsWith('data:image/')
+                  ? rawImg
+                  : `data:image/png;base64,${rawImg}`;
+              }
+              const rawPayload = String(pixData.payload || '').trim();
+              if (
+                rawPayload &&
+                !/^(PIX-PEDIDO|ASAAS-SPLIT-PREVIEW):/i.test(rawPayload)
+              ) {
+                pixCopyPaste = rawPayload;
+              }
+            } else {
+              pixUnavailableMessage = String(
+                pixData.errors?.[0]?.description || ''
+              ).trim();
+              console.warn(
+                `[asaas] pixQrCode unavailable for charge ${chargeJson.id} (status ${pixRes.status}):`,
+                pixUnavailableMessage || 'no details'
+              );
+            }
+          } catch (pixErr) {
+            console.warn(
+              `[asaas] pixQrCode fetch failed for charge ${chargeJson.id}:`,
+              pixErr
+            );
           }
         }
 
@@ -3196,6 +3225,8 @@ async function startServer(): Promise<void> {
         asaasLedger.orderIdByChargeId[chargeJson.id] = orderId;
         saveAsaasLedger();
 
+        const missingRealPix = paymentMethod === 'pix' && !record.pixCopyPaste && !record.pixQrCode;
+
         res.json({
           ok: true,
           mode: 'live',
@@ -3206,6 +3237,13 @@ async function startServer(): Promise<void> {
           invoiceUrl: record.invoiceUrl,
           pixQrCode: record.pixQrCode,
           pixCopyPaste: record.pixCopyPaste,
+          ...(missingRealPix
+            ? {
+                message:
+                  pixUnavailableMessage ||
+                  'O Pix Copia e Cola não foi retornado pelo gateway Asaas para esta cobrança. Utilize "Abrir Fatura / Pagar com Cartão" para concluir o pagamento.',
+              }
+            : {}),
           splitBreakdown,
           splitRecipients: detailedSplits,
           asaasPayload: baseAsaasPayload,
@@ -3422,6 +3460,49 @@ async function startServer(): Promise<void> {
             }
             if (liveJson.invoiceUrl || liveJson.bankSlipUrl) {
               record.invoiceUrl = liveJson.invoiceUrl || liveJson.bankSlipUrl;
+            }
+            // If this is still a pending Pix charge without cached real Pix payload/QR,
+            // fetch /pixQrCode once during manual status check to hydrate real bank Pix data.
+            const stillPendingPix =
+              record.splitBreakdown?.paymentMethod === 'pix' &&
+              (!record.pixCopyPaste || !record.pixQrCode) &&
+              record.mappedPaymentStatus === 'Aguardando' &&
+              !['DELETED', 'CANCELLED', 'CANCELLED_EXPIRED', 'REFUNDED'].includes(
+                String(record.asaasStatus || '').toUpperCase()
+              );
+            if (stillPendingPix) {
+              try {
+                const pixRes = await fetch(
+                  `${getAsaasBaseUrl()}/payments/${encodeURIComponent(record.chargeId)}/pixQrCode`,
+                  {
+                    headers: {
+                      access_token: asaasApiKey,
+                      'User-Agent': 'ChatFi/1.0',
+                    },
+                  }
+                );
+                if (pixRes.ok) {
+                  const pixData = (await pixRes.json().catch(() => ({}))) as {
+                    encodedImage?: string;
+                    payload?: string;
+                  };
+                  const rawImg = String(pixData.encodedImage || '').trim();
+                  if (rawImg) {
+                    record.pixQrCode = rawImg.startsWith('data:image/')
+                      ? rawImg
+                      : `data:image/png;base64,${rawImg}`;
+                  }
+                  const rawPayload = String(pixData.payload || '').trim();
+                  if (
+                    rawPayload &&
+                    !/^(PIX-PEDIDO|ASAAS-SPLIT-PREVIEW):/i.test(rawPayload)
+                  ) {
+                    record.pixCopyPaste = rawPayload;
+                  }
+                }
+              } catch {
+                // Keep existing record fields if QR lookup fails
+              }
             }
             saveAsaasLedger();
           }
