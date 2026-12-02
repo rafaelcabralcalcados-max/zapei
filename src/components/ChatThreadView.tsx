@@ -1089,7 +1089,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const photoGalleryInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
-  const composerInputRef = useRef<HTMLInputElement | null>(null);
+  const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const messagesContentRef = useRef<HTMLDivElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
@@ -2517,6 +2517,9 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
 
     clearTypingIndicator();
     setDraft('');
+    if (composerInputRef.current) {
+      composerInputRef.current.style.height = 'auto';
+    }
     setReplyingTo(null);
     setShowAttachMenu(false);
     setShowCameraMenu(false);
@@ -2530,6 +2533,14 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       setSending(false);
     }
   };
+
+  useEffect(() => {
+    const el = composerInputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const nextHeight = Math.min(el.scrollHeight, 128);
+    el.style.height = `${nextHeight}px`;
+  }, [draft]);
 
   const handleSendSharedLocation = async (loc: SharedLocationPayload) => {
     const formatted = formatLocationMessageText(loc);
@@ -5959,7 +5970,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
             </button>
           </div>
         ) : (
-          <form onSubmit={handleSubmitText} className="flex w-full min-w-0 items-center gap-1.5 sm:gap-2">
+          <form onSubmit={handleSubmitText} className="flex w-full min-w-0 items-end gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => {
@@ -6002,9 +6013,10 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
               <Sticker className="h-5 w-5" />
             </button>
 
-            <input
+            <textarea
               ref={composerInputRef}
-              type="text"
+              rows={1}
+              enterKeyHint="enter"
               value={draft}
               onChange={(e) => {
                 const nextVal = e.target.value;
@@ -6022,7 +6034,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
               }}
               onBlur={() => clearTypingIndicator()}
               placeholder="Mensagem"
-              className="h-10 min-w-0 flex-1 rounded-full border border-slate-200/90 bg-[#F3F7F4] px-4 text-sm text-slate-900 placeholder:text-slate-400 transition focus:border-[#0E7A34] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0E7A34]/15 sm:h-11"
+              className="min-h-[40px] max-h-32 min-w-0 flex-1 resize-none overflow-y-auto rounded-[22px] border border-slate-200/90 bg-[#F3F7F4] px-4 py-2.5 text-sm leading-5 text-slate-900 placeholder:text-slate-400 transition focus:border-[#0E7A34] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0E7A34]/15 sm:min-h-[44px]"
             />
 
             <button
@@ -6104,18 +6116,22 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
 
           <form
             onSubmit={handleConfirmSendPendingPhoto}
-            className="flex shrink-0 items-center gap-2 border-t border-white/10 bg-black/90 px-3 pt-3 pb-safe sm:px-5"
+            className="flex shrink-0 items-end gap-2 border-t border-white/10 bg-black/90 px-3 pt-3 pb-safe sm:px-5"
           >
-            <input
-              type="text"
+            <textarea
+              rows={1}
+              enterKeyHint="enter"
               value={pendingPhoto.caption}
-              onChange={(e) =>
+              onChange={(e) => {
+                const el = e.currentTarget;
+                el.style.height = 'auto';
+                el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
                 setPendingPhoto((prev) =>
                   prev ? { ...prev, caption: e.target.value } : null
-                )
-              }
+                );
+              }}
               placeholder="Adicione uma legenda..."
-              className="h-11 min-w-0 flex-1 rounded-full border border-white/20 bg-white/10 px-4 text-sm text-white placeholder:text-white/55 focus:border-emerald-400 focus:outline-none"
+              className="min-h-[44px] max-h-[120px] min-w-0 flex-1 resize-none overflow-y-auto rounded-[22px] border border-white/20 bg-white/10 px-4 py-2.5 text-sm leading-5 text-white placeholder:text-white/55 focus:border-emerald-400 focus:outline-none"
             />
             <button
               type="submit"
@@ -6185,18 +6201,22 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
 
           <form
             onSubmit={handleConfirmSendPendingVideo}
-            className="flex shrink-0 items-center gap-2 border-t border-white/10 bg-black/90 px-3 pt-3 pb-safe sm:px-5"
+            className="flex shrink-0 items-end gap-2 border-t border-white/10 bg-black/90 px-3 pt-3 pb-safe sm:px-5"
           >
-            <input
-              type="text"
+            <textarea
+              rows={1}
+              enterKeyHint="enter"
               value={pendingVideo.caption}
-              onChange={(e) =>
+              onChange={(e) => {
+                const el = e.currentTarget;
+                el.style.height = 'auto';
+                el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
                 setPendingVideo((prev) =>
                   prev ? { ...prev, caption: e.target.value } : null
-                )
-              }
+                );
+              }}
               placeholder="Adicione uma legenda para o vídeo..."
-              className="h-11 min-w-0 flex-1 rounded-full border border-white/20 bg-white/10 px-4 text-sm text-white placeholder:text-white/55 focus:border-emerald-400 focus:outline-none"
+              className="min-h-[44px] max-h-[120px] min-w-0 flex-1 resize-none overflow-y-auto rounded-[22px] border border-white/20 bg-white/10 px-4 py-2.5 text-sm leading-5 text-white placeholder:text-white/55 focus:border-emerald-400 focus:outline-none"
             />
             <button
               type="submit"
