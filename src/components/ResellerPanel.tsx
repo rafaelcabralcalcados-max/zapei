@@ -394,6 +394,8 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
   const [customerReceiptErrorByOrder, setCustomerReceiptErrorByOrder] = useState<
     Record<string, string>
   >({});
+  const [zoomReceiptUrl, setZoomReceiptUrl] = useState<string | null>(null);
+  const [brokenReceiptUrls, setBrokenReceiptUrls] = useState<Record<string, boolean>>({});
 
   // R02 Connect factory by phone & Margin Split Simulator state (isolated per connectionId)
   const [factoryPhone, setFactoryPhone] = useState('');
@@ -472,6 +474,11 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
     Boolean(activeModalCharge),
     () => setActiveModalCharge(null),
     BACK_PRIORITY.MODAL
+  );
+  useSystemBackHandler(
+    Boolean(zoomReceiptUrl),
+    () => setZoomReceiptUrl(null),
+    BACK_PRIORITY.LIGHTBOX
   );
   useSystemBackHandler(
     Boolean(reviewTarget),
@@ -2742,7 +2749,39 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
                                 Logística bloqueada até o fabricante confirmar a disponibilidade do estoque.
                               </span>
                             </div>
-                          ) : sub.status === 'dispatched' || sub.status === 'completed' ? (
+                          ) : sub.status === 'dispatched' || sub.status === 'completed' || Boolean(
+                              (
+                                sub.receiptUrl ||
+                                (sub.factoryId !== profile.uid ? order.factoryShippingReceiptUrl : '') ||
+                                (!order.factoryIds.some((fid) => fid && fid !== profile.uid) ||
+                                order.factoryDeliveryMode === 'customer_address'
+                                  ? order.shippingReceiptUrl
+                                  : '')
+                              )?.trim()
+                            ) ? (() => {
+                            const hasPartnerFactory = order.factoryIds.some(
+                              (fid) => fid && fid !== profile.uid
+                            );
+                            const isDirectOrMirrored =
+                              !hasPartnerFactory ||
+                              order.factoryDeliveryMode === 'customer_address';
+                            const effectiveReceiptUrl = (
+                              sub.receiptUrl ||
+                              (sub.factoryId !== profile.uid
+                                ? order.factoryShippingReceiptUrl
+                                : '') ||
+                              (isDirectOrMirrored ? order.shippingReceiptUrl : '') ||
+                              ''
+                            ).trim();
+                            const effectiveReceiptNote = (
+                              sub.receiptNote ||
+                              (sub.factoryId !== profile.uid
+                                ? order.factoryShippingReceiptNote
+                                : '') ||
+                              (isDirectOrMirrored ? order.shippingReceiptNote : '') ||
+                              ''
+                            ).trim();
+                            return (
                             <div className="rounded-lg bg-emerald-50 p-3 text-xs text-[#0E7A34] space-y-2">
                               <p className="text-[11px] font-bold uppercase tracking-wide text-[#0B5D27]">
                                 {sub.factoryId !== profile.uid
@@ -2753,7 +2792,7 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
                               </p>
                               <p className="font-semibold">
                                 Despachado via {sub.logisticsType} ({sub.logisticsCompany}) ·{' '}
-                                {sub.receiptNote || 'Comprovante anexado'}
+                                {effectiveReceiptNote || 'Comprovante anexado'}
                               </p>
                               {(sub.carrierDeadlineDays || sub.carrierDeadlineAtMs) && (
                                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#0D2B3E]">
@@ -2789,15 +2828,54 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
                                   )}
                                 </div>
                               )}
-                              {sub.receiptUrl && (
-                                <img
-                                  src={sub.receiptUrl}
-                                  alt="Comprovante de despacho"
-                                  className="mt-2 h-28 rounded-lg object-cover"
-                                />
+                              {effectiveReceiptUrl ? (
+                                brokenReceiptUrls[effectiveReceiptUrl] ? (
+                                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                                    Não foi possível carregar a foto do comprovante.{' '}
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setBrokenReceiptUrls((prev) => ({
+                                          ...prev,
+                                          [effectiveReceiptUrl]: false,
+                                        }))
+                                      }
+                                      className="font-bold underline"
+                                    >
+                                      Tentar novamente
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setZoomReceiptUrl(effectiveReceiptUrl)}
+                                    className="group relative mt-2 block w-full max-w-xs overflow-hidden rounded-lg border border-emerald-200 bg-white text-left"
+                                  >
+                                    <img
+                                      src={effectiveReceiptUrl}
+                                      alt="Comprovante de despacho"
+                                      onError={() =>
+                                        setBrokenReceiptUrls((prev) => ({
+                                          ...prev,
+                                          [effectiveReceiptUrl]: true,
+                                        }))
+                                      }
+                                      className="max-h-40 w-full object-contain bg-white"
+                                    />
+                                    <span className="flex items-center justify-center gap-1.5 border-t border-emerald-100 bg-white px-2.5 py-1.5 text-[11px] font-bold text-[#0D2B3E] group-hover:bg-slate-50">
+                                      <ImageIcon className="h-3.5 w-3.5" />
+                                      Ampliar comprovante
+                                    </span>
+                                  </button>
+                                )
+                              ) : (
+                                <p className="text-[11px] text-slate-600">
+                                  Despacho registrado sem imagem anexada.
+                                </p>
                               )}
                             </div>
-                          ) : (
+                            );
+                          })() : (
                             <div className="space-y-2">
                               {sub.status === 'logistics_sent' && (
                                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
@@ -3080,11 +3158,45 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
                                 {order.shippingReceiptNote || 'Comprovante enviado ao cliente final'}
                               </p>
                               {order.shippingReceiptUrl && (
-                                <img
-                                  src={order.shippingReceiptUrl}
-                                  alt="Comprovante enviado ao cliente"
-                                  className="h-28 rounded-lg border border-emerald-200 object-cover"
-                                />
+                                brokenReceiptUrls[order.shippingReceiptUrl] ? (
+                                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                                    Não foi possível carregar a foto do comprovante.{' '}
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setBrokenReceiptUrls((prev) => ({
+                                          ...prev,
+                                          [order.shippingReceiptUrl!]: false,
+                                        }))
+                                      }
+                                      className="font-bold underline"
+                                    >
+                                      Tentar novamente
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setZoomReceiptUrl(order.shippingReceiptUrl || null)}
+                                    className="group relative block w-full max-w-xs overflow-hidden rounded-lg border border-emerald-200 bg-white text-left"
+                                  >
+                                    <img
+                                      src={order.shippingReceiptUrl}
+                                      alt="Comprovante enviado ao cliente"
+                                      onError={() =>
+                                        setBrokenReceiptUrls((prev) => ({
+                                          ...prev,
+                                          [order.shippingReceiptUrl!]: true,
+                                        }))
+                                      }
+                                      className="max-h-40 w-full object-contain bg-white"
+                                    />
+                                    <span className="flex items-center justify-center gap-1.5 border-t border-emerald-100 bg-white px-2.5 py-1.5 text-[11px] font-bold text-[#0D2B3E] group-hover:bg-slate-50">
+                                      <ImageIcon className="h-3.5 w-3.5" />
+                                      Ampliar comprovante enviado
+                                    </span>
+                                  </button>
+                                )
                               )}
                             </div>
                           ) : !customerReady ? (
@@ -3140,7 +3252,7 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
                                       try {
                                         const compressed = await compressImageFileToMaxBytes(
                                           file,
-                                          260_000
+                                          240_000
                                         );
                                         setCustomerReceiptUrlByOrder((prev) => ({
                                           ...prev,
@@ -4216,6 +4328,28 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
             return res;
           }}
         />
+      )}
+
+      {zoomReceiptUrl && (
+        <div
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-black/90 p-4"
+          onClick={() => setZoomReceiptUrl(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setZoomReceiptUrl(null)}
+            className="absolute right-4 top-4 flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25"
+            aria-label="Fechar imagem ampliada"
+          >
+            <X className="h-5 w-5" />
+          </button>
+          <img
+            src={zoomReceiptUrl}
+            alt="Comprovante de envio ampliado"
+            className="max-h-[90vh] max-w-full rounded-xl object-contain"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
       )}
     </div>
   );

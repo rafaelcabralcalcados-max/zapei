@@ -306,6 +306,8 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   const [selectedProductListing, setSelectedProductListing] =
     useState<CatalogListing | null>(null);
   const [detailPhotoIdx, setDetailPhotoIdx] = useState(0);
+  const [zoomReceiptUrl, setZoomReceiptUrl] = useState<string | null>(null);
+  const [brokenReceiptUrls, setBrokenReceiptUrls] = useState<Record<string, boolean>>({});
   const detailSwipeStartXRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -348,6 +350,11 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     Boolean(reportTarget),
     () => setReportTarget(null),
     BACK_PRIORITY.MODAL + 1
+  );
+  useSystemBackHandler(
+    Boolean(zoomReceiptUrl),
+    () => setZoomReceiptUrl(null),
+    BACK_PRIORITY.LIGHTBOX
   );
 
   const anchorDiscountPct = Math.min(
@@ -2495,11 +2502,44 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                                     {customerReceiptNote || 'Comprovante anexado'}
                                   </p>
                                   {customerReceiptUrl && (
-                                    <img
-                                      src={customerReceiptUrl}
-                                      alt="Comprovante de envio"
-                                      className="h-28 rounded-lg border border-emerald-200 object-cover bg-white"
-                                    />
+                                    brokenReceiptUrls[customerReceiptUrl] ? (
+                                      <div className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900">
+                                        Não foi possível exibir a foto do comprovante.{' '}
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setBrokenReceiptUrls((prev) => ({
+                                              ...prev,
+                                              [customerReceiptUrl]: false,
+                                            }))
+                                          }
+                                          className="font-bold underline"
+                                        >
+                                          Tentar novamente
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => setZoomReceiptUrl(customerReceiptUrl)}
+                                        className="block w-full max-w-xs overflow-hidden rounded-lg border border-emerald-200 bg-white text-left"
+                                      >
+                                        <img
+                                          src={customerReceiptUrl}
+                                          alt="Comprovante de envio"
+                                          onError={() =>
+                                            setBrokenReceiptUrls((prev) => ({
+                                              ...prev,
+                                              [customerReceiptUrl]: true,
+                                            }))
+                                          }
+                                          className="max-h-36 w-full object-contain bg-white"
+                                        />
+                                        <span className="block border-t border-emerald-100 bg-white px-2.5 py-1 text-center text-[10px] font-bold text-[#0D2B3E]">
+                                          Toque para ampliar comprovante
+                                        </span>
+                                      </button>
+                                    )
                                   )}
                                 </div>
                               );
@@ -2584,11 +2624,41 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                                     </p>
                                   )}
                                 {showSubReceipts && sub.receiptUrl && (
-                                  <img
-                                    src={sub.receiptUrl}
-                                    alt="Comprovante da transportadora"
-                                    className="mt-1 h-28 rounded-lg border border-emerald-200 object-cover"
-                                  />
+                                  brokenReceiptUrls[sub.receiptUrl] ? (
+                                    <div className="mt-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900">
+                                      Não foi possível exibir a foto do comprovante.{' '}
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setBrokenReceiptUrls((prev) => ({
+                                            ...prev,
+                                            [sub.receiptUrl!]: false,
+                                          }))
+                                        }
+                                        className="font-bold underline"
+                                      >
+                                        Tentar novamente
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => setZoomReceiptUrl(sub.receiptUrl || null)}
+                                      className="mt-1 block w-full max-w-xs overflow-hidden rounded-lg border border-emerald-200 bg-white text-left"
+                                    >
+                                      <img
+                                        src={sub.receiptUrl}
+                                        alt="Comprovante da transportadora"
+                                        onError={() =>
+                                          setBrokenReceiptUrls((prev) => ({
+                                            ...prev,
+                                            [sub.receiptUrl!]: true,
+                                          }))
+                                        }
+                                        className="max-h-36 w-full object-contain bg-white"
+                                      />
+                                    </button>
+                                  )
                                 )}
                               </div>
                             ))}
@@ -3279,6 +3349,28 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
             return res;
           }}
         />
+      )}
+
+      {zoomReceiptUrl && (
+        <div
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-black/90 p-4"
+          onClick={() => setZoomReceiptUrl(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setZoomReceiptUrl(null)}
+            className="absolute right-4 top-4 flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25"
+            aria-label="Fechar imagem ampliada"
+          >
+            <X className="h-5 w-5" />
+          </button>
+          <img
+            src={zoomReceiptUrl}
+            alt="Comprovante de envio ampliado"
+            className="max-h-[90vh] max-w-full rounded-xl object-contain"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
       )}
     </div>
   );

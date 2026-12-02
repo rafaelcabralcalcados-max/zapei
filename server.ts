@@ -967,7 +967,16 @@ async function resolveSenderAvatarForPush(
 
 async function startServer(): Promise<void> {
   const app = express();
-  app.use(express.json({ limit: '64kb' }));
+  const standardJsonParser = express.json({ limit: '64kb' });
+  const shippingProofJsonParser = express.json({ limit: '600kb' });
+  app.use('/api/orders/:orderId/shipping-proof', shippingProofJsonParser);
+  app.use((req, res, next) => {
+    if (/^\/api\/orders\/[^/]+\/shipping-proof$/.test(req.path)) {
+      next();
+      return;
+    }
+    standardJsonParser(req, res, next);
+  });
 
   // 1. Public VAPID Key for browser PushManager.subscribe()
   app.get('/api/push/vapid-public-key', (_req, res) => {

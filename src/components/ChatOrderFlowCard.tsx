@@ -179,10 +179,12 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
   const [justSavedFactoryDelivery, setJustSavedFactoryDelivery] = useState(false);
   const [receiptNoteDraft, setReceiptNoteDraft] = useState('');
   const [receiptPreviewUrl, setReceiptPreviewUrl] = useState<string | null>(null);
+  const [receiptError, setReceiptError] = useState('');
   const [compressingReceipt, setCompressingReceipt] = useState(false);
   const [submittingReceipt, setSubmittingReceipt] = useState(false);
   const [confirmingDelivery, setConfirmingDelivery] = useState(false);
   const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
+  const [brokenReceiptUrls, setBrokenReceiptUrls] = useState<Record<string, boolean>>({});
   const receiptFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const isBuyer = Boolean(order && order.buyerId === myUid);
@@ -385,16 +387,21 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
       );
       return;
     }
-    if (!file.type.startsWith('image/')) {
-      onNotify?.('Envie uma imagem (JPG, PNG ou WebP) do comprovante de envio.');
+    if (file.type && !file.type.startsWith('image/')) {
+      const msgText = 'Envie uma imagem (JPG, PNG ou WebP) do comprovante de envio.';
+      setReceiptError(msgText);
+      onNotify?.(msgText);
       return;
     }
+    setReceiptError('');
     setCompressingReceipt(true);
     try {
-      const compressed = await compressImageFileToMaxBytes(file, 260_000);
+      const compressed = await compressImageFileToMaxBytes(file, 240_000);
       setReceiptPreviewUrl(compressed);
     } catch {
-      onNotify?.('Não foi possível preparar a imagem do comprovante. Tente outra foto.');
+      const msgText = 'Não foi possível preparar a imagem do comprovante. Tente outra foto.';
+      setReceiptError(msgText);
+      onNotify?.(msgText);
     } finally {
       setCompressingReceipt(false);
     }
@@ -521,6 +528,7 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
       onNotify?.('Anexe a imagem/foto do comprovante de envio para marcar como Enviado.');
       return;
     }
+    setReceiptError('');
     setSubmittingReceipt(true);
     try {
       await onSubmitShippingReceipt(order, {
@@ -530,6 +538,13 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
       });
       setReceiptNoteDraft('');
       setReceiptPreviewUrl(null);
+    } catch (err) {
+      const msgText =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Não foi possível enviar a foto do comprovante. Tente novamente.';
+      setReceiptError(msgText);
+      onNotify?.(msgText);
     } finally {
       setSubmittingReceipt(false);
     }
@@ -1453,22 +1468,50 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
                           {factoryReceiptNote}
                         </p>
                       )}
-                      {factoryReceiptUrl && (
-                        <button
-                          type="button"
-                          onClick={() => setLightboxImageUrl(factoryReceiptUrl)}
-                          className="group relative block w-full overflow-hidden rounded-lg border border-slate-200 bg-slate-100"
-                        >
-                          <img
-                            src={factoryReceiptUrl}
-                            alt="Comprovante do anunciante para o revendedor"
-                            className="max-h-32 w-full object-cover transition group-hover:opacity-95"
-                            loading="lazy"
-                          />
-                          <span className="absolute bottom-1.5 right-1.5 rounded-md bg-slate-900/75 px-2 py-0.5 text-[10px] font-semibold text-white">
-                            Ampliar comprovante do anunciante
-                          </span>
-                        </button>
+                      {factoryReceiptUrl ? (
+                        brokenReceiptUrls[factoryReceiptUrl] ? (
+                          <div className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[10px] text-amber-900">
+                            Não foi possível carregar a foto do comprovante.{' '}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setBrokenReceiptUrls((prev) => ({
+                                  ...prev,
+                                  [factoryReceiptUrl]: false,
+                                }))
+                              }
+                              className="font-bold underline"
+                            >
+                              Tentar novamente
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setLightboxImageUrl(factoryReceiptUrl)}
+                            className="group relative block w-full overflow-hidden rounded-lg border border-slate-200 bg-white"
+                          >
+                            <img
+                              src={factoryReceiptUrl}
+                              alt="Comprovante do anunciante para o revendedor"
+                              onError={() =>
+                                setBrokenReceiptUrls((prev) => ({
+                                  ...prev,
+                                  [factoryReceiptUrl]: true,
+                                }))
+                              }
+                              className="max-h-36 w-full object-contain bg-white transition group-hover:opacity-95"
+                              loading="lazy"
+                            />
+                            <span className="flex items-center justify-center border-t border-slate-100 bg-white px-2 py-1 text-[10px] font-semibold text-[#0D2B3E]">
+                              Ampliar comprovante do anunciante
+                            </span>
+                          </button>
+                        )
+                      ) : (
+                        <p className="text-[10px] text-slate-500">
+                          Despacho registrado sem foto anexada.
+                        </p>
                       )}
                     </div>
                   ) : (
@@ -1518,22 +1561,50 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
                           {customerReceiptNote}
                         </p>
                       )}
-                      {customerReceiptUrl && (
-                        <button
-                          type="button"
-                          onClick={() => setLightboxImageUrl(customerReceiptUrl)}
-                          className="group relative block w-full overflow-hidden rounded-lg border border-slate-200 bg-slate-100"
-                        >
-                          <img
-                            src={customerReceiptUrl}
-                            alt="Comprovante enviado ao cliente final"
-                            className="max-h-36 w-full object-cover transition group-hover:opacity-95"
-                            loading="lazy"
-                          />
-                          <span className="absolute bottom-1.5 right-1.5 rounded-md bg-slate-900/75 px-2 py-0.5 text-[10px] font-semibold text-white">
-                            Ampliar comprovante do cliente
-                          </span>
-                        </button>
+                      {customerReceiptUrl ? (
+                        brokenReceiptUrls[customerReceiptUrl] ? (
+                          <div className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[10px] text-amber-900">
+                            Não foi possível carregar a foto do comprovante.{' '}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setBrokenReceiptUrls((prev) => ({
+                                  ...prev,
+                                  [customerReceiptUrl]: false,
+                                }))
+                              }
+                              className="font-bold underline"
+                            >
+                              Tentar novamente
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setLightboxImageUrl(customerReceiptUrl)}
+                            className="group relative block w-full overflow-hidden rounded-lg border border-slate-200 bg-white"
+                          >
+                            <img
+                              src={customerReceiptUrl}
+                              alt="Comprovante enviado ao cliente final"
+                              onError={() =>
+                                setBrokenReceiptUrls((prev) => ({
+                                  ...prev,
+                                  [customerReceiptUrl]: true,
+                                }))
+                              }
+                              className="max-h-36 w-full object-contain bg-white transition group-hover:opacity-95"
+                              loading="lazy"
+                            />
+                            <span className="flex items-center justify-center border-t border-slate-100 bg-white px-2 py-1 text-[10px] font-semibold text-[#0D2B3E]">
+                              Ampliar comprovante do cliente
+                            </span>
+                          </button>
+                        )
+                      ) : (
+                        <p className="text-[10px] text-slate-500">
+                          Comprovante registrado sem foto anexada.
+                        </p>
                       )}
                     </div>
                   ) : !canUploadCustomerProof ? (
@@ -1598,6 +1669,11 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
                             : 'Anexar comprovante para o cliente *'}
                         </button>
                       )}
+                      {receiptError && (
+                        <p className="rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-semibold text-rose-700">
+                          {receiptError}
+                        </p>
+                      )}
                       <button
                         type="button"
                         disabled={submittingReceipt || compressingReceipt || !receiptPreviewUrl}
@@ -1646,22 +1722,50 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
                           {activeReceiptNote}
                         </p>
                       )}
-                      {activeReceiptUrl && (
-                        <button
-                          type="button"
-                          onClick={() => setLightboxImageUrl(activeReceiptUrl)}
-                          className="group relative block w-full overflow-hidden rounded-lg border border-slate-200 bg-slate-100"
-                        >
-                          <img
-                            src={activeReceiptUrl}
-                            alt="Imagem do comprovante de envio"
-                            className="max-h-36 w-full object-cover transition group-hover:opacity-95"
-                            loading="lazy"
-                          />
-                          <span className="absolute bottom-1.5 right-1.5 rounded-md bg-slate-900/75 px-2 py-0.5 text-[10px] font-semibold text-white">
-                            Ampliar comprovante
-                          </span>
-                        </button>
+                      {activeReceiptUrl ? (
+                        brokenReceiptUrls[activeReceiptUrl] ? (
+                          <div className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[10px] text-amber-900">
+                            Não foi possível carregar a foto do comprovante.{' '}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setBrokenReceiptUrls((prev) => ({
+                                  ...prev,
+                                  [activeReceiptUrl]: false,
+                                }))
+                              }
+                              className="font-bold underline"
+                            >
+                              Tentar novamente
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setLightboxImageUrl(activeReceiptUrl)}
+                            className="group relative block w-full overflow-hidden rounded-lg border border-slate-200 bg-white"
+                          >
+                            <img
+                              src={activeReceiptUrl}
+                              alt="Imagem do comprovante de envio"
+                              onError={() =>
+                                setBrokenReceiptUrls((prev) => ({
+                                  ...prev,
+                                  [activeReceiptUrl]: true,
+                                }))
+                              }
+                              className="max-h-40 w-full object-contain bg-white transition group-hover:opacity-95"
+                              loading="lazy"
+                            />
+                            <span className="flex items-center justify-center border-t border-slate-100 bg-white px-2 py-1 text-[10px] font-semibold text-[#0D2B3E]">
+                              Ampliar comprovante
+                            </span>
+                          </button>
+                        )
+                      ) : (
+                        <p className="text-[10px] text-slate-500">
+                          Comprovante registrado sem foto anexada.
+                        </p>
                       )}
                     </div>
 
@@ -1823,6 +1927,12 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
                       ? 'Preparando imagem...'
                       : 'Anexar imagem/comprovante de envio *'}
                   </button>
+                )}
+
+                {receiptError && (
+                  <p className="rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-semibold text-rose-700">
+                    {receiptError}
+                  </p>
                 )}
 
                 <button

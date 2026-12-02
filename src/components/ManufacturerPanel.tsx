@@ -11,6 +11,7 @@ import {
   Factory,
   HelpCircle,
   History,
+  Image as ImageIcon,
   Images,
   MapPin,
   Minus,
@@ -170,7 +171,7 @@ interface ManufacturerPanelProps {
     receiptNote: string,
     receiptUrl?: string,
     carrierDeadlineDays?: number
-  ) => Promise<void>;
+  ) => Promise<boolean | void>;
   onExtendCarrierDeadline?: (
     order: MixedOrder | undefined,
     sub: SubOrder
@@ -774,6 +775,11 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
   // F05 Dispatch receipt drafts keyed by subOrderId
   const [receiptNotes, setReceiptNotes] = useState<Record<string, string>>({});
   const [receiptImages, setReceiptImages] = useState<Record<string, string>>({});
+  const [receiptErrorsBySub, setReceiptErrorsBySub] = useState<Record<string, string>>({});
+  const [compressingReceiptSubId, setCompressingReceiptSubId] = useState<string | null>(null);
+  const [dispatchingSubId, setDispatchingSubId] = useState<string | null>(null);
+  const [zoomReceiptUrl, setZoomReceiptUrl] = useState<string | null>(null);
+  const [brokenReceiptUrls, setBrokenReceiptUrls] = useState<Record<string, boolean>>({});
   const [dispatchDeadlineDays, setDispatchDeadlineDays] = useState<Record<string, string>>({});
   const [extendingSubId, setExtendingSubId] = useState<string | null>(null);
 
@@ -1260,11 +1266,23 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    if (file.type && !file.type.startsWith('image/')) {
+      const msg = 'Selecione uma imagem válida (JPG, PNG ou WebP).';
+      setReceiptErrorsBySub((prev) => ({ ...prev, [subOrderId]: msg }));
+      setFeedback(msg);
+      return;
+    }
+    setReceiptErrorsBySub((prev) => ({ ...prev, [subOrderId]: '' }));
+    setCompressingReceiptSubId(subOrderId);
     try {
-      const compressed = await compressImageFileToDataUrl(file, 800, 0.7);
+      const compressed = await compressImageFileToMaxBytes(file, 240_000);
       setReceiptImages((prev) => ({ ...prev, [subOrderId]: compressed }));
     } catch {
-      setFeedback('Não foi possível ler a foto do comprovante.');
+      const msg = 'Não foi possível preparar a foto do comprovante. Tente outra imagem.';
+      setReceiptErrorsBySub((prev) => ({ ...prev, [subOrderId]: msg }));
+      setFeedback(msg);
+    } finally {
+      setCompressingReceiptSubId((cur) => (cur === subOrderId ? null : cur));
     }
   };
 
@@ -3192,135 +3210,267 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                   </div>
                 )}
 
-                {sub.status === 'dispatched' ? (
-                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-[#0E7A34] space-y-2">
-                    <p className="font-semibold">
-                      {linkedOrder && linkedOrder.resellerId !== profile.uid
-                        ? linkedOrder.factoryDeliveryMode === 'customer_address'
-                          ? 'Despacho concluído (Espelhado p/ revendedor e cliente final)'
-                          : 'Despacho concluído para o revendedor'
-                        : 'Despacho concluído'}{' '}
-                      · {sub.receiptNote || 'Comprovante anexado'}
-                    </p>
-                    {(sub.carrierDeadlineDays || sub.carrierDeadlineAtMs) && !sub.logisticsAddress && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#0D2B3E]">
-                        <span className="inline-flex items-center gap-1.5 font-medium">
-                          <CalendarClock className="h-3.5 w-3.5" />
-                          {formatCarrierDeadlineSummary({
-                            deadlineDays: sub.carrierDeadlineDays,
-                            deadlineAtMs: sub.carrierDeadlineAtMs,
-                            extensions: sub.carrierDeadlineExtensions,
-                            nowMs,
-                          })}
-                        </span>
-                        {onExtendCarrierDeadline && (
-                          <button
-                            type="button"
-                            disabled={extendingSubId === sub.id}
-                            onClick={async () => {
-                              setExtendingSubId(sub.id);
-                              try {
-                                await onExtendCarrierDeadline(linkedOrder, sub);
-                                setFeedback(
-                                  `Prazo da transportadora do subpedido ${sub.subOrderCode} prorrogado em +5 dias.`
-                                );
-                              } finally {
-                                setExtendingSubId(null);
-                              }
-                            }}
-                            className="inline-flex h-7 items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
-                          >
-                            <Clock className="h-3 w-3" />
-                            {extendingSubId === sub.id ? 'Prorrogando...' : '+5 dias (Prorrogar)'}
-                          </button>
+                {(() => {
+                  const isPartnerResellerOrder = Boolean(
+                    linkedOrder && linkedOrder.resellerId !== profile.uid
+                  );
+                  const isDirectOrMirroredToCustomer =
+                    !isPartnerResellerOrder ||
+                    linkedOrder?.factoryDeliveryMode === 'customer_address';
+                  const savedReceiptUrl = (
+                    sub.receiptUrl ||
+                    (isPartnerResellerOrder ? linkedOrder?.factoryShippingReceiptUrl : '') ||
+                    (isDirectOrMirroredToCustomer ? linkedOrder?.shippingReceiptUrl : '') ||
+                    ''
+                  ).trim();
+                  const savedReceiptNote = (
+                    sub.receiptNote ||
+                    (isPartnerResellerOrder ? linkedOrder?.factoryShippingReceiptNote : '') ||
+                    (isDirectOrMirroredToCustomer ? linkedOrder?.shippingReceiptNote : '') ||
+                    ''
+                  ).trim();
+                  const isDispatchedOrCompleted =
+                    sub.status === 'dispatched' ||
+                    sub.status === 'completed' ||
+                    Boolean(savedReceiptUrl);
+
+                  if (isDispatchedOrCompleted) {
+                    return (
+                      <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-[#0E7A34] space-y-2">
+                        <p className="font-semibold">
+                          {linkedOrder && linkedOrder.resellerId !== profile.uid
+                            ? linkedOrder.factoryDeliveryMode === 'customer_address'
+                              ? 'Despacho concluído (Espelhado p/ revendedor e cliente final)'
+                              : 'Despacho concluído para o revendedor'
+                            : 'Despacho concluído'}{' '}
+                          · {savedReceiptNote || 'Comprovante anexado'}
+                        </p>
+                        {(sub.carrierDeadlineDays || sub.carrierDeadlineAtMs) && !sub.logisticsAddress && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#0D2B3E]">
+                            <span className="inline-flex items-center gap-1.5 font-medium">
+                              <CalendarClock className="h-3.5 w-3.5" />
+                              {formatCarrierDeadlineSummary({
+                                deadlineDays: sub.carrierDeadlineDays,
+                                deadlineAtMs: sub.carrierDeadlineAtMs,
+                                extensions: sub.carrierDeadlineExtensions,
+                                nowMs,
+                              })}
+                            </span>
+                            {sub.status === 'dispatched' && onExtendCarrierDeadline && (
+                              <button
+                                type="button"
+                                disabled={extendingSubId === sub.id}
+                                onClick={async () => {
+                                  setExtendingSubId(sub.id);
+                                  try {
+                                    await onExtendCarrierDeadline(linkedOrder, sub);
+                                    setFeedback(
+                                      `Prazo da transportadora do subpedido ${sub.subOrderCode} prorrogado em +5 dias.`
+                                    );
+                                  } finally {
+                                    setExtendingSubId(null);
+                                  }
+                                }}
+                                className="inline-flex h-7 items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                              >
+                                <Clock className="h-3 w-3" />
+                                {extendingSubId === sub.id ? 'Prorrogando...' : '+5 dias (Prorrogar)'}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                        {savedReceiptUrl ? (
+                          brokenReceiptUrls[savedReceiptUrl] ? (
+                            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                              Não foi possível exibir a imagem do comprovante neste aparelho.{' '}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setBrokenReceiptUrls((prev) => ({
+                                    ...prev,
+                                    [savedReceiptUrl]: false,
+                                  }))
+                                }
+                                className="font-bold underline"
+                              >
+                                Tentar novamente
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setZoomReceiptUrl(savedReceiptUrl)}
+                              className="group relative block w-full max-w-xs overflow-hidden rounded-lg border border-emerald-200 bg-white text-left"
+                            >
+                              <img
+                                src={savedReceiptUrl}
+                                alt="Canhoto de entrega"
+                                onError={() =>
+                                  setBrokenReceiptUrls((prev) => ({
+                                    ...prev,
+                                    [savedReceiptUrl]: true,
+                                  }))
+                                }
+                                className="max-h-44 w-full object-contain bg-white"
+                              />
+                              <span className="flex items-center justify-center gap-1.5 border-t border-emerald-100 bg-white px-2.5 py-1.5 text-[11px] font-bold text-[#0D2B3E] group-hover:bg-slate-50">
+                                <ImageIcon className="h-3.5 w-3.5" />
+                                Ampliar foto do comprovante
+                              </span>
+                            </button>
+                          )
+                        ) : (
+                          <p className="text-[11px] text-slate-600">
+                            Despacho registrado sem foto anexada.
+                          </p>
                         )}
                       </div>
-                    )}
-                    {sub.receiptUrl && (
-                      <img
-                        src={sub.receiptUrl}
-                        alt="Canhoto de entrega"
-                        className="h-36 rounded-lg object-cover border border-emerald-200"
-                      />
-                    )}
-                  </div>
-                ) : (
-                  <div className="space-y-3 border-t border-slate-100 pt-3">
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                      <input
-                        type="text"
-                        value={receiptNotes[sub.id] ?? ''}
-                        onChange={(e) =>
-                          setReceiptNotes((prev) => ({
-                            ...prev,
-                            [sub.id]: e.target.value,
-                          }))
-                        }
-                        placeholder="Observação / Nº do conhecimento ou canhoto"
-                        className="h-10 rounded-xl border border-slate-200 px-3 text-xs focus:border-[#0E7A34] focus:outline-none"
-                      />
+                    );
+                  }
 
-                      <input
-                        type="number"
-                        min="1"
-                        max="180"
-                        value={
-                          dispatchDeadlineDays[sub.id] ??
-                          (sub.carrierDeadlineDays ? String(sub.carrierDeadlineDays) : '')
-                        }
-                        onChange={(e) =>
-                          setDispatchDeadlineDays((prev) => ({
-                            ...prev,
-                            [sub.id]: e.target.value,
-                          }))
-                        }
-                        placeholder={
-                          sub.carrierDeadlineDays
-                            ? `Prazo: ${sub.carrierDeadlineDays} dias`
-                            : 'Prazo transportadora (dias)'
-                        }
-                        className="h-10 rounded-xl border border-slate-200 px-3 font-mono text-xs focus:border-[#0E7A34] focus:outline-none"
-                      />
-
-                      <label className="flex h-10 cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 text-xs font-semibold text-slate-700 hover:border-[#0E7A34]">
-                        <Camera className="h-4 w-4" />
-                        <span>
-                          {receiptImages[sub.id]
-                            ? 'Foto do canhoto anexada'
-                            : 'Anexar foto do canhoto'}
-                        </span>
+                  return (
+                    <div className="space-y-3 border-t border-slate-100 pt-3">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                         <input
-                          type="file"
-                          accept="image/*"
-                          onChange={(e) => void handleReceiptPhotoUpload(sub.id, e)}
-                          className="hidden"
+                          type="text"
+                          value={receiptNotes[sub.id] ?? ''}
+                          onChange={(e) =>
+                            setReceiptNotes((prev) => ({
+                              ...prev,
+                              [sub.id]: e.target.value,
+                            }))
+                          }
+                          placeholder="Observação / Nº do conhecimento ou canhoto"
+                          className="h-10 rounded-xl border border-slate-200 px-3 text-xs focus:border-[#0E7A34] focus:outline-none"
                         />
-                      </label>
-                    </div>
 
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const rawDays =
-                          dispatchDeadlineDays[sub.id] ??
-                          (sub.carrierDeadlineDays ? String(sub.carrierDeadlineDays) : '');
-                        const parsedDays = rawDays.trim()
-                          ? Math.min(180, Math.max(1, Math.round(Number(rawDays) || 7)))
-                          : undefined;
-                        await onDispatchSubOrder(
-                          sub,
-                          receiptNotes[sub.id]?.trim() || 'Mercadoria despachada',
-                          receiptImages[sub.id],
-                          parsedDays
-                        );
-                        setFeedback(`Subpedido ${sub.subOrderCode} marcado como despachado.`);
-                      }}
-                      className="h-10 w-full rounded-xl bg-[#0D2B3E] text-xs font-semibold text-white hover:bg-[#143d57]"
-                    >
-                      Confirmar Despacho e Enviar Comprovante
-                    </button>
-                  </div>
-                )}
+                        <input
+                          type="number"
+                          min="1"
+                          max="180"
+                          value={
+                            dispatchDeadlineDays[sub.id] ??
+                            (sub.carrierDeadlineDays ? String(sub.carrierDeadlineDays) : '')
+                          }
+                          onChange={(e) =>
+                            setDispatchDeadlineDays((prev) => ({
+                              ...prev,
+                              [sub.id]: e.target.value,
+                            }))
+                          }
+                          placeholder={
+                            sub.carrierDeadlineDays
+                              ? `Prazo: ${sub.carrierDeadlineDays} dias`
+                              : 'Prazo transportadora (dias)'
+                          }
+                          className="h-10 rounded-xl border border-slate-200 px-3 font-mono text-xs focus:border-[#0E7A34] focus:outline-none"
+                        />
+
+                        <label className="flex h-10 cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 text-xs font-semibold text-slate-700 hover:border-[#0E7A34]">
+                          <Camera className="h-4 w-4" />
+                          <span>
+                            {compressingReceiptSubId === sub.id
+                              ? 'Preparando foto...'
+                              : receiptImages[sub.id]
+                                ? 'Trocar foto do canhoto'
+                                : 'Anexar foto do canhoto'}
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            disabled={compressingReceiptSubId === sub.id}
+                            onChange={(e) => void handleReceiptPhotoUpload(sub.id, e)}
+                            className="hidden"
+                          />
+                        </label>
+                      </div>
+
+                      {receiptImages[sub.id] && (
+                        <div className="relative inline-block overflow-hidden rounded-xl border border-emerald-200 bg-white">
+                          <img
+                            src={receiptImages[sub.id]}
+                            alt="Prévia do comprovante"
+                            className="max-h-36 max-w-xs object-contain bg-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setReceiptImages((prev) => {
+                                const next = { ...prev };
+                                delete next[sub.id];
+                                return next;
+                              })
+                            }
+                            className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-slate-900/75 text-white hover:bg-slate-900"
+                            aria-label="Remover foto do comprovante"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      )}
+
+                      {receiptErrorsBySub[sub.id] && (
+                        <p className="text-[11px] font-semibold text-rose-600">
+                          {receiptErrorsBySub[sub.id]}
+                        </p>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={
+                          dispatchingSubId === sub.id || compressingReceiptSubId === sub.id
+                        }
+                        onClick={async () => {
+                          const rawDays =
+                            dispatchDeadlineDays[sub.id] ??
+                            (sub.carrierDeadlineDays ? String(sub.carrierDeadlineDays) : '');
+                          const parsedDays = rawDays.trim()
+                            ? Math.min(180, Math.max(1, Math.round(Number(rawDays) || 7)))
+                            : undefined;
+                          setDispatchingSubId(sub.id);
+                          setReceiptErrorsBySub((prev) => ({ ...prev, [sub.id]: '' }));
+                          try {
+                            const ok = await onDispatchSubOrder(
+                              sub,
+                              receiptNotes[sub.id]?.trim() || 'Mercadoria despachada',
+                              receiptImages[sub.id],
+                              parsedDays
+                            );
+                            if (ok !== false) {
+                              setReceiptImages((prev) => {
+                                const next = { ...prev };
+                                delete next[sub.id];
+                                return next;
+                              });
+                              setReceiptNotes((prev) => {
+                                const next = { ...prev };
+                                delete next[sub.id];
+                                return next;
+                              });
+                              setFeedback(
+                                `Subpedido ${sub.subOrderCode} marcado como despachado.`
+                              );
+                            }
+                          } catch (err) {
+                            const msg =
+                              err instanceof Error
+                                ? err.message
+                                : 'Não foi possível enviar o comprovante. Tente novamente.';
+                            setReceiptErrorsBySub((prev) => ({ ...prev, [sub.id]: msg }));
+                            setFeedback(msg);
+                          } finally {
+                            setDispatchingSubId((cur) => (cur === sub.id ? null : cur));
+                          }
+                        }}
+                        className="h-10 w-full rounded-xl bg-[#0D2B3E] text-xs font-semibold text-white hover:bg-[#143d57] disabled:opacity-50"
+                      >
+                        {dispatchingSubId === sub.id
+                          ? 'Enviando comprovante...'
+                          : 'Confirmar Despacho e Enviar Comprovante'}
+                      </button>
+                    </div>
+                  );
+                })()}
 
                 {(linkedOrder?.orderAgreementHistory?.length ?? 0) > 0 && (
                   <div className="rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-[11px] text-slate-600">
@@ -4014,6 +4164,28 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
               </div>
             </section>
           )}
+        </div>
+      )}
+
+      {zoomReceiptUrl && (
+        <div
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-black/90 p-4"
+          onClick={() => setZoomReceiptUrl(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setZoomReceiptUrl(null)}
+            className="absolute right-4 top-4 flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25"
+            aria-label="Fechar imagem ampliada"
+          >
+            <X className="h-5 w-5" />
+          </button>
+          <img
+            src={zoomReceiptUrl}
+            alt="Comprovante de envio ampliado"
+            className="max-h-[90vh] max-w-full rounded-xl object-contain"
+            onClick={(e) => e.stopPropagation()}
+          />
         </div>
       )}
     </div>

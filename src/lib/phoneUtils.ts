@@ -275,31 +275,70 @@ export async function compressImageFileToDataUrl(
   maxDimension = 960,
   quality = 0.78
 ): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const objectUrl = URL.createObjectURL(file);
-    const img = new Image();
-    img.onerror = () => {
-      URL.revokeObjectURL(objectUrl);
-      reject(new Error('Formato de imagem inválido.'));
-    };
-    img.onload = () => {
-      URL.revokeObjectURL(objectUrl);
-      let { width, height } = img;
-      if (width > maxDimension || height > maxDimension) {
-        if (width >= height) {
-          height = Math.max(1, Math.round((height * maxDimension) / width));
-          width = maxDimension;
-        } else {
-          width = Math.max(1, Math.round((width * maxDimension) / height));
-          height = maxDimension;
-        }
+  const loadImageSrc = (): Promise<{ src: string; revoke?: () => void }> =>
+    new Promise((resolve, reject) => {
+      try {
+        const objectUrl = URL.createObjectURL(file);
+        resolve({ src: objectUrl, revoke: () => URL.revokeObjectURL(objectUrl) });
+      } catch {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('Formato de imagem inválido.'));
+        reader.onload = () => {
+          if (typeof reader.result === 'string' && reader.result) {
+            resolve({ src: reader.result });
+          } else {
+            reject(new Error('Formato de imagem inválido.'));
+          }
+        };
+        reader.readAsDataURL(file);
       }
-      const canvas = drawImageHighQuality(img, width, height);
-      const dataUrl = canvas.toDataURL('image/jpeg', quality);
-      resolve(dataUrl);
-    };
-    img.src = objectUrl;
-  });
+    });
+
+  const renderFromSrc = (src: string, revoke?: () => void): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onerror = () => {
+        revoke?.();
+        reject(new Error('Formato de imagem inválido.'));
+      };
+      img.onload = () => {
+        revoke?.();
+        let { width, height } = img;
+        if (!width || !height) {
+          reject(new Error('Dimensões de imagem inválidas.'));
+          return;
+        }
+        if (width > maxDimension || height > maxDimension) {
+          if (width >= height) {
+            height = Math.max(1, Math.round((height * maxDimension) / width));
+            width = maxDimension;
+          } else {
+            width = Math.max(1, Math.round((width * maxDimension) / height));
+            height = maxDimension;
+          }
+        }
+        const canvas = drawImageHighQuality(img, width, height);
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        resolve(dataUrl);
+      };
+      img.src = src;
+    });
+
+  const primary = await loadImageSrc();
+  try {
+    return await renderFromSrc(primary.src, primary.revoke);
+  } catch (err) {
+    if (!primary.revoke) throw err;
+    // Retry via FileReader if blob object URL fails in WebView
+    const fallbackSrc = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(err);
+      reader.onload = () =>
+        typeof reader.result === 'string' && reader.result ? resolve(reader.result) : reject(err);
+      reader.readAsDataURL(file);
+    });
+    return renderFromSrc(fallbackSrc);
+  }
 }
 
 /**
@@ -331,18 +370,21 @@ export async function compressAvatarImageHD(
 
 /**
  * Iteratively compresses an image File until its base64 Data URL fits safely inside
- * Firestore's field size limit (default 320,000 chars < 350,000 limit).
+ * Firestore's field size limit and local cache limits (default 240,000 chars < 350,000 limit).
  */
 export async function compressImageFileToMaxBytes(
   file: File,
-  maxDataUrlChars = 320000
+  maxDataUrlChars = 240000
 ): Promise<string> {
   const attempts: Array<[number, number]> = [
-    [960, 0.8],
-    [840, 0.74],
-    [680, 0.66],
-    [540, 0.58],
-    [420, 0.5],
+    [960, 0.78],
+    [840, 0.72],
+    [680, 0.64],
+    [540, 0.56],
+    [420, 0.48],
+    [340, 0.42],
+    [280, 0.36],
+    [220, 0.3],
   ];
   let lastResult = '';
   for (const [dim, q] of attempts) {

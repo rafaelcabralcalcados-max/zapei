@@ -206,17 +206,17 @@ export async function writeCachedOrdersSnapshot(
       const compactOrders = orders.slice(0, 50).map((o) => ({
         ...o,
         shippingReceiptUrl:
-          o.shippingReceiptUrl && o.shippingReceiptUrl.length > 260000
+          o.shippingReceiptUrl && o.shippingReceiptUrl.length > 350000
             ? undefined
             : o.shippingReceiptUrl,
         factoryShippingReceiptUrl:
-          o.factoryShippingReceiptUrl && o.factoryShippingReceiptUrl.length > 260000
+          o.factoryShippingReceiptUrl && o.factoryShippingReceiptUrl.length > 350000
             ? undefined
             : o.factoryShippingReceiptUrl,
         subOrders: o.subOrders.map((s) => ({
           ...s,
           receiptUrl:
-            s.receiptUrl && s.receiptUrl.length > 260000 ? undefined : s.receiptUrl,
+            s.receiptUrl && s.receiptUrl.length > 350000 ? undefined : s.receiptUrl,
         })),
       }));
       const tx = db.transaction(STORE_ORDERS, 'readwrite');

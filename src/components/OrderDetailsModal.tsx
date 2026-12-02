@@ -98,6 +98,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
   const [receiptPreviewUrl, setReceiptPreviewUrl] = useState<string | null>(null);
   const [receiptError, setReceiptError] = useState('');
   const [compressingReceipt, setCompressingReceipt] = useState(false);
+  const [brokenReceiptUrls, setBrokenReceiptUrls] = useState<Record<string, boolean>>({});
   const receiptFileInputRef = useRef<HTMLInputElement | null>(null);
 
   React.useEffect(() => {
@@ -1012,22 +1013,50 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                             {formatDateTimeMs(order.factoryShippingDispatchedAtMs)}
                           </p>
                         )}
-                        {factoryReceiptUrl && (
-                          <button
-                            type="button"
-                            onClick={() => setZoomReceiptUrl(factoryReceiptUrl)}
-                            className="group relative block w-full overflow-hidden rounded-xl border border-slate-200 bg-white text-left"
-                          >
-                            <img
-                              src={factoryReceiptUrl}
-                              alt="Comprovante do anunciante para o revendedor"
-                              className="max-h-48 w-full object-contain bg-white"
-                            />
-                            <span className="flex items-center justify-center gap-1.5 border-t border-slate-100 bg-white px-3 py-1.5 text-[11px] font-bold text-[#0D2B3E] group-hover:bg-slate-50">
-                              <ImageIcon className="h-3.5 w-3.5" />
-                              Ampliar comprovante do anunciante
-                            </span>
-                          </button>
+                        {factoryReceiptUrl ? (
+                          brokenReceiptUrls[factoryReceiptUrl] ? (
+                            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                              Não foi possível carregar a foto do comprovante.{' '}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setBrokenReceiptUrls((prev) => ({
+                                    ...prev,
+                                    [factoryReceiptUrl]: false,
+                                  }))
+                                }
+                                className="font-bold underline"
+                              >
+                                Tentar novamente
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setZoomReceiptUrl(factoryReceiptUrl)}
+                              className="group relative block w-full overflow-hidden rounded-xl border border-slate-200 bg-white text-left"
+                            >
+                              <img
+                                src={factoryReceiptUrl}
+                                alt="Comprovante do anunciante para o revendedor"
+                                onError={() =>
+                                  setBrokenReceiptUrls((prev) => ({
+                                    ...prev,
+                                    [factoryReceiptUrl]: true,
+                                  }))
+                                }
+                                className="max-h-48 w-full object-contain bg-white"
+                              />
+                              <span className="flex items-center justify-center gap-1.5 border-t border-slate-100 bg-white px-3 py-1.5 text-[11px] font-bold text-[#0D2B3E] group-hover:bg-slate-50">
+                                <ImageIcon className="h-3.5 w-3.5" />
+                                Ampliar comprovante do anunciante
+                              </span>
+                            </button>
+                          )
+                        ) : (
+                          <p className="text-[11px] text-slate-500">
+                            Despacho registrado sem foto anexada.
+                          </p>
                         )}
                       </div>
                     ) : (
@@ -1068,22 +1097,50 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                             Enviado ao cliente em {formatDateTimeMs(order.shippingDispatchedAtMs)}
                           </p>
                         )}
-                        {customerReceiptUrl && (
-                          <button
-                            type="button"
-                            onClick={() => setZoomReceiptUrl(customerReceiptUrl)}
-                            className="group relative block w-full overflow-hidden rounded-xl border border-slate-200 bg-white text-left"
-                          >
-                            <img
-                              src={customerReceiptUrl}
-                              alt="Comprovante de entrega ao cliente"
-                              className="max-h-56 w-full object-contain bg-white"
-                            />
-                            <span className="flex items-center justify-center gap-1.5 border-t border-slate-100 bg-white px-3 py-2 text-[11px] font-bold text-[#0D2B3E] group-hover:bg-slate-50">
-                              <ImageIcon className="h-3.5 w-3.5" />
-                              Ampliar comprovante enviado ao cliente
-                            </span>
-                          </button>
+                        {customerReceiptUrl ? (
+                          brokenReceiptUrls[customerReceiptUrl] ? (
+                            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                              Não foi possível carregar a foto do comprovante.{' '}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setBrokenReceiptUrls((prev) => ({
+                                    ...prev,
+                                    [customerReceiptUrl]: false,
+                                  }))
+                                }
+                                className="font-bold underline"
+                              >
+                                Tentar novamente
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setZoomReceiptUrl(customerReceiptUrl)}
+                              className="group relative block w-full overflow-hidden rounded-xl border border-slate-200 bg-white text-left"
+                            >
+                              <img
+                                src={customerReceiptUrl}
+                                alt="Comprovante de entrega ao cliente"
+                                onError={() =>
+                                  setBrokenReceiptUrls((prev) => ({
+                                    ...prev,
+                                    [customerReceiptUrl]: true,
+                                  }))
+                                }
+                                className="max-h-56 w-full object-contain bg-white"
+                              />
+                              <span className="flex items-center justify-center gap-1.5 border-t border-slate-100 bg-white px-3 py-2 text-[11px] font-bold text-[#0D2B3E] group-hover:bg-slate-50">
+                                <ImageIcon className="h-3.5 w-3.5" />
+                                Ampliar comprovante enviado ao cliente
+                              </span>
+                            </button>
+                          )
+                        ) : (
+                          <p className="text-[11px] text-slate-500">
+                            Comprovante registrado sem foto anexada.
+                          </p>
                         )}
                       </div>
                     ) : !stockConfirmed || !paid || !hasDeliveryInfo || isCancelled ? (
@@ -1114,14 +1171,14 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                             const file = e.target.files?.[0];
                             e.target.value = '';
                             if (!file) return;
-                            if (!file.type.startsWith('image/')) {
+                            if (file.type && !file.type.startsWith('image/')) {
                               setReceiptError('Selecione uma imagem válida (JPG, PNG ou WebP).');
                               return;
                             }
                             setReceiptError('');
                             setCompressingReceipt(true);
                             try {
-                              const compressed = await compressImageFileToMaxBytes(file, 260_000);
+                              const compressed = await compressImageFileToMaxBytes(file, 240_000);
                               setReceiptPreviewUrl(compressed);
                             } catch {
                               setReceiptError('Não foi possível processar a imagem.');
@@ -1232,22 +1289,50 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                       )}
                     </p>
                   )}
-                  {savedReceiptUrl && (
-                    <button
-                      type="button"
-                      onClick={() => setZoomReceiptUrl(savedReceiptUrl)}
-                      className="group relative block w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-50 text-left"
-                    >
-                      <img
-                        src={savedReceiptUrl}
-                        alt="Comprovante de envio"
-                        className="max-h-56 w-full object-contain bg-white"
-                      />
-                      <span className="flex items-center justify-center gap-1.5 border-t border-slate-100 bg-white px-3 py-2 text-[11px] font-bold text-[#0D2B3E] group-hover:bg-slate-50">
-                        <ImageIcon className="h-3.5 w-3.5" />
-                        Toque para ampliar comprovante de envio
-                      </span>
-                    </button>
+                  {savedReceiptUrl ? (
+                    brokenReceiptUrls[savedReceiptUrl] ? (
+                      <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                        Não foi possível carregar a foto do comprovante.{' '}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setBrokenReceiptUrls((prev) => ({
+                              ...prev,
+                              [savedReceiptUrl]: false,
+                            }))
+                          }
+                          className="font-bold underline"
+                        >
+                          Tentar novamente
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setZoomReceiptUrl(savedReceiptUrl)}
+                        className="group relative block w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-50 text-left"
+                      >
+                        <img
+                          src={savedReceiptUrl}
+                          alt="Comprovante de envio"
+                          onError={() =>
+                            setBrokenReceiptUrls((prev) => ({
+                              ...prev,
+                              [savedReceiptUrl]: true,
+                            }))
+                          }
+                          className="max-h-56 w-full object-contain bg-white"
+                        />
+                        <span className="flex items-center justify-center gap-1.5 border-t border-slate-100 bg-white px-3 py-2 text-[11px] font-bold text-[#0D2B3E] group-hover:bg-slate-50">
+                          <ImageIcon className="h-3.5 w-3.5" />
+                          Toque para ampliar comprovante de envio
+                        </span>
+                      </button>
+                    )
+                  ) : (
+                    <p className="text-[11px] text-slate-500">
+                      Comprovante registrado sem foto anexada.
+                    </p>
                   )}
 
                   {isBuyer && isCustomerDispatched && !isCompleted && onConfirmDelivered && (
