@@ -278,3 +278,55 @@ export function setCachedDirectorySearch(
     fetchedAtMs: Date.now(),
   });
 }
+
+const CALLS_CACHE_PREFIX = 'chatfi_calls_cache_v1_';
+
+export function readCachedCallsSnapshot<T>(uid: string): T[] {
+  if (!uid || typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(`${CALLS_CACHE_PREFIX}${uid}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function writeCachedCallsSnapshot<T>(uid: string, calls: T[]): void {
+  if (!uid || typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      `${CALLS_CACHE_PREFIX}${uid}`,
+      JSON.stringify(calls.slice(0, 30))
+    );
+  } catch {
+    // ignore storage quota
+  }
+}
+
+const USER_STOREFRONT_TTL_MS = 60 * 1000;
+const userStorefrontMemCache = new Map<
+  string,
+  { value: unknown; fetchedAtMs: number }
+>();
+
+export function getCachedUserStorefront<T>(
+  uid: string,
+  maxAgeMs = USER_STOREFRONT_TTL_MS
+): T | null {
+  const entry = userStorefrontMemCache.get(uid);
+  if (!entry) return null;
+  if (Date.now() - entry.fetchedAtMs > maxAgeMs) return null;
+  return entry.value as T;
+}
+
+export function setCachedUserStorefront<T>(uid: string, value: T): void {
+  if (!uid) return;
+  if (userStorefrontMemCache.size > 150) {
+    const firstKey = userStorefrontMemCache.keys().next().value;
+    if (firstKey) userStorefrontMemCache.delete(firstKey);
+  }
+  userStorefrontMemCache.set(uid, { value, fetchedAtMs: Date.now() });
+}
+

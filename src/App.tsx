@@ -63,7 +63,11 @@ import {
   disconnectUserDevice,
   ensureCurrentDeviceRegisteredSilently,
   fetchDeletedMessagesState,
+  fetchDirectoryUsersByUids,
+  fetchOlderChatMessages,
+  fetchOlderOrdersPage,
   fetchPublicUserStorefront,
+  fetchStorefrontCatalogBundle,
   fetchUserProfileOnce,
   formatUserFacingFirestoreError,
   getDeterministicChatId,
@@ -82,6 +86,8 @@ import {
   resyncAllPhonebookContacts,
   resolveSupportTicket,
   saveRealContactToPhonebook,
+  searchPublicDirectory,
+  searchStorefrontCatalogOnDemand,
   sendDeviceTakeoverSmsCode,
   sendMirroredOrderCardOnce,
   sendOrderUpdateCardOnce,
@@ -101,13 +107,15 @@ import {
   subscribeConnections,
   subscribeDeliveryReports,
   subscribeFirebaseAuth,
+  subscribeIncomingRingingCalls,
   subscribeMyWrittenReviews,
   subscribeOrdersAndSubOrders,
   subscribePayments,
   subscribePendingAuthRequestsForUser,
-  subscribeProducts,
-  subscribePublicDirectory,
   subscribeReviewsForTarget,
+  subscribeScopedProducts,
+  subscribeSingleCallStatus,
+  subscribeSingleDirectoryUser,
   subscribeUserCalls,
   subscribeUserChats,
   subscribeUserContacts,
@@ -231,6 +239,7 @@ import {
   createGroupPoll,
   deleteChatGroup,
   deleteGroupMessagesForAll,
+  fetchOlderGroupMessages,
   isGroupChatId,
   leaveGroup,
   sendGroupMessage,
@@ -243,6 +252,14 @@ import {
   subscribeMyPendingGroupInvites,
 } from './lib/groupService';
 import {
+  readCachedCallsSnapshot,
+  readCachedDirectoryPeers,
+  readCachedOrdersSnapshot,
+  writeCachedCallsSnapshot,
+  writeCachedDirectoryPeers,
+  writeCachedOrdersSnapshot,
+} from './lib/lightweightCache';
+import {
   clearPendingSharedPayloads,
   getPendingSharedPayloads,
   type StoredSharedPayload,
@@ -254,6 +271,7 @@ import {
   type PolicyConsentRecord,
 } from './lib/policyConsent';
 import { formatBRL, getInitials } from './lib/gradeParser';
+import type { MainCategoryId } from './lib/categories';
 import {
   APPEARANCE_EVENT,
   readAppearancePrefs,
@@ -541,12 +559,47 @@ export default function App() {
     [remoteContacts, localContacts]
   );
   const [directoryUsers, setDirectoryUsers] = useState<PublicDirectoryUser[]>([]);
+  const [directoryLoading, setDirectoryLoading] = useState(false);
+  const [directoryHasMore, setDirectoryHasMore] = useState(false);
+  const directorySearchCursorRef = useRef<{
+    queryText: string;
+    category: ProductCategory | 'Todas' | null;
+    storefrontsOnly: boolean;
+    nextCursorNameLower: string | null;
+  } | null>(null);
+  const hydratedDirectoryUidsRef = useRef<Set<string>>(new Set());
+  const hydratedStorefrontBundleUidsRef = useRef<Set<string>>(new Set());
   const [chats, setChats] = useState<ChatThreadSummary[]>([]);
   const [calls, setCalls] = useState<CallSessionRecord[]>([]);
+  const [incomingRingingCalls, setIncomingRingingCalls] = useState<CallSessionRecord[]>([]);
   const [dismissedCallIds, setDismissedCallIds] = useState<Set<string>>(() => new Set());
-  const [products, setProducts] = useState<Product[]>([]);
-  const [connections, setConnections] = useState<FactoryConnection[]>([]);
+  const [ownProducts, setOwnProducts] = useState<Product[]>([]);
+  const [onDemandProducts, setOnDemandProducts] = useState<Product[]>([]);
+  const products = useMemo(() => {
+    if (onDemandProducts.length === 0) return ownProducts;
+    if (ownProducts.length === 0) return onDemandProducts;
+    const map = new Map<string, Product>();
+    for (const p of onDemandProducts) map.set(p.id, p);
+    for (const p of ownProducts) map.set(p.id, p);
+    return Array.from(map.values());
+  }, [ownProducts, onDemandProducts]);
+  const [ownConnections, setOwnConnections] = useState<FactoryConnection[]>([]);
+  const [onDemandConnections, setOnDemandConnections] = useState<FactoryConnection[]>([]);
+  const connections = useMemo(() => {
+    if (onDemandConnections.length === 0) return ownConnections;
+    if (ownConnections.length === 0) return onDemandConnections;
+    const map = new Map<string, FactoryConnection>();
+    for (const c of onDemandConnections) map.set(c.id, c);
+    for (const c of ownConnections) map.set(c.id, c);
+    return Array.from(map.values());
+  }, [ownConnections, onDemandConnections]);
   const [orders, setOrders] = useState<MixedOrder[]>([]);
+  const [olderOrders, setOlderOrders] = useState<MixedOrder[]>([]);
+  const olderOrdersCountRef = useRef(0);
+  olderOrdersCountRef.current = olderOrders.length;
+  const [ordersHasMore, setOrdersHasMore] = useState(false);
+  const [ordersOldestMs, setOrdersOldestMs] = useState<number | null>(null);
+  const [loadingMoreOrders, setLoadingMoreOrders] = useState(false);
   const [inspectedOrderId, setInspectedOrderId] = useState<string | null>(null);
   const [chatOrderModalCharge, setChatOrderModalCharge] =
     useState<AsaasChargeModalData | null>(null);
@@ -586,6 +639,13 @@ export default function App() {
   // Active Chat Thread & Messages
   const [selectedPeer, setSelectedPeer] = useState<ActiveChatPeer | null>(null);
   const [activeMessages, setActiveMessages] = useState<ChatMessage[]>([]);
+  const [olderChatMessages, setOlderChatMessages] = useState<ChatMessage[]>([]);
+  const [olderChatLoadedId, setOlderChatLoadedId] = useState<string | null>(null);
+  const olderChatLoadedIdRef = useRef<string | null>(null);
+  olderChatLoadedIdRef.current = olderChatLoadedId;
+  const [activeChatHasMore, setActiveChatHasMore] = useState(false);
+  const [activeChatOldestMs, setActiveChatOldestMs] = useState<number | null>(null);
+  const [loadingOlderChatMessages, setLoadingOlderChatMessages] = useState(false);
   const [activeChatLoadedId, setActiveChatLoadedId] = useState<string | null>(null);
   const chatMessagesCacheRef = useRef<Map<string, ChatMessage[]>>(new Map());
   const [localThreads, setLocalThreads] = useState<ChatThreadSummary[]>([]);
@@ -606,6 +666,13 @@ export default function App() {
   const [activeGroup, setActiveGroup] = useState<ChatGroup | null>(null);
   const [activeGroupMembers, setActiveGroupMembers] = useState<GroupMember[]>([]);
   const [activeGroupMessages, setActiveGroupMessages] = useState<ChatMessage[]>([]);
+  const [olderGroupMessages, setOlderGroupMessages] = useState<ChatMessage[]>([]);
+  const [olderGroupLoadedId, setOlderGroupLoadedId] = useState<string | null>(null);
+  const olderGroupLoadedIdRef = useRef<string | null>(null);
+  olderGroupLoadedIdRef.current = olderGroupLoadedId;
+  const [activeGroupHasMore, setActiveGroupHasMore] = useState(false);
+  const [activeGroupOldestMs, setActiveGroupOldestMs] = useState<number | null>(null);
+  const [loadingOlderGroupMessages, setLoadingOlderGroupMessages] = useState(false);
   const [activeGroupLoadedId, setActiveGroupLoadedId] = useState<string | null>(null);
   const groupMessagesCacheRef = useRef<Map<string, ChatMessage[]>>(new Map());
   const [activeGroupPollsById, setActiveGroupPollsById] = useState<Record<string, GroupPoll>>({});
@@ -827,9 +894,20 @@ export default function App() {
         setDeletedForMeIds(new Set());
         setDeletedForAllMap(new Map());
         setCalls([]);
-        setProducts([]);
-        setConnections([]);
+        setIncomingRingingCalls([]);
+        setOwnProducts([]);
+        setOnDemandProducts([]);
+        setOwnConnections([]);
+        setOnDemandConnections([]);
         setOrders([]);
+        setOlderOrders([]);
+        setOrdersHasMore(false);
+        setOrdersOldestMs(null);
+        setDirectoryUsers([]);
+        setDirectoryHasMore(false);
+        directorySearchCursorRef.current = null;
+        hydratedDirectoryUidsRef.current.clear();
+        hydratedStorefrontBundleUidsRef.current.clear();
         setLocalCancelledOrders({});
         setPayments([]);
         setSupportTickets([]);
@@ -843,6 +921,10 @@ export default function App() {
         setChatPrefilledDraft(null);
         setSelectedPeer(null);
         setActiveMessages([]);
+        setOlderChatMessages([]);
+        setOlderChatLoadedId(null);
+        setActiveChatHasMore(false);
+        setActiveChatOldestMs(null);
         setLocalThreads([]);
         setLocalActiveMessages([]);
         setHiddenPresenceUids(new Set());
@@ -853,6 +935,10 @@ export default function App() {
         setActiveGroup(null);
         setActiveGroupMembers([]);
         setActiveGroupMessages([]);
+        setOlderGroupMessages([]);
+        setOlderGroupLoadedId(null);
+        setActiveGroupHasMore(false);
+        setActiveGroupOldestMs(null);
         setActiveGroupPollsById({});
         setShowCreateGroupModal(false);
         setShowGroupInvitesModal(false);
@@ -1249,8 +1335,7 @@ export default function App() {
     setDismissedCallIds(getDismissedCallIds(uid));
     setLocalContacts(readLocalPhonebookContacts(uid));
 
-    // Hydrate last-known full chat list & peer avatars immediately so the conversation list
-    // opens complete on the very first frame (no brief flash of only 2 local threads).
+    // Hydrate last-known full chat list, peer avatars, orders, and calls immediately from local cache
     const chatsCacheKey = `chatfi_chats_cache_v1_${uid}`;
     const dirCacheKey = `chatfi_dir_cache_v1_${uid}`;
     try {
@@ -1270,27 +1355,40 @@ export default function App() {
         const parsedDir = JSON.parse(rawDir) as PublicDirectoryUser[];
         if (Array.isArray(parsedDir) && parsedDir.length > 0) {
           setDirectoryUsers(parsedDir);
+          for (const u of parsedDir) {
+            if (u?.uid) hydratedDirectoryUidsRef.current.add(u.uid);
+          }
         }
       }
     } catch {
       // ignore invalid cache
     }
+    void readCachedDirectoryPeers().then((idbPeers) => {
+      if (idbPeers.length === 0) return;
+      for (const u of idbPeers) {
+        if (u?.uid) hydratedDirectoryUidsRef.current.add(u.uid);
+      }
+      setDirectoryUsers((prev) => {
+        const map = new Map<string, PublicDirectoryUser>();
+        for (const u of idbPeers) map.set(u.uid, u);
+        for (const u of prev) map.set(u.uid, { ...map.get(u.uid), ...u });
+        return Array.from(map.values());
+      });
+    });
+
+    const cachedCalls = readCachedCallsSnapshot<CallSessionRecord>(uid);
+    if (cachedCalls.length > 0) {
+      setCalls(cachedCalls);
+    }
+
+    void readCachedOrdersSnapshot(uid).then((cachedOrders) => {
+      if (cachedOrders.length > 0) {
+        setOrders((prev) => (prev.length > 0 ? prev : cachedOrders));
+      }
+    });
 
     const unsubs = [
       subscribeUserContacts(uid, setRemoteContacts),
-      subscribePublicDirectory(uid, (nextDir) => {
-        setDirectoryUsers(nextDir);
-        try {
-          const compactDir = nextDir.slice(0, 120).map((u) => ({
-            ...u,
-            avatarUrl:
-              u.avatarUrl && u.avatarUrl.length <= 65000 ? u.avatarUrl : undefined,
-          }));
-          localStorage.setItem(dirCacheKey, JSON.stringify(compactDir));
-        } catch {
-          // ignore quota exceeded
-        }
-      }),
       subscribeUserChats(uid, (nextChats) => {
         chatsLiveSnapshotReceivedRef.current = true;
         setChats(nextChats);
@@ -1304,14 +1402,7 @@ export default function App() {
       subscribeMyGroups(uid, setGroups),
       subscribeMyPendingGroupInvites(uid, setPendingGroupInvites),
       subscribeGroupInvitesByInviter(uid, setSentGroupInvites),
-      subscribeUserCalls(uid, setCalls),
-      subscribeProducts(uid, setProducts),
-      subscribeConnections(uid, setConnections),
-      subscribeOrdersAndSubOrders(uid, setOrders),
-      subscribePayments(uid, setPayments),
-      subscribeUserSupportTickets(uid, setSupportTickets),
-      subscribeMyWrittenReviews(uid, setWrittenReviews),
-      subscribeReviewsForTarget(uid, setReceivedReviews),
+      subscribeIncomingRingingCalls(uid, setIncomingRingingCalls),
     ];
 
     const storageKey = `chatfi_cancelled_orders_v1_${uid}`;
@@ -1617,29 +1708,500 @@ export default function App() {
     }
   }, [isSupportAdmin, activeTab]);
 
-  // 3b. Delivery bad-faith reports & Support/Admin Central de Controle subscriptions
+  // 3a-scoped. Role & screen-scoped Firestore listeners (avoids unnecessary reads on inactive screens/roles)
+  const isManufacturerRole = Boolean(
+    profile?.manufacturerActivated || profile?.commercialMode === 'manufacturer'
+  );
+  const isResellerRole = Boolean(
+    profile?.resellerActivated || profile?.commercialMode === 'reseller'
+  );
+  const isCommercialAny = isManufacturerRole || isResellerRole;
+
+  const mergeDirectoryUsers = useCallback(
+    (incoming: PublicDirectoryUser[]) => {
+      if (incoming.length === 0) return;
+      for (const u of incoming) {
+        if (u?.uid) hydratedDirectoryUidsRef.current.add(u.uid);
+      }
+      setDirectoryUsers((prev) => {
+        const map = new Map<string, PublicDirectoryUser>();
+        for (const u of prev) map.set(u.uid, u);
+        for (const u of incoming) {
+          if (!u?.uid) continue;
+          const existing = map.get(u.uid);
+          map.set(
+            u.uid,
+            existing ? { ...existing, ...u, avatarUrl: u.avatarUrl ?? existing.avatarUrl } : u
+          );
+        }
+        const next = Array.from(map.values());
+        if (authUid) {
+          try {
+            const compactDir = next.slice(0, 140).map((u) => ({
+              ...u,
+              avatarUrl: u.avatarUrl && u.avatarUrl.length <= 65000 ? u.avatarUrl : undefined,
+            }));
+            localStorage.setItem(`chatfi_dir_cache_v1_${authUid}`, JSON.stringify(compactDir));
+          } catch {
+            // ignore quota exceeded
+          }
+        }
+        return next;
+      });
+    },
+    [authUid]
+  );
+
+  const mergeCatalogBundleIntoState = useCallback(
+    (bundle: { products: Product[]; connections: FactoryConnection[] }) => {
+      if (bundle.products.length > 0) {
+        setOnDemandProducts((prev) => {
+          const map = new Map<string, Product>();
+          for (const p of prev) map.set(p.id, p);
+          for (const p of bundle.products) map.set(p.id, p);
+          return Array.from(map.values());
+        });
+      }
+      if (bundle.connections.length > 0) {
+        setOnDemandConnections((prev) => {
+          const map = new Map<string, FactoryConnection>();
+          for (const c of prev) map.set(c.id, c);
+          for (const c of bundle.connections) map.set(c.id, c);
+          return Array.from(map.values());
+        });
+      }
+    },
+    []
+  );
+
+  // Orders listener: paginated (25 recent + older on demand) and strictly scoped to user's active commercial roles
   useEffect(() => {
     if (!authUid || !profileUid || deviceAuthState !== 'authorized') return undefined;
-    const unsubs = [
-      subscribeDeliveryReports(authUid, isSupportAdmin, setDeliveryReports),
-      subscribeAllSupportTicketsForAdmin(isSupportAdmin, setAdminTickets),
-      subscribeCommercialBansForAdmin(isSupportAdmin, setCommercialBans),
-      subscribeAllUsersForAdmin(isSupportAdmin, setAdminUsers),
-    ];
-    return () => unsubs.forEach((u) => u());
-  }, [authUid, profileUid, deviceAuthState, isSupportAdmin]);
+    const uid = authUid;
+    return subscribeOrdersAndSubOrders(
+      uid,
+      (nextOrders, meta) => {
+        setOrders(nextOrders);
+        if (olderOrdersCountRef.current === 0) {
+          setOrdersHasMore(Boolean(meta?.hasMore));
+          setOrdersOldestMs(meta?.oldestMs ?? null);
+        }
+        void writeCachedOrdersSnapshot(uid, nextOrders);
+      },
+      25,
+      {
+        includeReseller: isResellerRole,
+        includeManufacturer: isManufacturerRole,
+      }
+    );
+  }, [authUid, profileUid, deviceAuthState, isResellerRole, isManufacturerRole]);
 
-  // 3b-ii. Subscribe heavy platform-wide orders & payments ONLY while viewing Central de Controle
+  const handleLoadMoreOrders = useCallback(async () => {
+    if (!authUid || loadingMoreOrders || !ordersHasMore || !ordersOldestMs) return;
+    setLoadingMoreOrders(true);
+    try {
+      const res = await fetchOlderOrdersPage({
+        uid: authUid,
+        beforeMs: ordersOldestMs,
+        pageSize: 25,
+        includeReseller: isResellerRole,
+        includeManufacturer: isManufacturerRole,
+      });
+      if (res.orders.length > 0) {
+        setOlderOrders((prev) => {
+          const map = new Map<string, MixedOrder>();
+          for (const o of prev) map.set(o.id, o);
+          for (const o of res.orders) map.set(o.id, o);
+          return Array.from(map.values()).sort(
+            (a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)
+          );
+        });
+      }
+      setOrdersHasMore(res.hasMore);
+      if (res.oldestMs) setOrdersOldestMs(res.oldestMs);
+    } finally {
+      setLoadingMoreOrders(false);
+    }
+  }, [
+    authUid,
+    loadingMoreOrders,
+    ordersHasMore,
+    ordersOldestMs,
+    isResellerRole,
+    isManufacturerRole,
+  ]);
+
+  const handleSearchDirectory = useCallback(
+    async (params: {
+      queryText: string;
+      category: MainCategoryId | 'Todas' | null;
+      storefrontsOnly: boolean;
+    }) => {
+      if (!authUid) return;
+      setDirectoryLoading(true);
+      try {
+        const cleanQuery = params.queryText.trim();
+        const needsCatalogSearch =
+          params.storefrontsOnly || (params.category !== null && params.category !== 'Todas');
+        const [dirRes, catRes] = await Promise.all([
+          searchPublicDirectory({
+            myUid: authUid,
+            queryText: cleanQuery,
+            storefrontsOnly: params.storefrontsOnly,
+            limitCount: 25,
+          }),
+          needsCatalogSearch
+            ? searchStorefrontCatalogOnDemand({
+                myUid: authUid,
+                category: params.category as ProductCategory | 'Todas' | null,
+                queryText: cleanQuery,
+                limitCount: 24,
+              })
+            : Promise.resolve(null),
+        ]);
+        const mergedUsers = [...dirRes.users, ...(catRes?.users || [])];
+        if (mergedUsers.length > 0) {
+          mergeDirectoryUsers(mergedUsers);
+        }
+        if (catRes) {
+          mergeCatalogBundleIntoState({
+            products: catRes.products,
+            connections: catRes.connections,
+          });
+          for (const u of catRes.users) {
+            if (u.hasStorefront && !u.commercialBanned) {
+              hydratedStorefrontBundleUidsRef.current.add(u.uid);
+            }
+          }
+        }
+        setDirectoryHasMore(dirRes.hasMore);
+        directorySearchCursorRef.current = {
+          queryText: cleanQuery,
+          category: (params.category as ProductCategory | 'Todas' | null) ?? null,
+          storefrontsOnly: params.storefrontsOnly,
+          nextCursorNameLower: dirRes.nextCursorNameLower,
+        };
+      } finally {
+        setDirectoryLoading(false);
+      }
+    },
+    [authUid, mergeDirectoryUsers, mergeCatalogBundleIntoState]
+  );
+
+  const handleLoadMoreDirectory = useCallback(async () => {
+    const cursor = directorySearchCursorRef.current;
+    if (!authUid || directoryLoading || !cursor?.nextCursorNameLower) return;
+    setDirectoryLoading(true);
+    try {
+      const res = await searchPublicDirectory({
+        myUid: authUid,
+        queryText: cursor.queryText,
+        storefrontsOnly: cursor.storefrontsOnly,
+        limitCount: 25,
+        cursorNameLower: cursor.nextCursorNameLower,
+      });
+      if (res.users.length > 0) {
+        mergeDirectoryUsers(res.users);
+        const storefrontUids = res.users
+          .filter(
+            (u) =>
+              u.hasStorefront &&
+              !u.commercialBanned &&
+              !hydratedStorefrontBundleUidsRef.current.has(u.uid)
+          )
+          .slice(0, 12)
+          .map((u) => u.uid);
+        if (storefrontUids.length > 0) {
+          for (const u of storefrontUids) hydratedStorefrontBundleUidsRef.current.add(u);
+          void Promise.all(storefrontUids.map((uid) => fetchStorefrontCatalogBundle(uid))).then(
+            (bundles) => {
+              for (const b of bundles) mergeCatalogBundleIntoState(b);
+            }
+          );
+        }
+      }
+      setDirectoryHasMore(res.hasMore);
+      directorySearchCursorRef.current = {
+        ...cursor,
+        nextCursorNameLower: res.nextCursorNameLower,
+      };
+    } finally {
+      setDirectoryLoading(false);
+    }
+  }, [authUid, directoryLoading, mergeDirectoryUsers, mergeCatalogBundleIntoState]);
+
+  // Lazy contacts/storefront directory hydration ONLY when opening the Contacts tab
   useEffect(() => {
-    if (!authUid || !profileUid || deviceAuthState !== 'authorized' || !isSupportAdmin || activeTab !== 'admin') {
+    if (
+      !authUid ||
+      !profileUid ||
+      deviceAuthState !== 'authorized' ||
+      activeTab !== 'contacts'
+    ) {
+      return;
+    }
+    let cancelled = false;
+    if (directoryUsers.length < 5) {
+      setDirectoryLoading(true);
+      void searchPublicDirectory({
+        myUid: authUid,
+        storefrontsOnly: true,
+        limitCount: 20,
+      })
+        .then((res) => {
+          if (cancelled) return;
+          if (res.users.length > 0) mergeDirectoryUsers(res.users);
+          setDirectoryHasMore(res.hasMore);
+          directorySearchCursorRef.current = {
+            queryText: '',
+            category: null,
+            storefrontsOnly: true,
+            nextCursorNameLower: res.nextCursorNameLower,
+          };
+        })
+        .finally(() => {
+          if (!cancelled) setDirectoryLoading(false);
+        });
+    }
+    const candidateStorefrontUids = new Set<string>();
+    for (const ct of contacts) {
+      if (
+        ct.onZapei &&
+        ct.matchedUid &&
+        ct.matchedUid !== authUid &&
+        ct.hasStorefront
+      ) {
+        candidateStorefrontUids.add(ct.matchedUid);
+      }
+    }
+    for (const u of directoryUsers) {
+      if (u.uid !== authUid && u.hasStorefront && !u.commercialBanned) {
+        candidateStorefrontUids.add(u.uid);
+      }
+    }
+    const pendingBundles: string[] = [];
+    candidateStorefrontUids.forEach((uid) => {
+      if (
+        pendingBundles.length < 12 &&
+        !hydratedStorefrontBundleUidsRef.current.has(uid)
+      ) {
+        hydratedStorefrontBundleUidsRef.current.add(uid);
+        pendingBundles.push(uid);
+      }
+    });
+    if (pendingBundles.length > 0) {
+      void Promise.all(pendingBundles.map((uid) => fetchStorefrontCatalogBundle(uid))).then(
+        (bundles) => {
+          if (cancelled) return;
+          for (const b of bundles) mergeCatalogBundleIntoState(b);
+        }
+      );
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    authUid,
+    profileUid,
+    deviceAuthState,
+    activeTab,
+    contacts,
+    directoryUsers,
+    mergeDirectoryUsers,
+    mergeCatalogBundleIntoState,
+  ]);
+
+  // Connections listener: attached ONLY when account has commercial roles (0 listeners for pure buyers)
+  useEffect(() => {
+    if (!authUid || !profileUid || deviceAuthState !== 'authorized') return undefined;
+    if (!isCommercialAny) {
+      setOwnConnections([]);
       return undefined;
     }
-    const unsubs = [
-      subscribeAllOrdersForAdmin(true, setAdminOrders),
-      subscribeAllPaymentsForAdmin(true, setAdminPayments),
-    ];
+    return subscribeConnections(authUid, setOwnConnections, {
+      includeReseller: isResellerRole,
+      includeManufacturer: isManufacturerRole,
+    });
+  }, [authUid, profileUid, deviceAuthState, isCommercialAny, isResellerRole, isManufacturerRole]);
+
+  // Scoped products listener: own products + partner factories (bounded) only for commercial roles
+  const approvedPartnerFactoryIdsKey = useMemo(() => {
+    if (!authUid || !isResellerRole) return '';
+    return Array.from(
+      new Set(
+        ownConnections
+          .filter(
+            (c) =>
+              c.resellerId === authUid &&
+              c.approvalStatus === 'approved' &&
+              !c.paused &&
+              c.factoryId &&
+              c.factoryId !== authUid
+          )
+          .map((c) => c.factoryId)
+      )
+    )
+      .sort()
+      .join('|');
+  }, [authUid, isResellerRole, ownConnections]);
+
+  const shouldSubscribePartnerCatalog =
+    isResellerRole &&
+    (activeTab === 'commercial' ||
+      activeTab === 'settings' ||
+      activeStorefrontOwner?.uid === authUid);
+
+  useEffect(() => {
+    if (!authUid || !profileUid || deviceAuthState !== 'authorized') return undefined;
+    if (!isCommercialAny) {
+      setOwnProducts([]);
+      return undefined;
+    }
+    const partnerIds = shouldSubscribePartnerCatalog
+      ? approvedPartnerFactoryIdsKey.split('|').filter(Boolean)
+      : [];
+    return subscribeScopedProducts(authUid, partnerIds, setOwnProducts);
+  }, [
+    authUid,
+    profileUid,
+    deviceAuthState,
+    isCommercialAny,
+    shouldSubscribePartnerCatalog,
+    approvedPartnerFactoryIdsKey,
+  ]);
+
+  // Payments listener: attached ONLY for commercial accounts or while the user has non-terminal active orders
+  const hasActiveNonTerminalOrders = useMemo(
+    () => orders.some((o) => o.status !== 'cancelled' && o.status !== 'completed'),
+    [orders]
+  );
+
+  useEffect(() => {
+    if (!authUid || !profileUid || deviceAuthState !== 'authorized') return undefined;
+    if (!isCommercialAny && !hasActiveNonTerminalOrders) {
+      setPayments([]);
+      return undefined;
+    }
+    return subscribePayments(authUid, setPayments, 25, {
+      includeOwner: isCommercialAny,
+      includeCounterparty: true,
+    });
+  }, [authUid, profileUid, deviceAuthState, isCommercialAny, hasActiveNonTerminalOrders]);
+
+  // Call history listener: full call history runs ONLY when viewing the Calls tab (incoming ringing stays live globally)
+  useEffect(() => {
+    if (!authUid || !profileUid || deviceAuthState !== 'authorized' || activeTab !== 'calls') {
+      return undefined;
+    }
+    return subscribeUserCalls(
+      authUid,
+      (nextCalls) => {
+        setCalls(nextCalls);
+        writeCachedCallsSnapshot(authUid, nextCalls);
+      },
+      25
+    );
+  }, [authUid, profileUid, deviceAuthState, activeTab]);
+
+  // Reviews listeners: attached ONLY when viewing Commercial Hub or a storefront overlay
+  useEffect(() => {
+    if (
+      !authUid ||
+      !profileUid ||
+      deviceAuthState !== 'authorized' ||
+      (activeTab !== 'commercial' && !activeStorefrontOwner)
+    ) {
+      return undefined;
+    }
+    const u1 = subscribeMyWrittenReviews(authUid, setWrittenReviews);
+    const u2 = subscribeReviewsForTarget(authUid, setReceivedReviews);
+    return () => {
+      u1();
+      u2();
+    };
+  }, [authUid, profileUid, deviceAuthState, activeTab, activeStorefrontOwner]);
+
+  // Support tickets listener: attached ONLY when viewing Settings or Help Center modal
+  useEffect(() => {
+    if (
+      !authUid ||
+      !profileUid ||
+      deviceAuthState !== 'authorized' ||
+      (activeTab !== 'settings' && !helpModalOpen)
+    ) {
+      return undefined;
+    }
+    return subscribeUserSupportTickets(authUid, setSupportTickets);
+  }, [authUid, profileUid, deviceAuthState, activeTab, helpModalOpen]);
+
+  // On-demand peer hydration: resolve missing display names/avatars for current chats, contacts & groups
+  useEffect(() => {
+    if (!authUid || !profileUid || deviceAuthState !== 'authorized') return;
+    const candidateUids = new Set<string>();
+    for (const c of chats) {
+      if (c.otherUid && c.otherUid !== authUid) candidateUids.add(c.otherUid);
+    }
+    for (const ct of contacts) {
+      if (ct.matchedUid && ct.matchedUid !== authUid) candidateUids.add(ct.matchedUid);
+    }
+    const missing: string[] = [];
+    candidateUids.forEach((uid) => {
+      if (!hydratedDirectoryUidsRef.current.has(uid)) {
+        hydratedDirectoryUidsRef.current.add(uid);
+        missing.push(uid);
+      }
+    });
+    if (missing.length === 0) return;
+    void fetchDirectoryUsersByUids(missing.slice(0, 60), { excludeUid: authUid }).then((fetched) => {
+      if (fetched.length > 0) mergeDirectoryUsers(fetched);
+    });
+  }, [authUid, profileUid, deviceAuthState, chats, contacts, mergeDirectoryUsers]);
+
+  // 3b. Delivery bad-faith reports & Support/Admin Central de Controle subscriptions (scoped cleanly)
+  useEffect(() => {
+    if (!authUid || !profileUid || deviceAuthState !== 'authorized') return undefined;
+    const unsubs: Array<() => void> = [];
+    const needsDeliveryReports =
+      isSupportAdmin ||
+      activeTab === 'commercial' ||
+      activeTab === 'settings' ||
+      helpModalOpen ||
+      Boolean(activeStorefrontOwner);
+    if (needsDeliveryReports) {
+      unsubs.push(subscribeDeliveryReports(authUid, isSupportAdmin, setDeliveryReports));
+    }
+    if (isSupportAdmin) {
+      unsubs.push(subscribeAllSupportTicketsForAdmin(true, setAdminTickets));
+    }
     return () => unsubs.forEach((u) => u());
-  }, [authUid, profileUid, deviceAuthState, isSupportAdmin, activeTab]);
+  }, [
+    authUid,
+    profileUid,
+    deviceAuthState,
+    isSupportAdmin,
+    activeTab,
+    helpModalOpen,
+    activeStorefrontOwner,
+  ]);
+
+  // 3b-ii. Subscribe heavy platform-wide admin collections ONLY while viewing Central de Controle (or Help for bans)
+  useEffect(() => {
+    if (!authUid || !profileUid || deviceAuthState !== 'authorized' || !isSupportAdmin) {
+      return undefined;
+    }
+    const unsubs: Array<() => void> = [];
+    if (activeTab === 'admin') {
+      unsubs.push(
+        subscribeAllUsersForAdmin(true, setAdminUsers),
+        subscribeAllOrdersForAdmin(true, setAdminOrders),
+        subscribeAllPaymentsForAdmin(true, setAdminPayments)
+      );
+    }
+    if (activeTab === 'admin' || helpModalOpen) {
+      unsubs.push(subscribeCommercialBansForAdmin(true, setCommercialBans));
+    }
+    return () => unsubs.forEach((u) => u());
+  }, [authUid, profileUid, deviceAuthState, isSupportAdmin, activeTab, helpModalOpen]);
 
   // 3c. Cross-identifier commercial ban enforcement (UID, CPF hash, phone hash, virtualLine)
   // Blocks ONLY Manufacturer & Reseller access/panels while preserving personal chat/calls/shopping.
@@ -1997,12 +2559,21 @@ export default function App() {
   }, [profile?.uid, orders, localDeliveryOrders]);
 
   const effectiveOrders = useMemo(() => {
+    const combinedOrders = (() => {
+      if (olderOrders.length === 0) return orders;
+      const map = new Map<string, MixedOrder>();
+      for (const o of olderOrders) map.set(o.id, o);
+      for (const o of orders) map.set(o.id, o);
+      return Array.from(map.values()).sort(
+        (a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)
+      );
+    })();
     const hasCancelled = Object.keys(localCancelledOrders).length > 0;
     const hasPaid = Object.keys(localPaidOrders).length > 0;
     const hasDelivery = Object.keys(localDeliveryOrders).length > 0;
     const uid = profile?.uid;
-    if (!hasCancelled && !hasPaid && !hasDelivery && !uid) return orders;
-    return orders.map((o) => {
+    if (!hasCancelled && !hasPaid && !hasDelivery && !uid) return combinedOrders;
+    return combinedOrders.map((o) => {
       const ov = localCancelledOrders[o.id];
       if (ov && !(o.status === 'cancelled' && o.stockRestored)) {
         return {
@@ -2162,7 +2733,7 @@ export default function App() {
 
       return nextOrder;
     });
-  }, [orders, localCancelledOrders, localPaidOrders, localDeliveryOrders, profile?.uid]);
+  }, [orders, olderOrders, localCancelledOrders, localPaidOrders, localDeliveryOrders, profile?.uid]);
 
   const effectivePayments = useMemo(() => {
     const hasCancelled = Object.keys(localCancelledOrders).length > 0;
@@ -2267,22 +2838,33 @@ export default function App() {
     };
   }, [authUid, profileUid, deviceAuthState, isOnline, showOnlineSetting, showLastSeenSetting]);
 
-  // 3b. Automatically re-check saved contacts that weren't on Zapei yet (once per session)
+  // 3b. Automatically re-check saved contacts that weren't on ChatFi yet (only on Contacts tab, throttled every 12h)
   const autoResyncedUidRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!profile?.uid || contacts.length === 0) return;
+    if (!profile?.uid || activeTab !== 'contacts' || contacts.length === 0) return;
     if (autoResyncedUidRef.current === profile.uid) return;
     const pending = contacts.filter((c) => !c.onZapei);
     autoResyncedUidRef.current = profile.uid;
-    if (pending.length > 0) {
-      void resyncAllPhonebookContacts(profile.uid, pending).catch(() => {});
+    if (pending.length === 0) return;
+    const storageKey = `chatfi_contacts_resync_at_v1_${profile.uid}`;
+    try {
+      const lastRun = Number(localStorage.getItem(storageKey) || '0');
+      if (lastRun > 0 && Date.now() - lastRun < 12 * 60 * 60 * 1000) return;
+      localStorage.setItem(storageKey, String(Date.now()));
+    } catch {
+      // ignore storage errors
     }
-  }, [profile?.uid, contacts]);
+    void resyncAllPhonebookContacts(profile.uid, pending).catch(() => {});
+  }, [profile?.uid, activeTab, contacts]);
 
-  // 4. Subscribe to live messages of the selected chat peer
+  // 4. Subscribe to live messages of the selected chat peer (35 recent + older on demand) + live presence of that 1 peer
   useEffect(() => {
     if (!authUser || !selectedPeer) {
       setActiveMessages([]);
+      setOlderChatMessages([]);
+      setOlderChatLoadedId(null);
+      setActiveChatHasMore(false);
+      setActiveChatOldestMs(null);
       setLocalActiveMessages([]);
       setLocalActiveChatId(null);
       setActiveChatLoadedId(null);
@@ -2298,6 +2880,10 @@ export default function App() {
     // Seed immediately from in-memory session cache if available so re-opening a chat
     // renders the complete latest messages on frame 1 without flashing incomplete local history.
     setActiveMessages(cachedCloud || []);
+    setOlderChatMessages([]);
+    setOlderChatLoadedId(null);
+    setActiveChatHasMore(false);
+    setActiveChatOldestMs(null);
     setLocalActiveMessages([]);
     setLocalActiveChatId(null);
     setActiveChatLoadedId(cachedCloud ? chatId : null);
@@ -2306,44 +2892,118 @@ export default function App() {
     activeChatOpenedAtRef.current = Date.now();
 
     let cancelled = false;
-    const unsubFirestore = subscribeChatMessages(chatId, authUser.uid, (msgs) => {
-      if (cancelled) return;
-      chatMessagesCacheRef.current.set(chatId, msgs);
-      setActiveMessages(msgs);
-      setActiveChatLoadedId(chatId);
-      // Keep local IndexedDB store synced with all cloud messages (including received media)
-      // so future cold starts already have the latest messages immediately.
-      if (msgs.length > 0) {
-        void upsertLocalChatMessagesBatch(
-          authUser.uid,
-          msgs.map((m) => ({
-            ownerUid: authUser.uid,
-            message: m,
-            createdAtMs: m.createdAtMs || Date.now(),
-            otherUid: peerUid,
-            otherName: peerName,
-          }))
-        ).catch(() => {});
-      }
-    });
+    const unsubFirestore = subscribeChatMessages(
+      chatId,
+      authUser.uid,
+      (msgs, meta) => {
+        if (cancelled) return;
+        chatMessagesCacheRef.current.set(chatId, msgs);
+        setActiveMessages(msgs);
+        setActiveChatLoadedId(chatId);
+        if (olderChatLoadedIdRef.current !== chatId) {
+          setActiveChatHasMore(Boolean(meta?.hasMore));
+          setActiveChatOldestMs(meta?.oldestMs ?? null);
+        }
+        // Keep local IndexedDB store synced with all cloud messages (including received media)
+        // so future cold starts already have the latest messages immediately.
+        if (msgs.length > 0) {
+          void upsertLocalChatMessagesBatch(
+            authUser.uid,
+            msgs.map((m) => ({
+              ownerUid: authUser.uid,
+              message: m,
+              createdAtMs: m.createdAtMs || Date.now(),
+              otherUid: peerUid,
+              otherName: peerName,
+            }))
+          ).catch(() => {});
+        }
+      },
+      35
+    );
     const unsubLocal = subscribeLocalChatMessages(authUser.uid, chatId, (localMsgs) => {
       if (cancelled) return;
       setLocalActiveMessages(localMsgs);
       setLocalActiveChatId(chatId);
     });
+    const unsubPeerDir =
+      peerUid !== OFFICIAL_SUPPORT_UID
+        ? subscribeSingleDirectoryUser(peerUid, (u) => {
+            if (!cancelled && u) mergeDirectoryUsers([u]);
+          })
+        : () => {};
     return () => {
       cancelled = true;
       unsubFirestore();
       unsubLocal();
+      unsubPeerDir();
     };
-  }, [authUser, selectedPeer?.uid]);
+  }, [authUser, selectedPeer?.uid, mergeDirectoryUsers]);
 
-  // 4-grp. Subscribe to live group details, members, messages, and polls when a group is open
+  const handleLoadOlderChatMessages = useCallback(async () => {
+    if (
+      !authUser ||
+      !selectedPeer ||
+      loadingOlderChatMessages ||
+      !activeChatHasMore ||
+      !activeChatOldestMs
+    ) {
+      return;
+    }
+    const chatId = getDeterministicChatId(authUser.uid, selectedPeer.uid);
+    setLoadingOlderChatMessages(true);
+    try {
+      const res = await fetchOlderChatMessages({
+        chatId,
+        uid: authUser.uid,
+        beforeMs: activeChatOldestMs,
+        pageSize: 35,
+      });
+      if (res.messages.length > 0) {
+        setOlderChatMessages((prev) => {
+          const base = olderChatLoadedIdRef.current === chatId ? prev : [];
+          const map = new Map<string, ChatMessage>();
+          for (const m of res.messages) map.set(m.id, m);
+          for (const m of base) map.set(m.id, m);
+          return Array.from(map.values()).sort(
+            (a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0)
+          );
+        });
+        setOlderChatLoadedId(chatId);
+        void upsertLocalChatMessagesBatch(
+          authUser.uid,
+          res.messages.map((m) => ({
+            ownerUid: authUser.uid,
+            message: m,
+            createdAtMs: m.createdAtMs || Date.now(),
+            otherUid: selectedPeer.uid,
+            otherName: selectedPeer.name,
+          }))
+        ).catch(() => {});
+      }
+      setActiveChatHasMore(res.hasMore);
+      if (res.oldestMs) setActiveChatOldestMs(res.oldestMs);
+    } finally {
+      setLoadingOlderChatMessages(false);
+    }
+  }, [
+    authUser,
+    selectedPeer,
+    loadingOlderChatMessages,
+    activeChatHasMore,
+    activeChatOldestMs,
+  ]);
+
+  // 4-grp. Subscribe to live group details, members, messages (35 recent + older on demand), and polls when a group is open
   useEffect(() => {
     if (!authUser || !selectedGroupId) {
       setActiveGroup(null);
       setActiveGroupMembers([]);
       setActiveGroupMessages([]);
+      setOlderGroupMessages([]);
+      setOlderGroupLoadedId(null);
+      setActiveGroupHasMore(false);
+      setActiveGroupOldestMs(null);
       setActiveGroupLoadedId(null);
       setActiveGroupPollsById({});
       return undefined;
@@ -2351,6 +3011,10 @@ export default function App() {
     const groupId = selectedGroupId;
     const cachedGrp = groupMessagesCacheRef.current.get(groupId);
     setActiveGroupMessages(cachedGrp || []);
+    setOlderGroupMessages([]);
+    setOlderGroupLoadedId(null);
+    setActiveGroupHasMore(false);
+    setActiveGroupOldestMs(null);
     setActiveGroupLoadedId(cachedGrp ? groupId : null);
     setActiveGroupPollsById({});
     seenActiveMsgIdsRef.current.clear();
@@ -2380,17 +3044,22 @@ export default function App() {
     const unsubMembers = subscribeGroupMembers(groupId, setActiveGroupMembers);
     const unsubMsgs = subscribeGroupMessages(
       groupId,
-      (msgs) => {
+      (msgs, meta) => {
         if (cancelled) return;
         groupMessagesCacheRef.current.set(groupId, msgs);
         setActiveGroupMessages(msgs);
         setActiveGroupLoadedId(groupId);
+        if (olderGroupLoadedIdRef.current !== groupId) {
+          setActiveGroupHasMore(Boolean(meta?.hasMore));
+          setActiveGroupOldestMs(meta?.oldestMs ?? null);
+        }
       },
       () => {
         showToast(
           'Atualize e publique o arquivo firestore.rules no Console do Firebase para liberar a leitura das mensagens do grupo.'
         );
-      }
+      },
+      35
     );
     const unsubPolls = subscribeGroupPolls(groupId, setActiveGroupPollsById);
     return () => {
@@ -2401,6 +3070,49 @@ export default function App() {
       unsubPolls();
     };
   }, [authUser, selectedGroupId, showToast]);
+
+  const handleLoadOlderGroupMessages = useCallback(async () => {
+    if (
+      !authUser ||
+      !selectedGroupId ||
+      loadingOlderGroupMessages ||
+      !activeGroupHasMore ||
+      !activeGroupOldestMs
+    ) {
+      return;
+    }
+    const groupId = selectedGroupId;
+    setLoadingOlderGroupMessages(true);
+    try {
+      const res = await fetchOlderGroupMessages({
+        groupId,
+        beforeMs: activeGroupOldestMs,
+        pageSize: 35,
+      });
+      if (res.messages.length > 0) {
+        setOlderGroupMessages((prev) => {
+          const base = olderGroupLoadedIdRef.current === groupId ? prev : [];
+          const map = new Map<string, ChatMessage>();
+          for (const m of res.messages) map.set(m.id, m);
+          for (const m of base) map.set(m.id, m);
+          return Array.from(map.values()).sort(
+            (a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0)
+          );
+        });
+        setOlderGroupLoadedId(groupId);
+      }
+      setActiveGroupHasMore(res.hasMore);
+      if (res.oldestMs) setActiveGroupOldestMs(res.oldestMs);
+    } finally {
+      setLoadingOlderGroupMessages(false);
+    }
+  }, [
+    authUser,
+    selectedGroupId,
+    loadingOlderGroupMessages,
+    activeGroupHasMore,
+    activeGroupOldestMs,
+  ]);
 
   // 4a. Inform server & Service Worker when the user is actively viewing a specific conversation or group
   // so messages from that conversation never pop OS notifications while open on screen.
@@ -2863,13 +3575,18 @@ export default function App() {
     }
   }, [activeMessages, profile, selectedPeer, chatPrefs.blockedUids]);
 
-  // 5. Listen for real incoming WebRTC calls from Firestore
+  // 5. Listen for real incoming WebRTC calls from Firestore (scoped lightweight ringing listener + calls tab history)
   useEffect(() => {
     if (!profile) return;
 
+    const allCallMap = new Map<string, CallSessionRecord>();
+    for (const c of calls) allCallMap.set(c.id, c);
+    for (const c of incomingRingingCalls) allCallMap.set(c.id, c);
+    const allKnownCalls = Array.from(allCallMap.values());
+
     // If an incoming call modal is currently ringing, check if caller ended/cancelled it
     if (activeCall && activeCall.direction === 'incoming' && activeCall.status === 'ringing') {
-      const liveDoc = calls.find((c) => c.id === activeCall.callId);
+      const liveDoc = allKnownCalls.find((c) => c.id === activeCall.callId);
       if (liveDoc && liveDoc.status !== 'ringing') {
         setActiveCall(null);
       }
@@ -2877,13 +3594,13 @@ export default function App() {
     }
 
     if (activeCall) {
-      for (const c of calls) seenCallIdsRef.current.add(c.id);
+      for (const c of allKnownCalls) seenCallIdsRef.current.add(c.id);
       return;
     }
 
     const now = Date.now();
     const isInitialLoad = !hasLoadedInitialCallsRef.current;
-    const incoming = calls.find((c) => {
+    const incoming = allKnownCalls.find((c) => {
       if (
         c.calleeId !== profile.uid ||
         c.status !== 'ringing' ||
@@ -2900,10 +3617,10 @@ export default function App() {
       return c.createdAtMs === 0 || Math.abs(now - c.createdAtMs) < 10 * 60 * 1000;
     });
 
-    for (const c of calls) {
+    for (const c of allKnownCalls) {
       seenCallIdsRef.current.add(c.id);
     }
-    if (calls.length > 0 || !isInitialLoad) {
+    if (allKnownCalls.length > 0 || !isInitialLoad) {
       hasLoadedInitialCallsRef.current = true;
     }
 
@@ -2962,7 +3679,25 @@ export default function App() {
           .catch(() => {});
       }
     }
-  }, [calls, profile, activeCall, directoryUsers, chatPrefs.blockedUids]);
+  }, [incomingRingingCalls, calls, profile, activeCall, directoryUsers, chatPrefs.blockedUids]);
+
+  // 5b. Watch the single incoming call document while ringing so caller cancellation closes modal immediately
+  useEffect(() => {
+    if (
+      !activeCall ||
+      activeCall.direction !== 'incoming' ||
+      activeCall.status !== 'ringing' ||
+      !activeCall.callId ||
+      activeCall.callId === 'pending'
+    ) {
+      return undefined;
+    }
+    return subscribeSingleCallStatus(activeCall.callId, (liveCall) => {
+      if (liveCall && liveCall.status !== 'ringing') {
+        setActiveCall(null);
+      }
+    });
+  }, [activeCall?.callId, activeCall?.direction, activeCall?.status]);
 
   // Helper: persist full profile updates cleanly
   const persistProfileUpdate = useCallback(
@@ -3390,6 +4125,19 @@ export default function App() {
             : curr
         );
       }
+      if (
+        ((live &&
+          live.hasStorefront &&
+          live.subscriptionStatus !== 'expired' &&
+          !live.commercialBanned) ||
+          (!live && peer.hasStorefront)) &&
+        !hydratedStorefrontBundleUidsRef.current.has(peer.uid)
+      ) {
+        hydratedStorefrontBundleUidsRef.current.add(peer.uid);
+        void fetchStorefrontCatalogBundle(peer.uid)
+          .then(mergeCatalogBundleIntoState)
+          .catch(() => {});
+      }
       // For authenticated admins, hydrate real phone from session-cached users/{uid}/private/info
       if (isSupportAdmin && (!resolvedPhone || isVirtualLinePrefix(resolvedPhone))) {
         const { contacts: privMap } = await fetchAdminUserPrivateContacts([peer.uid]);
@@ -3420,6 +4168,7 @@ export default function App() {
       adminUsers,
       isSupportAdmin,
       contacts,
+      mergeCatalogBundleIntoState,
       profile?.uid,
       chatPrefs.unreadChatIds,
       updateChatPrefs,
@@ -4567,7 +5316,14 @@ export default function App() {
       uid: string,
       initialTab: 'catalog' | 'cart' | 'orders' = 'catalog'
     ) => {
-      const owner = await fetchPublicUserStorefront(uid);
+      const [owner, bundle] = await Promise.all([
+        fetchPublicUserStorefront(uid),
+        fetchStorefrontCatalogBundle(uid),
+      ]);
+      if (bundle) {
+        hydratedStorefrontBundleUidsRef.current.add(uid);
+        mergeCatalogBundleIntoState(bundle);
+      }
       if (!owner) {
         showToast('Vitrine não encontrada.');
         return;
@@ -4575,7 +5331,7 @@ export default function App() {
       setActiveStorefrontInitialTab(initialTab);
       setActiveStorefrontOwner(owner);
     },
-    [showToast]
+    [showToast, mergeCatalogBundleIntoState]
   );
 
   // --- COMMERCIAL WORKFLOW HANDLERS ---
@@ -7003,6 +7759,11 @@ export default function App() {
         : chatMessagesCacheRef.current.get(activeChatId) || [];
 
     const byId = new Map<string, ChatMessage>();
+    if (olderChatLoadedId === activeChatId) {
+      for (const m of olderChatMessages) {
+        byId.set(m.id, m);
+      }
+    }
     if (localActiveChatId === activeChatId) {
       for (const m of localActiveMessages) {
         byId.set(m.id, m);
@@ -7061,6 +7822,8 @@ export default function App() {
       });
   }, [
     activeMessages,
+    olderChatMessages,
+    olderChatLoadedId,
     activeChatLoadedId,
     localActiveMessages,
     localActiveChatId,
@@ -7082,7 +7845,12 @@ export default function App() {
       activeGroupLoadedId === selectedGroupId
         ? activeGroupMessages
         : groupMessagesCacheRef.current.get(selectedGroupId) || [];
-    return effectiveGroupCloud
+    const byId = new Map<string, ChatMessage>();
+    if (olderGroupLoadedId === selectedGroupId) {
+      for (const m of olderGroupMessages) byId.set(m.id, m);
+    }
+    for (const m of effectiveGroupCloud) byId.set(m.id, m);
+    return Array.from(byId.values())
       .filter((m) => {
         if (deletedForMeIds.has(m.id)) return false;
         if (clearedCutoff > 0 && (m.createdAtMs || 0) <= clearedCutoff) return false;
@@ -7093,6 +7861,7 @@ export default function App() {
         }
         return true;
       })
+      .sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0) || a.id.localeCompare(b.id))
       .map((m) => {
         const srvDeletedAt = deletedForAllMap.get(`${selectedGroupId}__${m.id}`);
         if (!m.deletedForAll && srvDeletedAt === undefined) return m;
@@ -7111,6 +7880,8 @@ export default function App() {
     profile,
     selectedGroupId,
     activeGroupMessages,
+    olderGroupMessages,
+    olderGroupLoadedId,
     activeGroupLoadedId,
     deletedForMeIds,
     deletedForAllMap,
@@ -9090,6 +9861,11 @@ export default function App() {
                       activeGroupLoadedId !== activeGroup.groupId &&
                       !groupMessagesCacheRef.current.has(activeGroup.groupId)
                     }
+                    hasOlderMessages={
+                      activeGroupLoadedId === activeGroup.groupId && activeGroupHasMore
+                    }
+                    loadingOlderMessages={loadingOlderGroupMessages}
+                    onLoadOlderMessages={() => void handleLoadOlderGroupMessages()}
                     forwardTargets={forwardTargets}
                     savedContacts={contacts.map((c) => ({
                       id: c.id,
@@ -9574,6 +10350,13 @@ export default function App() {
                         getDeterministicChatId(profile.uid, selectedPeer.uid)
                       )
                     }
+                    hasOlderMessages={
+                      activeChatLoadedId ===
+                        getDeterministicChatId(profile.uid, selectedPeer.uid) &&
+                      activeChatHasMore
+                    }
+                    loadingOlderMessages={loadingOlderChatMessages}
+                    onLoadOlderMessages={() => void handleLoadOlderChatMessages()}
                     forwardTargets={forwardTargets}
                     savedContacts={contacts.map((c) => ({
                       id: c.id,
@@ -10168,6 +10951,10 @@ export default function App() {
               products={products}
               connections={connections}
               storefrontItemCountByUid={storefrontItemCountByUid}
+              directoryLoading={directoryLoading}
+              directoryHasMore={directoryHasMore}
+              onSearchDirectory={handleSearchDirectory}
+              onLoadMoreDirectory={handleLoadMoreDirectory}
               onPreviewAvatar={setAvatarPreview}
               onLookupPhone={lookupRegisteredUserByPhone}
               onOpenConversationPeerChat={(peer) => {
@@ -10482,6 +11269,7 @@ export default function App() {
               }
               onDeleteProduct={async (productId) => {
                 await deleteRealProduct(productId);
+                setOnDemandProducts((prev) => prev.filter((p) => p.id !== productId));
                 showToast('Anúncio excluído da sua vitrine.');
               }}
               onConfirmConference={handleConfirmConference}
@@ -10677,6 +11465,9 @@ export default function App() {
               }}
               onOpenBilling={() => setShowBillingModal(true)}
               onOpenHelp={(ctx) => openHelpCenter(ctx)}
+              hasMoreOrders={ordersHasMore}
+              loadingMoreOrders={loadingMoreOrders}
+              onLoadMoreOrders={() => void handleLoadMoreOrders()}
             />
           )}
 
@@ -10846,6 +11637,9 @@ export default function App() {
               onOpenMyStorefrontPreview={() => void openStorefrontByUid(profile.uid)}
               onOpenBilling={() => setShowBillingModal(true)}
               onOpenHelp={(ctx) => openHelpCenter(ctx)}
+              hasMoreOrders={ordersHasMore}
+              loadingMoreOrders={loadingMoreOrders}
+              onLoadMoreOrders={() => void handleLoadMoreOrders()}
             />
           )}
 
@@ -11090,6 +11884,9 @@ export default function App() {
               ? async (listing) => {
                   if (listing.product.factoryId === profile.uid) {
                     await deleteRealProduct(listing.product.id);
+                    setOnDemandProducts((prev) =>
+                      prev.filter((p) => p.id !== listing.product.id)
+                    );
                     showToast(`Anúncio "${listing.product.name}" excluído da sua vitrine.`);
                   } else {
                     const matchingConn = connections.find(
@@ -11116,6 +11913,9 @@ export default function App() {
               : undefined
           }
           onOpenHelp={(ctx) => openHelpCenter(ctx)}
+          hasMoreOrders={ordersHasMore}
+          loadingMoreOrders={loadingMoreOrders}
+          onLoadMoreOrders={() => void handleLoadMoreOrders()}
           onCheckoutMixedOrder={async ({
             ownerUid,
             storefrontName,

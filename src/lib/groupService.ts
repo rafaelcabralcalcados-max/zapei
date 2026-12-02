@@ -830,7 +830,16 @@ export async function fetchOlderGroupMessages(params: {
       oldestMs: oldestRaw,
     };
   } catch (error) {
-    if (isFirestorePermissionDenied(error)) {
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: unknown }).code || '').toLowerCase()
+        : '';
+    const msg = error instanceof Error ? error.message.toLowerCase() : String(error || '').toLowerCase();
+    if (
+      isFirestorePermissionDenied(error) ||
+      code.includes('failed-precondition') ||
+      msg.includes('requires an index')
+    ) {
       return { messages: [], hasMore: false, oldestMs: null };
     }
     handleFirestoreError(error, OperationType.LIST, `groups/${params.groupId}/messages`);

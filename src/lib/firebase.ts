@@ -50,11 +50,13 @@ import {
 import {
   getCachedDirectorySearch,
   getCachedStorefrontBundle,
+  getCachedUserStorefront,
   getFreshMemoryDirectoryUser,
   invalidateStorefrontBundleCache,
   rememberDirectoryUsersInMemory,
   setCachedDirectorySearch,
   setCachedStorefrontBundle,
+  setCachedUserStorefront,
   writeCachedDirectoryPeers,
   type StorefrontCatalogBundle,
 } from './lightweightCache';
@@ -1976,11 +1978,13 @@ export async function deletePhonebookContact(ownerId: string, contactId: string)
 
 export function subscribeUserContacts(
   uid: string,
-  callback: (contacts: Contact[]) => void
+  callback: (contacts: Contact[]) => void,
+  limitCount = 250
 ): () => void {
   const q = query(
     collection(db, 'users', uid, 'contacts'),
-    where('ownerId', '==', uid)
+    where('ownerId', '==', uid),
+    limit(limitCount)
   );
   return onSnapshot(
     q,
@@ -2021,8 +2025,28 @@ export function subscribeUserChats(
   callback: (chats: ChatThreadSummary[]) => void,
   limitPerSide = 60
 ): () => void {
-  const qA = query(collection(db, 'chats'), where('userA', '==', uid), limit(limitPerSide));
-  const qB = query(collection(db, 'chats'), where('userB', '==', uid), limit(limitPerSide));
+  const qAPrimary = query(
+    collection(db, 'chats'),
+    where('userA', '==', uid),
+    orderBy('updatedAt', 'desc'),
+    limit(limitPerSide)
+  );
+  const qAFallback = query(
+    collection(db, 'chats'),
+    where('userA', '==', uid),
+    limit(limitPerSide)
+  );
+  const qBPrimary = query(
+    collection(db, 'chats'),
+    where('userB', '==', uid),
+    orderBy('updatedAt', 'desc'),
+    limit(limitPerSide)
+  );
+  const qBFallback = query(
+    collection(db, 'chats'),
+    where('userB', '==', uid),
+    limit(limitPerSide)
+  );
 
   let listA: ChatThreadSummary[] = [];
   let listB: ChatThreadSummary[] = [];
@@ -2061,8 +2085,9 @@ export function subscribeUserChats(
     };
   };
 
-  const unsubA = onSnapshot(
-    qA,
+  const unsubA = subscribeWithIndexFallback(
+    qAPrimary,
+    qAFallback,
     (snap) => {
       listA = snap.docs.map((ds) => mapDoc({ id: ds.id, data: () => ds.data() }));
       readyA = true;
@@ -2074,8 +2099,9 @@ export function subscribeUserChats(
     }
   );
 
-  const unsubB = onSnapshot(
-    qB,
+  const unsubB = subscribeWithIndexFallback(
+    qBPrimary,
+    qBFallback,
     (snap) => {
       listB = snap.docs.map((ds) => mapDoc({ id: ds.id, data: () => ds.data() }));
       readyB = true;
@@ -2600,11 +2626,15 @@ export async function confirmIncomingThreadMessagesDelivered(
   try {
     const [uA] = [myUid, otherUid].sort();
     const roleField = uA === myUid ? 'userA' : 'userB';
-    const q = query(
-      collection(db, 'chats', chatId, 'messages'),
-      where(roleField, '==', myUid)
+    const msgCol = collection(db, 'chats', chatId, 'messages');
+    const qPrimary = query(
+      msgCol,
+      where(roleField, '==', myUid),
+      orderBy('createdAt', 'desc'),
+      limit(35)
     );
-    const snap = await getDocs(q);
+    const qFallback = query(msgCol, where(roleField, '==', myUid), limit(35));
+    const snap = await getDocsWithIndexFallback(qPrimary, qFallback);
     const toAckIds: string[] = [];
     snap.forEach((ds) => {
       const d = ds.data();
@@ -2759,10 +2789,102 @@ export async function deleteChatMessagesForAll(params: {
 
 // --- REAL CALL HISTORY & INCOMING CALLS SUBSCRIPTION ---
 
+function mapCallSessionDoc(docSnap: {
+  id: string;
+  data: () => Record<string, unknown>;
+}): CallSessionRecord {
+  const d = docSnap.data();
+  return {
+    id: docSnap.id,
+    callerId: String(d.callerId),
+    callerName: String(d.callerName || ''),
+    callerInitials: String(d.callerInitials || getInitials(String(d.callerName || 'CF'))),
+    callerAvatarColor: String(d.callerAvatarColor || '#0E7A34'),
+    calleeId: String(d.calleeId),
+    calleeName: String(d.calleeName || ''),
+    calleeInitials: String(d.calleeInitials || getInitials(String(d.calleeName || 'CF'))),
+    calleeAvatarColor: String(d.calleeAvatarColor || '#0D2B3E'),
+    callType: (d.callType as 'audio' | 'video') ?? 'audio',
+    status: (d.status as CallSessionRecord['status']) ?? 'ended',
+    offerSdp: d.offerSdp ? String(d.offerSdp) : undefined,
+    answerSdp: d.answerSdp ? String(d.answerSdp) : undefined,
+    durationLabel: d.durationLabel ? String(d.durationLabel) : undefined,
+    timestamp: formatTimestampShort(d.createdAt as Timestamp | undefined) || 'Agora',
+    createdAtMs: timestampToMs(d.createdAt as Timestamp | undefined),
+  };
+}
+
+/**
+ * Lightweight listener for incoming ringing calls only.
+ * Reads 0 historical call documents while idle on chats/commercial tabs.
+ */
+export function subscribeIncomingRingingCalls(
+  uid: string,
+  callback: (ringingCalls: CallSessionRecord[]) => void
+): () => void {
+  if (!uid) {
+    callback([]);
+    return () => {};
+  }
+  const qPrimary = query(
+    collection(db, 'calls'),
+    where('calleeId', '==', uid),
+    where('status', '==', 'ringing'),
+    limit(5)
+  );
+  const qFallback = query(
+    collection(db, 'calls'),
+    where('calleeId', '==', uid),
+    limit(10)
+  );
+
+  return subscribeWithIndexFallback(
+    qPrimary,
+    qFallback,
+    (snap) => {
+      const list = snap.docs
+        .map((ds) =>
+          mapCallSessionDoc({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
+        )
+        .filter((c) => c.status === 'ringing')
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
+      callback(list);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, 'calls')
+  );
+}
+
+/**
+ * Single-call status watcher (1 doc) while an incoming ringing prompt is open.
+ */
+export function subscribeSingleCallStatus(
+  callId: string,
+  callback: (call: CallSessionRecord | null) => void
+): () => void {
+  if (!callId || callId === 'pending') {
+    return () => {};
+  }
+  return onSnapshot(
+    doc(db, 'calls', callId),
+    (snap) => {
+      if (!snap.exists()) {
+        callback(null);
+        return;
+      }
+      callback(
+        mapCallSessionDoc({ id: snap.id, data: () => snap.data() as Record<string, unknown> })
+      );
+    },
+    () => {
+      // Ignore transient permission/offline error on single call watch
+    }
+  );
+}
+
 export function subscribeUserCalls(
   uid: string,
   callback: (calls: CallSessionRecord[]) => void,
-  limitCount = 30
+  limitCount = 25
 ): () => void {
   const qCallerPrimary = query(
     collection(db, 'calls'),
@@ -2799,33 +2921,13 @@ export function subscribeUserCalls(
     callback(sorted);
   };
 
-  const mapCall = (docSnap: { id: string; data: () => Record<string, unknown> }): CallSessionRecord => {
-    const d = docSnap.data();
-    return {
-      id: docSnap.id,
-      callerId: String(d.callerId),
-      callerName: String(d.callerName || ''),
-      callerInitials: String(d.callerInitials || getInitials(String(d.callerName || 'CF'))),
-      callerAvatarColor: String(d.callerAvatarColor || '#0E7A34'),
-      calleeId: String(d.calleeId),
-      calleeName: String(d.calleeName || ''),
-      calleeInitials: String(d.calleeInitials || getInitials(String(d.calleeName || 'CF'))),
-      calleeAvatarColor: String(d.calleeAvatarColor || '#0D2B3E'),
-      callType: (d.callType as 'audio' | 'video') ?? 'audio',
-      status: (d.status as CallSessionRecord['status']) ?? 'ended',
-      offerSdp: d.offerSdp ? String(d.offerSdp) : undefined,
-      answerSdp: d.answerSdp ? String(d.answerSdp) : undefined,
-      durationLabel: d.durationLabel ? String(d.durationLabel) : undefined,
-      timestamp: formatTimestampShort(d.createdAt as Timestamp | undefined) || 'Agora',
-      createdAtMs: timestampToMs(d.createdAt as Timestamp | undefined),
-    };
-  };
-
   const unsub1 = subscribeWithIndexFallback(
     qCallerPrimary,
     qCallerFallback,
     (snap) => {
-      listCaller = snap.docs.map((ds) => mapCall({ id: ds.id, data: () => ds.data() as Record<string, unknown> }));
+      listCaller = snap.docs.map((ds) =>
+        mapCallSessionDoc({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
+      );
       emit();
     },
     (error) => handleFirestoreError(error, OperationType.LIST, 'calls')
@@ -2835,7 +2937,9 @@ export function subscribeUserCalls(
     qCalleePrimary,
     qCalleeFallback,
     (snap) => {
-      listCallee = snap.docs.map((ds) => mapCall({ id: ds.id, data: () => ds.data() as Record<string, unknown> }));
+      listCallee = snap.docs.map((ds) =>
+        mapCallSessionDoc({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
+      );
       emit();
     },
     (error) => handleFirestoreError(error, OperationType.LIST, 'calls')
@@ -3400,20 +3504,22 @@ export async function deleteRealProduct(productId: string): Promise<void> {
   }
 }
 
+export interface RoleSubscriptionScope {
+  includeReseller?: boolean;
+  includeManufacturer?: boolean;
+}
+
 export function subscribeConnections(
   uid: string,
-  callback: (connections: FactoryConnection[]) => void
+  callback: (connections: FactoryConnection[]) => void,
+  scope?: RoleSubscriptionScope
 ): () => void {
-  const qReseller = query(
-    collection(db, 'connections'),
-    where('resellerId', '==', uid),
-    limit(60)
-  );
-  const qFactory = query(
-    collection(db, 'connections'),
-    where('factoryId', '==', uid),
-    limit(80)
-  );
+  const includeReseller = scope?.includeReseller !== false;
+  const includeManufacturer = scope?.includeManufacturer !== false;
+  if (!uid || (!includeReseller && !includeManufacturer)) {
+    callback([]);
+    return () => {};
+  }
 
   let mineAsReseller: FactoryConnection[] = [];
   let mineAsFactory: FactoryConnection[] = [];
@@ -3426,32 +3532,49 @@ export function subscribeConnections(
     callback(Array.from(map.values()));
   };
 
-  const u1 = onSnapshot(
-    qReseller,
-    (snap) => {
-      mineAsReseller = snap.docs.map((ds) =>
-        parseConnectionDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
-      );
-      emit();
-    },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'connections')
-  );
+  const unsubs: Array<() => void> = [];
 
-  const u2 = onSnapshot(
-    qFactory,
-    (snap) => {
-      mineAsFactory = snap.docs.map((ds) =>
-        parseConnectionDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
-      );
-      emit();
-    },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'connections')
-  );
+  if (includeReseller) {
+    const qReseller = query(
+      collection(db, 'connections'),
+      where('resellerId', '==', uid),
+      limit(60)
+    );
+    unsubs.push(
+      onSnapshot(
+        qReseller,
+        (snap) => {
+          mineAsReseller = snap.docs.map((ds) =>
+            parseConnectionDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
+          );
+          emit();
+        },
+        (error) => handleFirestoreError(error, OperationType.LIST, 'connections')
+      )
+    );
+  }
 
-  return () => {
-    u1();
-    u2();
-  };
+  if (includeManufacturer) {
+    const qFactory = query(
+      collection(db, 'connections'),
+      where('factoryId', '==', uid),
+      limit(80)
+    );
+    unsubs.push(
+      onSnapshot(
+        qFactory,
+        (snap) => {
+          mineAsFactory = snap.docs.map((ds) =>
+            parseConnectionDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
+          );
+          emit();
+        },
+        (error) => handleFirestoreError(error, OperationType.LIST, 'connections')
+      )
+    );
+  }
+
+  return () => unsubs.forEach((u) => u());
 }
 
 export async function createRealFactoryConnection(params: {
@@ -3832,81 +3955,12 @@ export interface OrdersPaginationMeta {
 export function subscribeOrdersAndSubOrders(
   uid: string,
   callback: (orders: MixedOrder[], meta?: OrdersPaginationMeta) => void,
-  pageSize = 25
+  pageSize = 25,
+  scope?: RoleSubscriptionScope
 ): () => void {
+  const includeReseller = scope?.includeReseller !== false;
+  const includeManufacturer = scope?.includeManufacturer !== false;
   const subPageSize = Math.min(80, pageSize * 2);
-
-  const qBuyerOPrimary = query(
-    collection(db, 'orders'),
-    where('buyerId', '==', uid),
-    orderBy('createdAt', 'desc'),
-    limit(pageSize)
-  );
-  const qBuyerOFallback = query(
-    collection(db, 'orders'),
-    where('buyerId', '==', uid),
-    limit(pageSize)
-  );
-
-  const qResellerOPrimary = query(
-    collection(db, 'orders'),
-    where('resellerId', '==', uid),
-    orderBy('createdAt', 'desc'),
-    limit(pageSize)
-  );
-  const qResellerOFallback = query(
-    collection(db, 'orders'),
-    where('resellerId', '==', uid),
-    limit(pageSize)
-  );
-
-  const qFactoryOPrimary = query(
-    collection(db, 'orders'),
-    where('factoryIds', 'array-contains', uid),
-    orderBy('createdAt', 'desc'),
-    limit(pageSize)
-  );
-  const qFactoryOFallback = query(
-    collection(db, 'orders'),
-    where('factoryIds', 'array-contains', uid),
-    limit(pageSize)
-  );
-
-  const qBuyerSPrimary = query(
-    collection(db, 'sub_orders'),
-    where('buyerId', '==', uid),
-    orderBy('createdAt', 'desc'),
-    limit(subPageSize)
-  );
-  const qBuyerSFallback = query(
-    collection(db, 'sub_orders'),
-    where('buyerId', '==', uid),
-    limit(subPageSize)
-  );
-
-  const qResellerSPrimary = query(
-    collection(db, 'sub_orders'),
-    where('resellerId', '==', uid),
-    orderBy('createdAt', 'desc'),
-    limit(subPageSize)
-  );
-  const qResellerSFallback = query(
-    collection(db, 'sub_orders'),
-    where('resellerId', '==', uid),
-    limit(subPageSize)
-  );
-
-  const qFactorySPrimary = query(
-    collection(db, 'sub_orders'),
-    where('factoryId', '==', uid),
-    orderBy('createdAt', 'desc'),
-    limit(subPageSize)
-  );
-  const qFactorySFallback = query(
-    collection(db, 'sub_orders'),
-    where('factoryId', '==', uid),
-    limit(subPageSize)
-  );
 
   let o1: MixedOrder[] = [];
   let o2: MixedOrder[] = [];
@@ -3934,14 +3988,22 @@ export function subscribeOrdersAndSubOrders(
       if (!o.createdAtMs) return min;
       return min === null ? o.createdAtMs : Math.min(min, o.createdAtMs);
     }, null);
-    const hasMore = o1.length >= pageSize || o2.length >= pageSize || o3.length >= pageSize;
+    const hasMore =
+      o1.length >= pageSize ||
+      (includeReseller && o2.length >= pageSize) ||
+      (includeManufacturer && o3.length >= pageSize);
     callback(sortedOrders, { hasMore, oldestMs });
   };
 
-  const unsubs = [
+  const unsubs: Array<() => void> = [
     subscribeWithIndexFallback(
-      qBuyerOPrimary,
-      qBuyerOFallback,
+      query(
+        collection(db, 'orders'),
+        where('buyerId', '==', uid),
+        orderBy('createdAt', 'desc'),
+        limit(pageSize)
+      ),
+      query(collection(db, 'orders'), where('buyerId', '==', uid), limit(pageSize)),
       (s) => {
         o1 = s.docs.map((ds) =>
           parseOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
@@ -3951,30 +4013,13 @@ export function subscribeOrdersAndSubOrders(
       (e) => handleFirestoreError(e, OperationType.LIST, 'orders')
     ),
     subscribeWithIndexFallback(
-      qResellerOPrimary,
-      qResellerOFallback,
-      (s) => {
-        o2 = s.docs.map((ds) =>
-          parseOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
-        );
-        emit();
-      },
-      (e) => handleFirestoreError(e, OperationType.LIST, 'orders')
-    ),
-    subscribeWithIndexFallback(
-      qFactoryOPrimary,
-      qFactoryOFallback,
-      (s) => {
-        o3 = s.docs.map((ds) =>
-          parseOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
-        );
-        emit();
-      },
-      (e) => handleFirestoreError(e, OperationType.LIST, 'orders')
-    ),
-    subscribeWithIndexFallback(
-      qBuyerSPrimary,
-      qBuyerSFallback,
+      query(
+        collection(db, 'sub_orders'),
+        where('buyerId', '==', uid),
+        orderBy('createdAt', 'desc'),
+        limit(subPageSize)
+      ),
+      query(collection(db, 'sub_orders'), where('buyerId', '==', uid), limit(subPageSize)),
       (s) => {
         s1 = s.docs.map((ds) =>
           parseSubOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
@@ -3983,29 +4028,85 @@ export function subscribeOrdersAndSubOrders(
       },
       (e) => handleFirestoreError(e, OperationType.LIST, 'sub_orders')
     ),
-    subscribeWithIndexFallback(
-      qResellerSPrimary,
-      qResellerSFallback,
-      (s) => {
-        s2 = s.docs.map((ds) =>
-          parseSubOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
-        );
-        emit();
-      },
-      (e) => handleFirestoreError(e, OperationType.LIST, 'sub_orders')
-    ),
-    subscribeWithIndexFallback(
-      qFactorySPrimary,
-      qFactorySFallback,
-      (s) => {
-        s3 = s.docs.map((ds) =>
-          parseSubOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
-        );
-        emit();
-      },
-      (e) => handleFirestoreError(e, OperationType.LIST, 'sub_orders')
-    ),
   ];
+
+  if (includeReseller) {
+    unsubs.push(
+      subscribeWithIndexFallback(
+        query(
+          collection(db, 'orders'),
+          where('resellerId', '==', uid),
+          orderBy('createdAt', 'desc'),
+          limit(pageSize)
+        ),
+        query(collection(db, 'orders'), where('resellerId', '==', uid), limit(pageSize)),
+        (s) => {
+          o2 = s.docs.map((ds) =>
+            parseOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
+          );
+          emit();
+        },
+        (e) => handleFirestoreError(e, OperationType.LIST, 'orders')
+      ),
+      subscribeWithIndexFallback(
+        query(
+          collection(db, 'sub_orders'),
+          where('resellerId', '==', uid),
+          orderBy('createdAt', 'desc'),
+          limit(subPageSize)
+        ),
+        query(collection(db, 'sub_orders'), where('resellerId', '==', uid), limit(subPageSize)),
+        (s) => {
+          s2 = s.docs.map((ds) =>
+            parseSubOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
+          );
+          emit();
+        },
+        (e) => handleFirestoreError(e, OperationType.LIST, 'sub_orders')
+      )
+    );
+  }
+
+  if (includeManufacturer) {
+    unsubs.push(
+      subscribeWithIndexFallback(
+        query(
+          collection(db, 'orders'),
+          where('factoryIds', 'array-contains', uid),
+          orderBy('createdAt', 'desc'),
+          limit(pageSize)
+        ),
+        query(
+          collection(db, 'orders'),
+          where('factoryIds', 'array-contains', uid),
+          limit(pageSize)
+        ),
+        (s) => {
+          o3 = s.docs.map((ds) =>
+            parseOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
+          );
+          emit();
+        },
+        (e) => handleFirestoreError(e, OperationType.LIST, 'orders')
+      ),
+      subscribeWithIndexFallback(
+        query(
+          collection(db, 'sub_orders'),
+          where('factoryId', '==', uid),
+          orderBy('createdAt', 'desc'),
+          limit(subPageSize)
+        ),
+        query(collection(db, 'sub_orders'), where('factoryId', '==', uid), limit(subPageSize)),
+        (s) => {
+          s3 = s.docs.map((ds) =>
+            parseSubOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
+          );
+          emit();
+        },
+        (e) => handleFirestoreError(e, OperationType.LIST, 'sub_orders')
+      )
+    );
+  }
 
   return () => unsubs.forEach((u) => u());
 }
@@ -4014,17 +4115,30 @@ export async function fetchOlderOrdersPage(params: {
   uid: string;
   beforeMs: number;
   pageSize?: number;
+  includeReseller?: boolean;
+  includeManufacturer?: boolean;
 }): Promise<{ orders: MixedOrder[]; hasMore: boolean; oldestMs: number | null }> {
   const pageSize = params.pageSize ?? 25;
   if (!params.uid || !params.beforeMs) {
     return { orders: [], hasMore: false, oldestMs: null };
   }
+  const includeReseller = params.includeReseller !== false;
+  const includeManufacturer = params.includeManufacturer !== false;
   const cursorTs = Timestamp.fromMillis(params.beforeMs);
   const subPageSize = Math.min(80, pageSize * 2);
 
+  const safeGet = async (q: Query<DocumentData>): Promise<QuerySnapshot<DocumentData> | null> => {
+    try {
+      return await getDocs(q);
+    } catch (error) {
+      if (isMissingIndexError(error)) return null;
+      throw error;
+    }
+  };
+
   try {
     const [bO, rO, fO, bS, rS, fS] = await Promise.all([
-      getDocs(
+      safeGet(
         query(
           collection(db, 'orders'),
           where('buyerId', '==', params.uid),
@@ -4033,25 +4147,29 @@ export async function fetchOlderOrdersPage(params: {
           limit(pageSize)
         )
       ),
-      getDocs(
-        query(
-          collection(db, 'orders'),
-          where('resellerId', '==', params.uid),
-          orderBy('createdAt', 'desc'),
-          startAfter(cursorTs),
-          limit(pageSize)
-        )
-      ),
-      getDocs(
-        query(
-          collection(db, 'orders'),
-          where('factoryIds', 'array-contains', params.uid),
-          orderBy('createdAt', 'desc'),
-          startAfter(cursorTs),
-          limit(pageSize)
-        )
-      ),
-      getDocs(
+      includeReseller
+        ? safeGet(
+            query(
+              collection(db, 'orders'),
+              where('resellerId', '==', params.uid),
+              orderBy('createdAt', 'desc'),
+              startAfter(cursorTs),
+              limit(pageSize)
+            )
+          )
+        : Promise.resolve(null),
+      includeManufacturer
+        ? safeGet(
+            query(
+              collection(db, 'orders'),
+              where('factoryIds', 'array-contains', params.uid),
+              orderBy('createdAt', 'desc'),
+              startAfter(cursorTs),
+              limit(pageSize)
+            )
+          )
+        : Promise.resolve(null),
+      safeGet(
         query(
           collection(db, 'sub_orders'),
           where('buyerId', '==', params.uid),
@@ -4060,28 +4178,33 @@ export async function fetchOlderOrdersPage(params: {
           limit(subPageSize)
         )
       ),
-      getDocs(
-        query(
-          collection(db, 'sub_orders'),
-          where('resellerId', '==', params.uid),
-          orderBy('createdAt', 'desc'),
-          startAfter(cursorTs),
-          limit(subPageSize)
-        )
-      ),
-      getDocs(
-        query(
-          collection(db, 'sub_orders'),
-          where('factoryId', '==', params.uid),
-          orderBy('createdAt', 'desc'),
-          startAfter(cursorTs),
-          limit(subPageSize)
-        )
-      ),
+      includeReseller
+        ? safeGet(
+            query(
+              collection(db, 'sub_orders'),
+              where('resellerId', '==', params.uid),
+              orderBy('createdAt', 'desc'),
+              startAfter(cursorTs),
+              limit(subPageSize)
+            )
+          )
+        : Promise.resolve(null),
+      includeManufacturer
+        ? safeGet(
+            query(
+              collection(db, 'sub_orders'),
+              where('factoryId', '==', params.uid),
+              orderBy('createdAt', 'desc'),
+              startAfter(cursorTs),
+              limit(subPageSize)
+            )
+          )
+        : Promise.resolve(null),
     ]);
 
     const subMap = new Map<string, SubOrder>();
     for (const snap of [bS, rS, fS]) {
+      if (!snap) continue;
       for (const ds of snap.docs) {
         subMap.set(
           ds.id,
@@ -4092,6 +4215,7 @@ export async function fetchOlderOrdersPage(params: {
 
     const orderMap = new Map<string, MixedOrder>();
     for (const snap of [bO, rO, fO]) {
+      if (!snap) continue;
       for (const ds of snap.docs) {
         const parsed = parseOrderDocSnap({
           id: ds.id,
@@ -4112,7 +4236,9 @@ export async function fetchOlderOrdersPage(params: {
       return min === null ? o.createdAtMs : Math.min(min, o.createdAtMs);
     }, null);
     const hasMore =
-      bO.docs.length >= pageSize || rO.docs.length >= pageSize || fO.docs.length >= pageSize;
+      (bO?.docs.length ?? 0) >= pageSize ||
+      (rO?.docs.length ?? 0) >= pageSize ||
+      (fO?.docs.length ?? 0) >= pageSize;
 
     return { orders: sorted, hasMore, oldestMs };
   } catch (error) {
@@ -4456,30 +4582,15 @@ export async function updateRealSubOrder(
 export function subscribePayments(
   uid: string,
   callback: (payments: DualPaymentRecord[]) => void,
-  limitCount = 30
+  limitCount = 25,
+  scope?: { includeOwner?: boolean; includeCounterparty?: boolean }
 ): () => void {
-  const qOwnerPrimary = query(
-    collection(db, 'payments'),
-    where('ownerId', '==', uid),
-    orderBy('updatedAt', 'desc'),
-    limit(limitCount)
-  );
-  const qOwnerFallback = query(
-    collection(db, 'payments'),
-    where('ownerId', '==', uid),
-    limit(limitCount)
-  );
-  const qCounterPrimary = query(
-    collection(db, 'payments'),
-    where('counterpartyId', '==', uid),
-    orderBy('updatedAt', 'desc'),
-    limit(limitCount)
-  );
-  const qCounterFallback = query(
-    collection(db, 'payments'),
-    where('counterpartyId', '==', uid),
-    limit(limitCount)
-  );
+  const includeOwner = scope?.includeOwner !== false;
+  const includeCounterparty = scope?.includeCounterparty !== false;
+  if (!uid || (!includeOwner && !includeCounterparty)) {
+    callback([]);
+    return () => {};
+  }
 
   let p1: DualPaymentRecord[] = [];
   let p2: DualPaymentRecord[] = [];
@@ -4519,30 +4630,51 @@ export function subscribePayments(
     };
   };
 
-  const u1 = subscribeWithIndexFallback(
-    qOwnerPrimary,
-    qOwnerFallback,
-    (snap) => {
-      p1 = snap.docs.map((ds) => parse({ id: ds.id, data: () => ds.data() as Record<string, unknown> }));
-      emit();
-    },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'payments')
-  );
+  const unsubs: Array<() => void> = [];
 
-  const u2 = subscribeWithIndexFallback(
-    qCounterPrimary,
-    qCounterFallback,
-    (snap) => {
-      p2 = snap.docs.map((ds) => parse({ id: ds.id, data: () => ds.data() as Record<string, unknown> }));
-      emit();
-    },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'payments')
-  );
+  if (includeOwner) {
+    unsubs.push(
+      subscribeWithIndexFallback(
+        query(
+          collection(db, 'payments'),
+          where('ownerId', '==', uid),
+          orderBy('updatedAt', 'desc'),
+          limit(limitCount)
+        ),
+        query(collection(db, 'payments'), where('ownerId', '==', uid), limit(limitCount)),
+        (snap) => {
+          p1 = snap.docs.map((ds) =>
+            parse({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
+          );
+          emit();
+        },
+        (error) => handleFirestoreError(error, OperationType.LIST, 'payments')
+      )
+    );
+  }
 
-  return () => {
-    u1();
-    u2();
-  };
+  if (includeCounterparty) {
+    unsubs.push(
+      subscribeWithIndexFallback(
+        query(
+          collection(db, 'payments'),
+          where('counterpartyId', '==', uid),
+          orderBy('updatedAt', 'desc'),
+          limit(limitCount)
+        ),
+        query(collection(db, 'payments'), where('counterpartyId', '==', uid), limit(limitCount)),
+        (snap) => {
+          p2 = snap.docs.map((ds) =>
+            parse({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
+          );
+          emit();
+        },
+        (error) => handleFirestoreError(error, OperationType.LIST, 'payments')
+      )
+    );
+  }
+
+  return () => unsubs.forEach((u) => u());
 }
 
 export async function updateRealPayment(
@@ -4571,7 +4703,7 @@ export async function updateRealPayment(
   }
 }
 
-export async function fetchPublicUserStorefront(uid: string): Promise<{
+export type PublicStorefrontProfileSnapshot = {
   uid: string;
   displayName: string;
   avatarUrl?: string;
@@ -4589,7 +4721,17 @@ export async function fetchPublicUserStorefront(uid: string): Promise<{
   resellerReleasePreference?: ResellerReleasePreference;
   resellerReleaseNote?: string;
   defaultCarrierDeadlineDays?: number;
-} | null> {
+};
+
+export async function fetchPublicUserStorefront(
+  uid: string,
+  options?: { forceRefresh?: boolean }
+): Promise<PublicStorefrontProfileSnapshot | null> {
+  if (!uid) return null;
+  if (!options?.forceRefresh) {
+    const cached = getCachedUserStorefront<PublicStorefrontProfileSnapshot>(uid);
+    if (cached) return cached;
+  }
   try {
     const snap = await getDoc(doc(db, 'users', uid));
     if (!snap.exists()) return null;
@@ -4600,7 +4742,7 @@ export async function fetchPublicUserStorefront(uid: string): Promise<{
       subscriptionEndsAt: typeof d.subscriptionEndsAt === 'number' ? d.subscriptionEndsAt : 0,
       trialEndsAt: typeof d.trialEndsAt === 'number' ? d.trialEndsAt : 0,
     });
-    return {
+    const parsed: PublicStorefrontProfileSnapshot = {
       uid,
       displayName: String(d.displayName || ''),
       avatarUrl: d.avatarUrl ? String(d.avatarUrl) : undefined,
@@ -4637,6 +4779,8 @@ export async function fetchPublicUserStorefront(uid: string): Promise<{
           ? Math.round(d.defaultCarrierDeadlineDays)
           : undefined,
     };
+    setCachedUserStorefront(uid, parsed);
+    return parsed;
   } catch {
     return null;
   }
