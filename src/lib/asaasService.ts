@@ -271,6 +271,68 @@ export async function fetchPaidOrderOverrides(): Promise<PaidOrderOverride[]> {
   }
 }
 
+export interface DeliveryOrderOverride {
+  orderId: string;
+  orderCode?: string;
+  deliveryAddress: string;
+  volumeMarkingNote: string;
+  deliveryAddressSubmittedAtMs: number;
+  pendingRulesSync?: boolean;
+}
+
+export async function submitOrderDeliveryDetails(
+  orderId: string,
+  payload: { deliveryAddress: string; volumeMarkingNote: string }
+): Promise<DeliveryOrderOverride> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Sessão inválida. Faça login novamente para salvar o endereço.');
+  }
+  const idToken = await user.getIdToken();
+  const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/delivery-details`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<DeliveryOrderOverride> & {
+    error?: string;
+  };
+  if (!res.ok || !data.deliveryAddress) {
+    throw new Error(data.error || `Falha ao salvar endereço (${res.status}).`);
+  }
+  return {
+    orderId: data.orderId || orderId,
+    orderCode: data.orderCode,
+    deliveryAddress: data.deliveryAddress,
+    volumeMarkingNote: data.volumeMarkingNote || payload.volumeMarkingNote.trim(),
+    deliveryAddressSubmittedAtMs: data.deliveryAddressSubmittedAtMs || Date.now(),
+    pendingRulesSync: data.pendingRulesSync,
+  };
+}
+
+export async function fetchDeliveryOrderOverrides(): Promise<DeliveryOrderOverride[]> {
+  const user = auth.currentUser;
+  if (!user) return [];
+  try {
+    const idToken = await user.getIdToken();
+    const res = await fetch('/api/orders/delivery-overrides', {
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+    });
+    if (!res.ok) return [];
+    const data = (await res.json().catch(() => ({}))) as {
+      overrides?: DeliveryOrderOverride[];
+    };
+    return Array.isArray(data.overrides) ? data.overrides : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function cancelOrderAndReleaseStock(
   orderId: string,
   reason: OrderCancelReason

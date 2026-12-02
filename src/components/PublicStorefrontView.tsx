@@ -13,12 +13,15 @@ import {
   FileWarning,
   HelpCircle,
   Images,
+  Loader2,
+  MapPin,
   Minus,
   Package,
   Plus,
   QrCode,
   RefreshCw,
   Search,
+  Send,
   ShieldCheck,
   ShoppingBag,
   Star,
@@ -176,6 +179,10 @@ interface PublicStorefrontViewProps {
     reason: 'buyer_cancelled'
   ) => Promise<CancelOrderResult>;
   onConfirmOrderDelivered?: (order: MixedOrder) => Promise<void>;
+  onSubmitOrderDeliveryDetails?: (
+    order: MixedOrder,
+    payload: { deliveryAddress: string; volumeMarkingNote: string }
+  ) => Promise<void>;
   onSubmitReview?: (params: {
     orderId: string;
     orderCode: string;
@@ -217,6 +224,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   onSyncOrderStatus,
   onCancelOrder,
   onConfirmOrderDelivered,
+  onSubmitOrderDeliveryDetails,
   onSubmitReview,
   onSubmitDeliveryReport,
   onDeleteOwnListing,
@@ -250,6 +258,12 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   >({});
   const [confirmCancelOrderId, setConfirmCancelOrderId] = useState<string | null>(null);
   const [cancelLoadingOrderId, setCancelLoadingOrderId] = useState<string | null>(null);
+  const [deliveryAddressDraftMap, setDeliveryAddressDraftMap] = useState<Record<string, string>>({});
+  const [volumeNoteDraftMap, setVolumeNoteDraftMap] = useState<Record<string, string>>({});
+  const [editingDeliveryOrderMap, setEditingDeliveryOrderMap] = useState<Record<string, boolean>>({});
+  const [savingDeliveryOrderId, setSavingDeliveryOrderId] = useState<string | null>(null);
+  const [deliveryErrorMap, setDeliveryErrorMap] = useState<Record<string, string>>({});
+  const [savedDeliveryConfirmMap, setSavedDeliveryConfirmMap] = useState<Record<string, boolean>>({});
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const hasActiveOrderCountdown = useMemo(
     () =>
@@ -1717,7 +1731,13 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                         </div>
                         <div className="text-right">
                           <span className="font-mono text-base font-bold text-[#0E7A34] tabular-nums">
-                            {formatBRL(orderBreakdown.buyerChargedTotal)}
+                            {formatBRL(
+                              isOrderPaidConfirmed &&
+                                typeof order.buyerChargedTotal === 'number' &&
+                                order.buyerChargedTotal > 0
+                                ? order.buyerChargedTotal
+                                : orderBreakdown.buyerChargedTotal
+                            )}
                           </span>
                           {selectedMethod === 'credit_card' && selectedInst > 1 && (
                             <span className="block font-mono text-[11px] text-slate-500 tabular-nums">
@@ -2209,16 +2229,234 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                                 </span>
                               </div>
                             </div>
-                            {order.deliveryAddress && (
-                              <p className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] text-slate-700">
-                                <strong>Endereço de entrega:</strong> {order.deliveryAddress}
-                              </p>
-                            )}
-                            {order.volumeMarkingNote && (
-                              <p className="rounded-lg border border-emerald-200 bg-emerald-50/50 px-2.5 py-1.5 text-[11px] text-slate-800">
-                                <strong>Escrever nos volumes:</strong> {order.volumeMarkingNote}
-                              </p>
-                            )}
+                            {/* Delivery Address & Volume Marking Form / Saved Confirmation */}
+                            {(() => {
+                              const savedAddr = order.deliveryAddress?.trim() || '';
+                              const savedVol = order.volumeMarkingNote?.trim() || '';
+                              const isEditingDel = Boolean(editingDeliveryOrderMap[order.id]);
+                              const canEditDel =
+                                Boolean(onSubmitOrderDeliveryDetails) &&
+                                order.status !== 'cancelled' &&
+                                order.status !== 'dispatched' &&
+                                order.status !== 'completed';
+                              const draftAddr = deliveryAddressDraftMap[order.id] ?? savedAddr;
+                              const draftVol = volumeNoteDraftMap[order.id] ?? savedVol;
+                              const delErr = deliveryErrorMap[order.id] || '';
+                              const justSaved = Boolean(savedDeliveryConfirmMap[order.id]);
+
+                              if (savedAddr && savedVol && !isEditingDel) {
+                                return (
+                                  <div className="space-y-2 rounded-xl border border-emerald-200 bg-white p-3">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#0B5D27]">
+                                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#0E7A34]" />
+                                        {justSaved
+                                          ? 'Endereço salvo e enviado para o revendedor agora!'
+                                          : 'Endereço salvo e enviado para o revendedor'}
+                                        {order.deliveryAddressSubmittedAtMs
+                                          ? ` · ${new Date(
+                                              order.deliveryAddressSubmittedAtMs
+                                            ).toLocaleString('pt-BR', {
+                                              day: '2-digit',
+                                              month: '2-digit',
+                                              hour: '2-digit',
+                                              minute: '2-digit',
+                                            })}`
+                                          : ''}
+                                      </span>
+                                      {canEditDel && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setDeliveryAddressDraftMap((p) => ({
+                                              ...p,
+                                              [order.id]: savedAddr,
+                                            }));
+                                            setVolumeNoteDraftMap((p) => ({
+                                              ...p,
+                                              [order.id]: savedVol,
+                                            }));
+                                            setEditingDeliveryOrderMap((p) => ({
+                                              ...p,
+                                              [order.id]: true,
+                                            }));
+                                          }}
+                                          className="text-[11px] font-semibold text-[#0E7A34] hover:underline"
+                                        >
+                                          Alterar
+                                        </button>
+                                      )}
+                                    </div>
+                                    <p className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-700">
+                                      <strong>Endereço de entrega:</strong> {savedAddr}
+                                    </p>
+                                    <p className="rounded-lg border border-emerald-200 bg-emerald-50/50 px-2.5 py-1.5 text-[11px] text-slate-800">
+                                      <strong>Escrever nos volumes:</strong> {savedVol}
+                                    </p>
+                                  </div>
+                                );
+                              }
+
+                              if (canEditDel && onSubmitOrderDeliveryDetails) {
+                                return (
+                                  <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+                                    <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-800">
+                                      <MapPin className="h-3.5 w-3.5 text-[#0E7A34]" />
+                                      <span>
+                                        Informe o endereço de entrega e o que escrever nos volumes
+                                      </span>
+                                    </div>
+                                    {savedAddr && (
+                                      <p className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 text-[11px] text-[#0B5D27]">
+                                        <strong>Endereço salvo:</strong> {savedAddr}
+                                      </p>
+                                    )}
+                                    <textarea
+                                      rows={2}
+                                      value={draftAddr}
+                                      onChange={(e) => {
+                                        const v = e.target.value;
+                                        setDeliveryAddressDraftMap((p) => ({
+                                          ...p,
+                                          [order.id]: v,
+                                        }));
+                                        if (delErr) {
+                                          setDeliveryErrorMap((p) => ({
+                                            ...p,
+                                            [order.id]: '',
+                                          }));
+                                        }
+                                      }}
+                                      maxLength={400}
+                                      placeholder="Endereço completo (rua, nº, bairro, cidade/UF, CEP ou transportadora)..."
+                                      className="w-full resize-none rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-[#0E7A34] focus:bg-white focus:outline-none"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={draftVol}
+                                      onChange={(e) => {
+                                        const v = e.target.value;
+                                        setVolumeNoteDraftMap((p) => ({
+                                          ...p,
+                                          [order.id]: v,
+                                        }));
+                                        if (delErr) {
+                                          setDeliveryErrorMap((p) => ({
+                                            ...p,
+                                            [order.id]: '',
+                                          }));
+                                        }
+                                      }}
+                                      maxLength={240}
+                                      placeholder="O que escrever nos volumes (ex.: Loja / Nome / Telefone)..."
+                                      className="w-full rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-[#0E7A34] focus:bg-white focus:outline-none"
+                                    />
+                                    {delErr && (
+                                      <p className="rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700">
+                                        {delErr}
+                                      </p>
+                                    )}
+                                    <div className="flex items-center gap-2">
+                                      <button
+                                        type="button"
+                                        disabled={savingDeliveryOrderId === order.id}
+                                        onClick={async () => {
+                                          const cleanA = draftAddr.trim();
+                                          const cleanV = draftVol.trim();
+                                          if (cleanA.length < 8) {
+                                            setDeliveryErrorMap((p) => ({
+                                              ...p,
+                                              [order.id]:
+                                                'Informe o endereço completo de entrega (mínimo 8 caracteres).',
+                                            }));
+                                            return;
+                                          }
+                                          if (cleanV.length < 2) {
+                                            setDeliveryErrorMap((p) => ({
+                                              ...p,
+                                              [order.id]:
+                                                'Informe o que escrever nos volumes (mínimo 2 caracteres).',
+                                            }));
+                                            return;
+                                          }
+                                          setDeliveryErrorMap((p) => ({
+                                            ...p,
+                                            [order.id]: '',
+                                          }));
+                                          setSavingDeliveryOrderId(order.id);
+                                          try {
+                                            await onSubmitOrderDeliveryDetails(order, {
+                                              deliveryAddress: cleanA,
+                                              volumeMarkingNote: cleanV,
+                                            });
+                                            setEditingDeliveryOrderMap((p) => ({
+                                              ...p,
+                                              [order.id]: false,
+                                            }));
+                                            setSavedDeliveryConfirmMap((p) => ({
+                                              ...p,
+                                              [order.id]: true,
+                                            }));
+                                            setOrderNotice(
+                                              `Endereço de entrega salvo e enviado ao revendedor no pedido ${order.orderCode}!`
+                                            );
+                                          } catch (err) {
+                                            setDeliveryErrorMap((p) => ({
+                                              ...p,
+                                              [order.id]:
+                                                err instanceof Error && err.message
+                                                  ? err.message
+                                                  : 'Não foi possível salvar o endereço agora.',
+                                            }));
+                                          } finally {
+                                            setSavingDeliveryOrderId(null);
+                                          }
+                                        }}
+                                        className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#0E7A34] px-3 text-[11px] font-bold text-white hover:bg-[#0B5D27] disabled:opacity-50"
+                                      >
+                                        {savingDeliveryOrderId === order.id ? (
+                                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                        ) : (
+                                          <Send className="h-3.5 w-3.5" />
+                                        )}
+                                        {savingDeliveryOrderId === order.id
+                                          ? 'Salvando e enviando...'
+                                          : 'Salvar e enviar para o revendedor'}
+                                      </button>
+                                      {isEditingDel && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setEditingDeliveryOrderMap((p) => ({
+                                              ...p,
+                                              [order.id]: false,
+                                            }))
+                                          }
+                                          className="h-9 rounded-lg border border-slate-200 px-3 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
+                                        >
+                                          Cancelar
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              }
+
+                              return (
+                                <>
+                                  {savedAddr && (
+                                    <p className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] text-slate-700">
+                                      <strong>Endereço de entrega:</strong> {savedAddr}
+                                    </p>
+                                  )}
+                                  {savedVol && (
+                                    <p className="rounded-lg border border-emerald-200 bg-emerald-50/50 px-2.5 py-1.5 text-[11px] text-slate-800">
+                                      <strong>Escrever nos volumes:</strong> {savedVol}
+                                    </p>
+                                  )}
+                                </>
+                              );
+                            })()}
                             {(order.shippingReceiptNote || order.shippingReceiptUrl) && (
                               <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 text-[11px] text-emerald-950">
                                 <strong>Comprovante da postagem:</strong>{' '}

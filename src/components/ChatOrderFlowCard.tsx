@@ -136,6 +136,8 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
   const [volumeNoteDraft, setVolumeNoteDraft] = useState('');
   const [editingDelivery, setEditingDelivery] = useState(false);
   const [savingDelivery, setSavingDelivery] = useState(false);
+  const [deliveryError, setDeliveryError] = useState('');
+  const [justSavedDelivery, setJustSavedDelivery] = useState(false);
   const [receiptNoteDraft, setReceiptNoteDraft] = useState('');
   const [receiptPreviewUrl, setReceiptPreviewUrl] = useState<string | null>(null);
   const [compressingReceipt, setCompressingReceipt] = useState(false);
@@ -235,14 +237,8 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
     [productItems]
   );
 
-  // Financial display respecting separation of values
+  // Unified customer-paid total shown consistently across buyer, reseller, and advertiser
   const displayTotal = useMemo(() => {
-    if (isFactoryOnly && order) {
-      const myFactoryTotal = order.subOrders
-        .filter((s) => s.factoryId === myUid)
-        .reduce((acc, s) => acc + Number(s.factoryCost || 0), 0);
-      return myFactoryTotal > 0 ? myFactoryTotal : order.factoryCostTotal;
-    }
     if (typeof order?.buyerChargedTotal === 'number' && order.buyerChargedTotal > 0) {
       return order.buyerChargedTotal;
     }
@@ -250,7 +246,7 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
       return order.buyerFinalTotal;
     }
     return typeof msg.orderTotal === 'number' ? msg.orderTotal : 0;
-  }, [isFactoryOnly, order, myUid, msg.orderTotal]);
+  }, [order, msg.orderTotal]);
 
   const badge = getOrderOverallBadge(order, msg.orderStatusLabel);
 
@@ -284,15 +280,19 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
     const cleanAddress = addressDraft.trim();
     const cleanVolumeNote = volumeNoteDraft.trim();
     if (cleanAddress.length < 8) {
-      onNotify?.('Informe o endereço completo de entrega (rua, número, bairro, cidade e CEP).');
+      const msgText = 'Informe o endereço completo de entrega (mínimo 8 caracteres).';
+      setDeliveryError(msgText);
+      onNotify?.(msgText);
       return;
     }
     if (cleanVolumeNote.length < 2) {
-      onNotify?.(
-        'Informe a observação do que escrever nos volumes (identificação/nome/loja nos volumes).'
-      );
+      const msgText =
+        'Informe a observação do que escrever nos volumes (identificação/nome/loja nos volumes).';
+      setDeliveryError(msgText);
+      onNotify?.(msgText);
       return;
     }
+    setDeliveryError('');
     setSavingDelivery(true);
     try {
       await onSubmitDeliveryDetails(order, {
@@ -302,6 +302,14 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
       setEditingDelivery(false);
       setAddressDraft('');
       setVolumeNoteDraft('');
+      setJustSavedDelivery(true);
+    } catch (err) {
+      const msgText =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Não foi possível salvar o endereço agora. Tente novamente.';
+      setDeliveryError(msgText);
+      onNotify?.(msgText);
     } finally {
       setSavingDelivery(false);
     }
@@ -384,7 +392,7 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
           </span>
           {displayTotal > 0 && (
             <span className="shrink-0 font-mono text-sm font-bold text-[#0E7A34] tabular-nums">
-              {isFactoryOnly ? `Repasse ${formatBRL(displayTotal)}` : formatBRL(displayTotal)}
+              {formatBRL(displayTotal)}
             </span>
           )}
         </div>
@@ -675,7 +683,7 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
                   <MapPin className="h-3 w-3 text-[#0E7A34]" />
                   Endereço e identificação nos volumes
                 </span>
-                {hasDeliveryAddress && hasVolumeNote && !editingDelivery && (
+                {(hasDeliveryAddress || hasVolumeNote) && !editingDelivery && (
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
@@ -691,6 +699,7 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
                         onClick={() => {
                           setAddressDraft(savedAddress);
                           setVolumeNoteDraft(savedVolumeNote);
+                          setDeliveryError('');
                           setEditingDelivery(true);
                         }}
                         className="text-[10px] font-semibold text-[#0E7A34] hover:underline"
@@ -704,6 +713,24 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
 
               {hasDeliveryAddress && hasVolumeNote && !editingDelivery ? (
                 <div className="space-y-1.5 text-[11px]">
+                  <div className="flex items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50 px-2 py-1.5 text-[10px] font-bold text-[#0B5D27]">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#0E7A34]" />
+                    <span>
+                      {justSavedDelivery
+                        ? 'Endereço salvo e enviado para o revendedor agora!'
+                        : isBuyer
+                          ? 'Endereço salvo e enviado para o revendedor'
+                          : 'Endereço enviado pelo cliente'}
+                      {order?.deliveryAddressSubmittedAtMs
+                        ? ` · ${new Date(order.deliveryAddressSubmittedAtMs).toLocaleString('pt-BR', {
+                            day: '2-digit',
+                            month: '2-digit',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}`
+                        : ''}
+                    </span>
+                  </div>
                   <div className="rounded-md bg-slate-50 px-2 py-1.5 border border-slate-200/70">
                     <span className="block text-[10px] font-bold text-slate-500">
                       Endereço de entrega:
@@ -724,6 +751,11 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
                 </div>
               ) : order && isBuyer && !isDispatchedOrDone && onSubmitDeliveryDetails ? (
                 <div className="space-y-2">
+                  {hasDeliveryAddress && (
+                    <div className="rounded-md border border-emerald-200 bg-emerald-50/70 px-2 py-1.5 text-[10px] text-[#0B5D27]">
+                      <strong>Endereço já salvo:</strong> {savedAddress}
+                    </div>
+                  )}
                   <div>
                     <label className="mb-0.5 block text-[10px] font-bold text-slate-700">
                       Endereço de entrega <span className="text-rose-600">*</span>
@@ -731,7 +763,10 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
                     <textarea
                       rows={2}
                       value={addressDraft}
-                      onChange={(e) => setAddressDraft(e.target.value)}
+                      onChange={(e) => {
+                        setAddressDraft(e.target.value);
+                        if (deliveryError) setDeliveryError('');
+                      }}
                       maxLength={400}
                       placeholder="Rua, nº, bairro, cidade/UF, CEP e complemento ou transportadora..."
                       className="w-full resize-none rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-[#0E7A34] focus:bg-white focus:outline-none"
@@ -739,35 +774,39 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
                   </div>
                   <div>
                     <label className="mb-0.5 block text-[10px] font-bold text-slate-700">
-                      O que escrever nos volumes (descrição/identificação){' '}
+                      O que escrever nos volumes (identificação){' '}
                       <span className="text-rose-600">*</span>
                     </label>
                     <input
                       type="text"
                       value={volumeNoteDraft}
-                      onChange={(e) => setVolumeNoteDraft(e.target.value)}
+                      onChange={(e) => {
+                        setVolumeNoteDraft(e.target.value);
+                        if (deliveryError) setDeliveryError('');
+                      }}
                       maxLength={240}
-                      placeholder="Ex.: Loja Maria Calçados - A/C João - Tel (11) 99999-0000"
+                      placeholder="Ex.: Nome do cliente / Loja - Tel (11) 99999-0000"
                       className="w-full rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-[#0E7A34] focus:bg-white focus:outline-none"
                     />
                   </div>
+                  {deliveryError && (
+                    <p className="rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-semibold text-rose-700">
+                      {deliveryError}
+                    </p>
+                  )}
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      disabled={
-                        savingDelivery ||
-                        addressDraft.trim().length < 8 ||
-                        volumeNoteDraft.trim().length < 2
-                      }
+                      disabled={savingDelivery}
                       onClick={() => void handleSaveDeliveryDetails()}
-                      className="inline-flex min-h-[32px] flex-1 items-center justify-center gap-1 rounded-lg bg-[#0E7A34] px-2.5 text-[11px] font-bold text-white transition hover:bg-[#0B5D27] disabled:opacity-50"
+                      className="inline-flex min-h-[34px] flex-1 items-center justify-center gap-1 rounded-lg bg-[#0E7A34] px-2.5 text-[11px] font-bold text-white transition hover:bg-[#0B5D27] disabled:opacity-50"
                     >
                       {savingDelivery ? (
                         <Loader2 className="h-3 w-3 animate-spin" />
                       ) : (
                         <Send className="h-3 w-3" />
                       )}
-                      {savingDelivery ? 'Salvando...' : 'Enviar endereço e volumes'}
+                      {savingDelivery ? 'Salvando e enviando...' : 'Salvar e enviar endereço'}
                     </button>
                     {editingDelivery && (
                       <button
@@ -776,8 +815,9 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
                           setEditingDelivery(false);
                           setAddressDraft('');
                           setVolumeNoteDraft('');
+                          setDeliveryError('');
                         }}
-                        className="min-h-[32px] rounded-lg border border-slate-200 px-2 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
+                        className="min-h-[34px] rounded-lg border border-slate-200 px-2 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
                       >
                         Cancelar
                       </button>

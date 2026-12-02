@@ -6346,6 +6346,19 @@ export function subscribeAllOrdersForAdmin(
             d.resellerShareReleaseStatus === 'released_on_delivery'
               ? (d.resellerShareReleaseStatus as ResellerShareReleaseStatus)
               : undefined,
+          orderAgreementHistory: Array.isArray(d.orderAgreementHistory)
+            ? (d.orderAgreementHistory as OrderAgreementHistoryEntry[])
+            : undefined,
+          deliveryAddress: d.deliveryAddress ? String(d.deliveryAddress) : undefined,
+          volumeMarkingNote: d.volumeMarkingNote ? String(d.volumeMarkingNote) : undefined,
+          deliveryAddressSubmittedAtMs:
+            typeof d.deliveryAddressSubmittedAtMs === 'number'
+              ? d.deliveryAddressSubmittedAtMs
+              : undefined,
+          shippingReceiptNote: d.shippingReceiptNote ? String(d.shippingReceiptNote) : undefined,
+          shippingReceiptUrl: d.shippingReceiptUrl ? String(d.shippingReceiptUrl) : undefined,
+          shippingDispatchedAtMs:
+            typeof d.shippingDispatchedAtMs === 'number' ? d.shippingDispatchedAtMs : undefined,
         };
       });
       emit();

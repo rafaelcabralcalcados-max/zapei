@@ -2442,11 +2442,23 @@ async function startServer(): Promise<void> {
     confirmedAtMs?: number;
   }
 
+  interface DeliveryOrderRecord {
+    orderId: string;
+    orderCode: string;
+    participantUids: string[];
+    deliveryAddress: string;
+    volumeMarkingNote: string;
+    deliveryAddressSubmittedAtMs: number;
+    submittedByUid: string;
+    syncedToFirestore: boolean;
+  }
+
   interface PersistedAsaasLedger {
     chargesByOrderId: Record<string, AsaasLedgerRecord>;
     orderIdByChargeId: Record<string, string>;
     processedWebhookKeys: string[];
     cancelledOrdersByOrderId: Record<string, CancelledOrderRecord>;
+    deliveryByOrderId: Record<string, DeliveryOrderRecord>;
     subscriptionChargesById: Record<string, AsaasSubscriptionLedgerRecord>;
     latestSubChargeIdByUid: Record<string, string>;
   }
@@ -2476,6 +2488,10 @@ async function startServer(): Promise<void> {
             parsed.cancelledOrdersByOrderId && typeof parsed.cancelledOrdersByOrderId === 'object'
               ? parsed.cancelledOrdersByOrderId
               : {},
+          deliveryByOrderId:
+            parsed.deliveryByOrderId && typeof parsed.deliveryByOrderId === 'object'
+              ? parsed.deliveryByOrderId
+              : {},
           subscriptionChargesById:
             parsed.subscriptionChargesById && typeof parsed.subscriptionChargesById === 'object'
               ? parsed.subscriptionChargesById
@@ -2494,6 +2510,7 @@ async function startServer(): Promise<void> {
       orderIdByChargeId: {},
       processedWebhookKeys: [],
       cancelledOrdersByOrderId: {},
+      deliveryByOrderId: {},
       subscriptionChargesById: {},
       latestSubChargeIdByUid: {},
     };
@@ -4624,6 +4641,156 @@ async function startServer(): Promise<void> {
           mappedPaymentStatus: 'Quitado' as const,
           confirmedAtMs: rec.confirmedAtMs || rec.updatedAtMs,
         }));
+      res.json({ ok: true, overrides });
+    }
+  );
+
+  // 7c-delivery. Persist buyer delivery address & volume marking note reliably (Firestore + server ledger fallback)
+  app.post(
+    '/api/orders/:orderId/delivery-details',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const actorUid = req.verifiedUid!;
+      const idToken = req.idToken!;
+      const orderId = String(req.params.orderId || '').trim();
+      if (!VALID_UID_REGEX.test(orderId)) {
+        res.status(400).json({ error: 'ID de pedido inválido.' });
+        return;
+      }
+
+      const body = (req.body || {}) as {
+        deliveryAddress?: unknown;
+        volumeMarkingNote?: unknown;
+      };
+      const cleanAddress = String(body.deliveryAddress || '').trim().slice(0, 400);
+      const cleanVolumeNote = String(body.volumeMarkingNote || '').trim().slice(0, 240);
+      if (cleanAddress.length < 8) {
+        res.status(400).json({ error: 'Informe o endereço completo de entrega.' });
+        return;
+      }
+      if (cleanVolumeNote.length < 2) {
+        res.status(400).json({ error: 'Informe a observação do que escrever nos volumes.' });
+        return;
+      }
+
+      const orderMeta = await firestoreRestGetDocWithMeta('orders', orderId, idToken);
+      if (!orderMeta) {
+        res.status(404).json({ error: 'Pedido não encontrado.' });
+        return;
+      }
+
+      const orderData = orderMeta.data;
+      const buyerId = String(orderData.buyerId || '');
+      const resellerId = String(orderData.resellerId || '');
+      const factoryIds = Array.isArray(orderData.factoryIds)
+        ? orderData.factoryIds.map((id) => String(id || '')).filter(Boolean)
+        : [];
+      if (buyerId !== actorUid && resellerId !== actorUid) {
+        res.status(403).json({ error: 'Sem permissão para atualizar o endereço deste pedido.' });
+        return;
+      }
+
+      const currentStatus = String(orderData.status || 'pending_inquiry');
+      if (currentStatus === 'cancelled' || currentStatus === 'completed') {
+        res.status(400).json({ error: 'Este pedido já foi encerrado e não aceita alterações.' });
+        return;
+      }
+
+      const submittedAtMs = Date.now();
+      const docBase = `projects/${firebaseProjectId}/databases/${firebaseDatabaseId}/documents`;
+      let syncedToFirestore = false;
+      const commitRes = await firestoreRestCommit(
+        [
+          {
+            update: {
+              name: `${docBase}/orders/${orderId}`,
+              fields: {
+                deliveryAddress: encodeFirestoreRestValue(cleanAddress),
+                volumeMarkingNote: encodeFirestoreRestValue(cleanVolumeNote),
+                deliveryAddressSubmittedAtMs: encodeFirestoreRestValue(submittedAtMs),
+              },
+            },
+            updateMask: {
+              fieldPaths: [
+                'deliveryAddress',
+                'volumeMarkingNote',
+                'deliveryAddressSubmittedAtMs',
+              ],
+            },
+            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+          },
+        ],
+        idToken
+      );
+
+      if (commitRes.ok) {
+        syncedToFirestore = true;
+      } else if (commitRes.status === 403) {
+        console.warn(
+          `[orders-delivery] Firestore commit returned 403 for ${orderId}; persisted delivery details in server ledger (pending firestore.rules publish).`
+        );
+      } else {
+        console.warn(
+          `[orders-delivery] Firestore commit returned ${commitRes.status} for ${orderId}:`,
+          commitRes.bodyText.slice(0, 300)
+        );
+      }
+
+      const orderCodeLabel = String(orderData.orderCode || orderId);
+      const participantUids = Array.from(
+        new Set([buyerId, resellerId, ...factoryIds].filter(Boolean))
+      );
+
+      const record: DeliveryOrderRecord = {
+        orderId,
+        orderCode: orderCodeLabel,
+        participantUids,
+        deliveryAddress: cleanAddress,
+        volumeMarkingNote: cleanVolumeNote,
+        deliveryAddressSubmittedAtMs: submittedAtMs,
+        submittedByUid: actorUid,
+        syncedToFirestore,
+      };
+      asaasLedger.deliveryByOrderId[orderId] = record;
+      saveAsaasLedger();
+
+      const notifyTargets = participantUids.filter((u) => u !== actorUid);
+      for (const targetUid of notifyTargets) {
+        void dispatchPushToUser(
+          targetUid,
+          {
+            type: 'new_message',
+            senderId: actorUid,
+            senderName: `Pedido ${orderCodeLabel}`,
+            body: `Endereço de entrega enviado: ${cleanAddress.slice(0, 90)}`,
+            messageType: 'text',
+            messageId: `delivery-${orderId}-${submittedAtMs}`,
+          },
+          { ttl: 3600, urgency: 'normal' },
+          idToken
+        ).catch(() => {});
+      }
+
+      res.json({
+        ok: true,
+        pendingRulesSync: !syncedToFirestore,
+        orderId,
+        orderCode: orderCodeLabel,
+        deliveryAddress: cleanAddress,
+        volumeMarkingNote: cleanVolumeNote,
+        deliveryAddressSubmittedAtMs: submittedAtMs,
+      });
+    }
+  );
+
+  app.get(
+    '/api/orders/delivery-overrides',
+    requireFirebaseAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const actorUid = req.verifiedUid!;
+      const overrides = Object.values(asaasLedger.deliveryByOrderId).filter((rec) =>
+        rec.participantUids.includes(actorUid)
+      );
       res.json({ ok: true, overrides });
     }
   );

@@ -12,6 +12,7 @@ import {
   HelpCircle,
   History,
   Images,
+  MapPin,
   Minus,
   Package,
   Pencil,
@@ -3065,6 +3066,25 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                         <XCircle className="h-3.5 w-3.5" />
                         Cancelar Pedido e Liberar Estoque
                       </button>
+                    )}
+                  </div>
+                )}
+
+                {(linkedOrder?.deliveryAddress || linkedOrder?.volumeMarkingNote) && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 text-xs text-slate-800 space-y-1">
+                    <p className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#0E7A34]">
+                      <MapPin className="h-3.5 w-3.5 shrink-0" />
+                      Dados de Entrega informados pelo Cliente
+                    </p>
+                    {linkedOrder?.deliveryAddress && (
+                      <p className="whitespace-pre-wrap break-words">
+                        <strong>Endereço:</strong> {linkedOrder.deliveryAddress}
+                      </p>
+                    )}
+                    {linkedOrder?.volumeMarkingNote && (
+                      <p className="whitespace-pre-wrap break-words">
+                        <strong>Escrever nos volumes:</strong> {linkedOrder.volumeMarkingNote}
+                      </p>
                     )}
                   </div>
                 )}

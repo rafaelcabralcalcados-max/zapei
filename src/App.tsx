@@ -268,16 +268,19 @@ import {
   createAsaasSplitCharge,
   fetchAsaasOrderStatus,
   fetchCancelledOrderOverrides,
+  fetchDeliveryOrderOverrides,
   fetchPaidOrderOverrides,
   getOrderReservationDeadlineMs,
   AsaasChargeError,
   isAsaasChargePaid,
   isAsaasSplitDisabledMessage,
   isRealPixCopyPastePayload,
+  submitOrderDeliveryDetails,
   type AsaasOrderStatusResult,
   type CancelledOrderOverride,
   type CancelOrderResult,
   type CreateAsaasChargeResult,
+  type DeliveryOrderOverride,
   type OrderCancelReason,
   type PaidOrderOverride,
 } from './lib/asaasService';
@@ -549,6 +552,10 @@ export default function App() {
     Record<string, PaidOrderOverride>
   >({});
   const syncedPaidFirestoreIdsRef = useRef<Set<string>>(new Set());
+  const [localDeliveryOrders, setLocalDeliveryOrders] = useState<
+    Record<string, DeliveryOrderOverride>
+  >({});
+  const syncedDeliveryFirestoreIdsRef = useRef<Set<string>>(new Set());
   const [payments, setPayments] = useState<DualPaymentRecord[]>([]);
   const [supportTickets, setSupportTickets] = useState<SupportTicket[]>([]);
   const [writtenReviews, setWrittenReviews] = useState<CommercialReview[]>([]);
@@ -1356,6 +1363,37 @@ export default function App() {
       });
     });
 
+    const deliveryStorageKey = `chatfi_delivery_orders_v1_${uid}`;
+    try {
+      const rawDelivery = localStorage.getItem(deliveryStorageKey);
+      if (rawDelivery) {
+        const parsedDelivery = JSON.parse(rawDelivery) as Record<string, DeliveryOrderOverride>;
+        if (parsedDelivery && typeof parsedDelivery === 'object') {
+          setLocalDeliveryOrders(parsedDelivery);
+        }
+      }
+    } catch {
+      // ignore invalid cache
+    }
+    void fetchDeliveryOrderOverrides().then((deliveryOverrides) => {
+      if (deliveryOverrides.length === 0) return;
+      setLocalDeliveryOrders((prev) => {
+        const next = { ...prev };
+        for (const ov of deliveryOverrides) {
+          const prevTs = next[ov.orderId]?.deliveryAddressSubmittedAtMs || 0;
+          if (!next[ov.orderId] || (ov.deliveryAddressSubmittedAtMs || 0) >= prevTs) {
+            next[ov.orderId] = ov;
+          }
+        }
+        try {
+          localStorage.setItem(deliveryStorageKey, JSON.stringify(next));
+        } catch {
+          // ignore storage quota
+        }
+        return next;
+      });
+    });
+
     const deletedMeKey = `chatfi_deleted_for_me_v1_${uid}`;
     try {
       const rawDel = localStorage.getItem(deletedMeKey);
@@ -1657,7 +1695,24 @@ export default function App() {
     [authUid]
   );
 
-  // Lightweight visibility sync for webhook-confirmed payments (0 Asaas API calls; reads server ledger only when user has pending unpaid orders)
+  const recordLocalDeliveryOrder = useCallback(
+    (ov: DeliveryOrderOverride) => {
+      setLocalDeliveryOrders((prev) => {
+        const next = { ...prev, [ov.orderId]: ov };
+        if (authUid) {
+          try {
+            localStorage.setItem(`chatfi_delivery_orders_v1_${authUid}`, JSON.stringify(next));
+          } catch {
+            // ignore storage quota
+          }
+        }
+        return next;
+      });
+    },
+    [authUid]
+  );
+
+  // Lightweight visibility sync for webhook-confirmed payments & delivery details (0 Asaas API calls)
   const lastPaidSyncMsRef = useRef<number>(0);
   useEffect(() => {
     if (!authUid) return;
@@ -1669,38 +1724,74 @@ export default function App() {
         !isAsaasChargePaid(o.asaasChargeStatus) &&
         !localPaidOrders[o.id]
     );
-    if (!hasPendingAsaasOrder) return;
-    const syncPaidOverrides = () => {
+    const hasAwaitingDeliveryOrder = orders.some(
+      (o) =>
+        o.status !== 'cancelled' &&
+        o.status !== 'completed' &&
+        (!o.deliveryAddress || !o.volumeMarkingNote)
+    );
+    if (!hasPendingAsaasOrder && !hasAwaitingDeliveryOrder) return;
+    const syncOrderOverrides = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       const now = Date.now();
       if (now - lastPaidSyncMsRef.current < 15_000) return;
       lastPaidSyncMsRef.current = now;
-      void fetchPaidOrderOverrides().then((paidOverrides) => {
-        if (paidOverrides.length === 0) return;
-        setLocalPaidOrders((prev) => {
-          let changed = false;
-          const next = { ...prev };
-          for (const ov of paidOverrides) {
-            if (!next[ov.orderId] || next[ov.orderId].asaasStatus !== ov.asaasStatus) {
-              next[ov.orderId] = ov;
-              changed = true;
+      if (hasPendingAsaasOrder) {
+        void fetchPaidOrderOverrides().then((paidOverrides) => {
+          if (paidOverrides.length === 0) return;
+          setLocalPaidOrders((prev) => {
+            let changed = false;
+            const next = { ...prev };
+            for (const ov of paidOverrides) {
+              if (!next[ov.orderId] || next[ov.orderId].asaasStatus !== ov.asaasStatus) {
+                next[ov.orderId] = ov;
+                changed = true;
+              }
             }
-          }
-          if (!changed) return prev;
-          try {
-            localStorage.setItem(`chatfi_paid_orders_v1_${authUid}`, JSON.stringify(next));
-          } catch {
-            // ignore storage quota
-          }
-          return next;
+            if (!changed) return prev;
+            try {
+              localStorage.setItem(`chatfi_paid_orders_v1_${authUid}`, JSON.stringify(next));
+            } catch {
+              // ignore storage quota
+            }
+            return next;
+          });
         });
-      });
+      }
+      if (hasAwaitingDeliveryOrder) {
+        void fetchDeliveryOrderOverrides().then((deliveryOverrides) => {
+          if (deliveryOverrides.length === 0) return;
+          setLocalDeliveryOrders((prev) => {
+            let changed = false;
+            const next = { ...prev };
+            for (const ov of deliveryOverrides) {
+              const prevOv = next[ov.orderId];
+              if (
+                !prevOv ||
+                prevOv.deliveryAddress !== ov.deliveryAddress ||
+                prevOv.volumeMarkingNote !== ov.volumeMarkingNote ||
+                (ov.deliveryAddressSubmittedAtMs || 0) > (prevOv.deliveryAddressSubmittedAtMs || 0)
+              ) {
+                next[ov.orderId] = ov;
+                changed = true;
+              }
+            }
+            if (!changed) return prev;
+            try {
+              localStorage.setItem(`chatfi_delivery_orders_v1_${authUid}`, JSON.stringify(next));
+            } catch {
+              // ignore storage quota
+            }
+            return next;
+          });
+        });
+      }
     };
-    window.addEventListener('focus', syncPaidOverrides);
-    document.addEventListener('visibilitychange', syncPaidOverrides);
+    window.addEventListener('focus', syncOrderOverrides);
+    document.addEventListener('visibilitychange', syncOrderOverrides);
     return () => {
-      window.removeEventListener('focus', syncPaidOverrides);
-      document.removeEventListener('visibilitychange', syncPaidOverrides);
+      window.removeEventListener('focus', syncOrderOverrides);
+      document.removeEventListener('visibilitychange', syncOrderOverrides);
     };
   }, [authUid, orders, localPaidOrders]);
 
@@ -1741,10 +1832,32 @@ export default function App() {
     }
   }, [profile?.uid, orders, localPaidOrders]);
 
+  // Persist locally/server-saved delivery details back to Firestore if the live rules allow it
+  useEffect(() => {
+    if (!profile?.uid || Object.keys(localDeliveryOrders).length === 0) return;
+    for (const order of orders) {
+      const delOv = localDeliveryOrders[order.id];
+      if (!delOv) continue;
+      if (order.status === 'cancelled' || order.status === 'completed') continue;
+      if (order.deliveryAddress?.trim() && order.volumeMarkingNote?.trim()) continue;
+      if (syncedDeliveryFirestoreIdsRef.current.has(order.id)) continue;
+      if (profile.uid !== order.buyerId) continue;
+      syncedDeliveryFirestoreIdsRef.current.add(order.id);
+      void updateRealOrder(order.id, {
+        deliveryAddress: delOv.deliveryAddress,
+        volumeMarkingNote: delOv.volumeMarkingNote,
+        deliveryAddressSubmittedAtMs: delOv.deliveryAddressSubmittedAtMs || Date.now(),
+      }).catch(() => {
+        // Ignore until live firestore.rules are published; server ledger already holds it
+      });
+    }
+  }, [profile?.uid, orders, localDeliveryOrders]);
+
   const effectiveOrders = useMemo(() => {
     const hasCancelled = Object.keys(localCancelledOrders).length > 0;
     const hasPaid = Object.keys(localPaidOrders).length > 0;
-    if (!hasCancelled && !hasPaid) return orders;
+    const hasDelivery = Object.keys(localDeliveryOrders).length > 0;
+    if (!hasCancelled && !hasPaid && !hasDelivery) return orders;
     return orders.map((o) => {
       const ov = localCancelledOrders[o.id];
       if (ov && !(o.status === 'cancelled' && o.stockRestored)) {
@@ -1758,17 +1871,33 @@ export default function App() {
           subOrders: o.subOrders.map((s) => ({ ...s, status: 'cancelled' as const })),
         };
       }
+      let nextOrder = o;
       const paidOv = localPaidOrders[o.id];
       if (paidOv && o.status !== 'cancelled' && !isAsaasChargePaid(o.asaasChargeStatus)) {
-        return {
-          ...o,
-          asaasChargeId: paidOv.chargeId || o.asaasChargeId,
+        nextOrder = {
+          ...nextOrder,
+          asaasChargeId: paidOv.chargeId || nextOrder.asaasChargeId,
           asaasChargeStatus: paidOv.asaasStatus || 'CONFIRMED',
         };
       }
-      return o;
+      const delOv = localDeliveryOrders[o.id];
+      if (
+        delOv &&
+        o.status !== 'cancelled' &&
+        (!nextOrder.deliveryAddress?.trim() ||
+          !nextOrder.volumeMarkingNote?.trim() ||
+          (delOv.deliveryAddressSubmittedAtMs || 0) > (nextOrder.deliveryAddressSubmittedAtMs || 0))
+      ) {
+        nextOrder = {
+          ...nextOrder,
+          deliveryAddress: delOv.deliveryAddress,
+          volumeMarkingNote: delOv.volumeMarkingNote,
+          deliveryAddressSubmittedAtMs: delOv.deliveryAddressSubmittedAtMs,
+        };
+      }
+      return nextOrder;
     });
-  }, [orders, localCancelledOrders, localPaidOrders]);
+  }, [orders, localCancelledOrders, localPaidOrders, localDeliveryOrders]);
 
   const effectivePayments = useMemo(() => {
     const hasCancelled = Object.keys(localCancelledOrders).length > 0;
@@ -5101,9 +5230,15 @@ export default function App() {
           // Ignore storage quota errors
         }
 
-        const total = target.isPartnerFactoryChat
-          ? order.factoryCostTotal
-          : order.buyerChargedTotal ?? order.buyerFinalTotal;
+        const total = order.buyerChargedTotal ?? order.buyerFinalTotal;
+        const deliveryDetailSnippet =
+          milestone === 'delivery_submitted' && order.deliveryAddress?.trim()
+            ? `\nEndereço: ${order.deliveryAddress.trim().slice(0, 260)}${
+                order.volumeMarkingNote?.trim()
+                  ? `\nEscrever nos volumes: ${order.volumeMarkingNote.trim().slice(0, 140)}`
+                  : ''
+              }`
+            : '';
 
         void sendOrderUpdateCardOnce({
           myUid: profile.uid,
@@ -5113,7 +5248,10 @@ export default function App() {
           orderId: order.id,
           orderCode: order.orderCode,
           milestone,
-          text: `Atualização pedido ${order.orderCode}: ${meta.textPrefix}`,
+          text: `Atualização pedido ${order.orderCode}: ${meta.textPrefix}${deliveryDetailSnippet}`.slice(
+            0,
+            950
+          ),
           orderSummary: `${meta.label} · ${formatBRL(total)}`.slice(0, 235),
           orderTotal: total,
           orderStatusLabel: meta.label,
@@ -5401,44 +5539,101 @@ export default function App() {
       order: MixedOrder,
       payload: { deliveryAddress: string; volumeMarkingNote: string }
     ) => {
-      if (!profile) return;
+      if (!profile) {
+        throw new Error('Sessão inválida. Faça login novamente para salvar o endereço.');
+      }
       const cleanAddress = payload.deliveryAddress.trim().slice(0, 400);
       const cleanVolumeNote = payload.volumeMarkingNote.trim().slice(0, 240);
       if (cleanAddress.length < 8) {
-        showToast('Informe o endereço completo de entrega.');
-        return;
+        const msg = 'Informe o endereço completo de entrega.';
+        showToast(msg);
+        throw new Error(msg);
       }
       if (cleanVolumeNote.length < 2) {
-        showToast('Informe a observação do que escrever nos volumes.');
-        return;
+        const msg = 'Informe a observação do que escrever nos volumes.';
+        showToast(msg);
+        throw new Error(msg);
       }
+
+      const wasAlreadySubmitted = Boolean(order.deliveryAddress?.trim());
+      const submittedAtMs = Date.now();
+      let savedDirectly = false;
+      let savedViaServer: DeliveryOrderOverride | null = null;
+      let lastErr: unknown = null;
+
       try {
         await updateRealOrder(order.id, {
           deliveryAddress: cleanAddress,
           volumeMarkingNote: cleanVolumeNote,
-          deliveryAddressSubmittedAtMs: Date.now(),
+          deliveryAddressSubmittedAtMs: submittedAtMs,
         });
-        void notifyOrderMilestoneInChats(
-          {
-            ...order,
-            deliveryAddress: cleanAddress,
-            volumeMarkingNote: cleanVolumeNote,
-          },
-          'delivery_submitted'
-        );
-        showToast(
-          `Endereço de entrega e observação dos volumes enviados no pedido ${order.orderCode}!`
-        );
+        savedDirectly = true;
       } catch (err) {
-        showToast(
-          formatUserFacingFirestoreError(
-            err,
-            'Não foi possível salvar os dados de entrega agora.'
-          )
-        );
+        lastErr = err;
       }
+
+      try {
+        savedViaServer = await submitOrderDeliveryDetails(order.id, {
+          deliveryAddress: cleanAddress,
+          volumeMarkingNote: cleanVolumeNote,
+        });
+      } catch (err) {
+        if (!savedDirectly) lastErr = err;
+      }
+
+      if (!savedDirectly && !savedViaServer) {
+        const msg = formatUserFacingFirestoreError(
+          lastErr,
+          'Não foi possível salvar os dados de entrega agora.'
+        );
+        showToast(msg);
+        throw new Error(msg);
+      }
+
+      const persistedTs = savedViaServer?.deliveryAddressSubmittedAtMs || submittedAtMs;
+      recordLocalDeliveryOrder({
+        orderId: order.id,
+        orderCode: order.orderCode,
+        deliveryAddress: cleanAddress,
+        volumeMarkingNote: cleanVolumeNote,
+        deliveryAddressSubmittedAtMs: persistedTs,
+        pendingRulesSync: !savedDirectly,
+      });
+
+      const updatedOrder: MixedOrder = {
+        ...order,
+        deliveryAddress: cleanAddress,
+        volumeMarkingNote: cleanVolumeNote,
+        deliveryAddressSubmittedAtMs: persistedTs,
+      };
+      void notifyOrderMilestoneInChats(updatedOrder, 'delivery_submitted');
+
+      // Also notify reseller (and partner factories) in chat with the exact delivery details if edited or to guarantee delivery visibility
+      if (order.resellerId && order.resellerId !== profile.uid) {
+        const resellerName =
+          order.storefrontName ||
+          directoryByUid.get(order.resellerId)?.displayName ||
+          'Revendedor';
+        const messageText = `${
+          wasAlreadySubmitted
+            ? `Endereço de entrega atualizado (${order.orderCode}):`
+            : `Endereço de entrega enviado (${order.orderCode}):`
+        }\nEndereço: ${cleanAddress}\nEscrever nos volumes: ${cleanVolumeNote}`.slice(0, 950);
+        void sendRealChatMessage({
+          myUid: profile.uid,
+          myName: profile.name,
+          otherUid: order.resellerId,
+          otherName: resellerName,
+          type: 'text',
+          text: messageText,
+        }).catch(() => {});
+      }
+
+      showToast(
+        `Endereço salvo e enviado para o revendedor no pedido ${order.orderCode}!`
+      );
     },
-    [profile, showToast, notifyOrderMilestoneInChats]
+    [profile, showToast, notifyOrderMilestoneInChats, recordLocalDeliveryOrder, directoryByUid]
   );
 
   const handleSubmitOrderReceiptInChat = useCallback(
@@ -10051,6 +10246,7 @@ export default function App() {
           onGenerateOrderCharge={handleGenerateAsaasChargeForOrder}
           onSyncOrderStatus={handleSyncAsaasOrderStatus}
           onCancelOrder={handleCancelOrderAndReleaseStock}
+          onSubmitOrderDeliveryDetails={handleSubmitOrderDeliveryInChat}
           onUpdateBuyerReleaseOption={handleUpdateBuyerReleaseOption}
           onReleaseResellerShareOnReceipt={handleReleaseResellerShareOnReceipt}
           onConfirmOrderDelivered={async (order) => {

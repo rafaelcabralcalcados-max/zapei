@@ -102,7 +102,8 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
 
   const savedAddress = order.deliveryAddress?.trim() || '';
   const savedVolumeNote = order.volumeMarkingNote?.trim() || '';
-  const hasDeliveryInfo = savedAddress.length >= 8 && savedVolumeNote.length >= 2;
+  const hasSavedAddress = savedAddress.length >= 8;
+  const hasDeliveryInfo = hasSavedAddress && savedVolumeNote.length >= 2;
 
   const savedReceiptUrl =
     order.shippingReceiptUrl ||
@@ -114,18 +115,46 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
     '';
   const hasShippingProof = Boolean(savedReceiptUrl) || isDispatched;
 
-  const myFactoryCost = visibleSubOrders.reduce(
-    (sum, s) => sum + Number(s.factoryCost || 0),
-    0
-  );
   const totalBoxes = visibleSubOrders.reduce(
     (sum, sub) => sum + sub.items.reduce((acc, it) => acc + Number(it.boxesRequested || 0), 0),
     0
   );
-  const buyerCharged = Number(order.buyerChargedTotal ?? order.buyerFinalTotal ?? 0);
-  const displayTotal = isFactoryOnly
-    ? myFactoryCost || order.factoryCostTotal
-    : buyerCharged;
+  // Single unified customer-paid total shown consistently for everyone (buyer, reseller, advertiser)
+  const displayTotal = Number(order.buyerChargedTotal ?? order.buyerFinalTotal ?? 0);
+
+  // Allocate the exact customer-paid total proportionally across items so there are never two conflicting product prices
+  const allocatedItemTotals = new Map<string, number>();
+  const allOrderItems = order.subOrders.flatMap((sub) =>
+    sub.items.map((item) => ({
+      key: `${sub.id}__${item.id}`,
+      weight:
+        Number(item.unitBuyerPrice || 0) * Math.max(1, Number(item.boxesRequested || 1)),
+      boxes: Math.max(1, Number(item.boxesRequested || 1)),
+    }))
+  );
+  const totalWeight = allOrderItems.reduce((acc, it) => acc + it.weight, 0);
+  const fallbackWeight = allOrderItems.reduce((acc, it) => acc + it.boxes, 0);
+  const totalCents = Math.round(Math.max(0, displayTotal) * 100);
+  let remainingCents = totalCents;
+  allOrderItems.forEach((it, idx) => {
+    if (allOrderItems.length === 1) {
+      allocatedItemTotals.set(it.key, totalCents / 100);
+      return;
+    }
+    if (idx === allOrderItems.length - 1) {
+      allocatedItemTotals.set(it.key, Math.max(0, remainingCents) / 100);
+      return;
+    }
+    const shareRatio =
+      totalWeight > 0
+        ? it.weight / totalWeight
+        : fallbackWeight > 0
+          ? it.boxes / fallbackWeight
+          : 1 / allOrderItems.length;
+    const itemCents = Math.round(totalCents * shareRatio);
+    remainingCents -= itemCents;
+    allocatedItemTotals.set(it.key, itemCents / 100);
+  });
 
   const overallBadge = isCancelled
     ? {
@@ -309,10 +338,10 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                       )}
 
                       {sub.items.map((item) => {
-                        const unitPrice = isFactoryOnly
-                          ? Number(item.unitFactoryPrice || 0)
-                          : Number(item.unitBuyerPrice || 0);
-                        const lineTotal = unitPrice * Number(item.boxesRequested || 0);
+                        const boxes = Math.max(1, Number(item.boxesRequested || 1));
+                        const lineTotal =
+                          allocatedItemTotals.get(`${sub.id}__${item.id}`) ?? displayTotal;
+                        const unitPrice = lineTotal / boxes;
                         return (
                           <div
                             key={item.id}
@@ -344,7 +373,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                                 <span className="font-semibold text-slate-800">
                                   {item.boxesRequested}x caixa(s)
                                 </span>
-                                <span>· {formatBRL(unitPrice)} / caixa</span>
+                                {boxes > 1 && <span>· {formatBRL(unitPrice)} / caixa</span>}
                                 {item.category && <span>· {item.category}</span>}
                               </div>
 
@@ -404,38 +433,20 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
               </div>
 
               <div className="space-y-1.5 text-xs text-slate-600">
-                {!isFactoryOnly && (
-                  <>
-                    <div className="flex items-center justify-between">
-                      <span>Subtotal dos itens</span>
-                      <span className="font-mono font-semibold text-slate-800">
-                        {formatBRL(order.buyerSubtotal)}
-                      </span>
-                    </div>
-                    {Number(order.discountAmount || 0) > 0 && (
-                      <div className="flex items-center justify-between text-[#0E7A34]">
-                        <span>Desconto aplicado</span>
-                        <span className="font-mono font-semibold">
-                          - {formatBRL(order.discountAmount)}
-                        </span>
-                      </div>
+                <div className="flex items-center justify-between">
+                  <span>Forma de pagamento</span>
+                  <span className="inline-flex items-center gap-1 font-semibold text-slate-800">
+                    {order.paymentMethod === 'credit_card' ? (
+                      <CreditCard className="h-3.5 w-3.5 text-slate-500" />
+                    ) : (
+                      <QrCode className="h-3.5 w-3.5 text-[#0E7A34]" />
                     )}
-                    <div className="flex items-center justify-between">
-                      <span>Forma de pagamento</span>
-                      <span className="inline-flex items-center gap-1 font-semibold text-slate-800">
-                        {order.paymentMethod === 'credit_card' ? (
-                          <CreditCard className="h-3.5 w-3.5 text-slate-500" />
-                        ) : (
-                          <QrCode className="h-3.5 w-3.5 text-[#0E7A34]" />
-                        )}
-                        {paymentMethodLabel}
-                      </span>
-                    </div>
-                  </>
-                )}
+                    {paymentMethodLabel}
+                  </span>
+                </div>
 
                 <div className="flex items-center justify-between border-t border-slate-100 pt-2 text-sm font-extrabold text-slate-900">
-                  <span>{isFactoryOnly ? 'Repasse do anunciante' : 'Total do pedido'}</span>
+                  <span>Total do pedido</span>
                   <span className="font-mono text-[#0E7A34] tabular-nums">
                     {formatBRL(displayTotal)}
                   </span>
@@ -512,17 +523,28 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                 </div>
                 <span
                   className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                    hasDeliveryInfo
+                    hasSavedAddress
                       ? 'bg-emerald-50 text-[#0E7A34]'
                       : 'bg-amber-50 text-amber-800'
                   }`}
                 >
-                  {hasDeliveryInfo ? 'Informado' : 'Pendente'}
+                  {hasSavedAddress ? 'Salvo e enviado' : 'Pendente'}
                 </span>
               </div>
 
-              {hasDeliveryInfo ? (
+              {hasSavedAddress ? (
                 <div className="space-y-2 text-xs">
+                  <div className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] font-bold text-[#0B5D27]">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#0E7A34]" />
+                    <span>
+                      {isBuyer
+                        ? 'Endereço salvo e enviado para o revendedor'
+                        : 'Endereço de entrega enviado pelo cliente'}
+                      {order.deliveryAddressSubmittedAtMs
+                        ? ` · ${formatDateTimeMs(order.deliveryAddressSubmittedAtMs)}`
+                        : ''}
+                    </span>
+                  </div>
                   <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-2.5">
                     <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
                       Endereço de entrega
@@ -531,19 +553,16 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                       {savedAddress}
                     </p>
                   </div>
-                  <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-2.5">
-                    <p className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-slate-400">
-                      <Tag className="h-3 w-3" />
-                      O que escrever nos volumes
-                    </p>
-                    <p className="mt-0.5 whitespace-pre-wrap font-semibold text-slate-900">
-                      {savedVolumeNote}
-                    </p>
-                  </div>
-                  {order.deliveryAddressSubmittedAtMs && (
-                    <p className="text-[10px] text-slate-400">
-                      Enviado em {formatDateTimeMs(order.deliveryAddressSubmittedAtMs)}
-                    </p>
+                  {savedVolumeNote && (
+                    <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-2.5">
+                      <p className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-slate-400">
+                        <Tag className="h-3 w-3" />
+                        O que escrever nos volumes
+                      </p>
+                      <p className="mt-0.5 whitespace-pre-wrap font-semibold text-slate-900">
+                        {savedVolumeNote}
+                      </p>
+                    </div>
                   )}
                 </div>
               ) : (

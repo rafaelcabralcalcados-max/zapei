@@ -17,6 +17,7 @@ import {
   Layers,
   Link2,
   Lock,
+  MapPin,
   PauseCircle,
   PlayCircle,
   QrCode,
@@ -2196,6 +2197,85 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
                       </div>
                     );
                   })()}
+
+                  {/* Customer Delivery Address & Volume Marking Note */}
+                  {order.status !== 'cancelled' && (
+                    <div
+                      className={`rounded-xl border p-3.5 text-xs ${
+                        order.deliveryAddress?.trim()
+                          ? 'border-emerald-200 bg-emerald-50/50'
+                          : 'border-slate-200 bg-slate-50/80'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 font-bold text-slate-900">
+                          <MapPin className="h-4 w-4 text-[#0E7A34]" />
+                          Endereço de Entrega e Volumes (Cliente)
+                        </span>
+                        {order.deliveryAddress?.trim() ? (
+                          <div className="flex items-center gap-2">
+                            <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-[#0E7A34]">
+                              <CheckCircle2 className="h-3 w-3" />
+                              Recebido do cliente
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const text = [
+                                  `Endereço: ${order.deliveryAddress || ''}`,
+                                  order.volumeMarkingNote
+                                    ? `Escrever nos volumes: ${order.volumeMarkingNote}`
+                                    : '',
+                                ]
+                                  .filter(Boolean)
+                                  .join('\n');
+                                void navigator.clipboard
+                                  ?.writeText(text)
+                                  .then(() =>
+                                    setFeedback('Endereço e identificação nos volumes copiados!')
+                                  );
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-white px-2 py-1 text-[10px] font-semibold text-[#0E7A34] hover:bg-emerald-50"
+                            >
+                              <Copy className="h-3 w-3" />
+                              Copiar
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="rounded-lg bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                            Aguardando cliente
+                          </span>
+                        )}
+                      </div>
+
+                      {order.deliveryAddress?.trim() ? (
+                        <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          <div className="rounded-lg border border-slate-200/80 bg-white p-2.5">
+                            <span className="block text-[10px] font-bold uppercase text-slate-400">
+                              Endereço de entrega
+                            </span>
+                            <p className="mt-0.5 whitespace-pre-wrap break-words font-medium text-slate-800">
+                              {order.deliveryAddress}
+                            </p>
+                          </div>
+                          <div className="rounded-lg border border-emerald-200/80 bg-white p-2.5">
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase text-[#0E7A34]">
+                              <Tag className="h-3 w-3" />
+                              Escrever nos volumes
+                            </span>
+                            <p className="mt-0.5 whitespace-pre-wrap break-words font-semibold text-slate-900">
+                              {order.volumeMarkingNote || 'Não informado'}
+                            </p>
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="mt-1.5 text-[11px] text-slate-500">
+                          O cliente ainda não enviou o endereço de entrega e o que escrever nos
+                          volumes na conversa ou em Meus Pedidos.
+                        </p>
+                      )}
+                    </div>
+                  )}
 
                   {/* Sub-orders & Post-Confirmation Logistics (R05) */}
                   <div className="space-y-3">
