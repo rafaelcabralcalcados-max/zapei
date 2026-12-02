@@ -460,6 +460,13 @@ export interface MixedOrder {
   deliveryAddress?: string;
   volumeMarkingNote?: string;
   deliveryAddressSubmittedAtMs?: number;
+  factoryDeliveryMode?: 'reseller_address' | 'customer_address';
+  factoryDeliveryAddress?: string;
+  factoryVolumeMarkingNote?: string;
+  factoryDeliverySubmittedAtMs?: number;
+  factoryShippingReceiptNote?: string;
+  factoryShippingReceiptUrl?: string;
+  factoryShippingDispatchedAtMs?: number;
   shippingReceiptNote?: string;
   shippingReceiptUrl?: string;
   shippingDispatchedAtMs?: number;
@@ -608,6 +615,9 @@ export interface UserProfile {
   resellerReleasePreference?: ResellerReleasePreference;
   resellerReleaseNote?: string;
   defaultCarrierDeadlineDays?: number;
+  deliveryAddress?: string;
+  resellerVolumeNote?: string;
+  resellerDefaultShippingMode?: 'reseller_address' | 'customer_address';
 }
 
 export interface ConnectedDevice {

@@ -437,6 +437,7 @@ export async function registerOrUpdateUserProfile(params: {
   resellerReleasePreference?: ResellerReleasePreference;
   resellerReleaseNote?: string;
   defaultCarrierDeadlineDays?: number;
+  deliveryAddress?: string;
 }): Promise<{ isNewProfile: boolean }> {
   const userRef = doc(db, 'users', params.uid);
   let existingUser = await getDoc(userRef);
@@ -755,6 +756,18 @@ export async function registerOrUpdateUserProfile(params: {
     favoriteGrades: resolvedFavoriteGrades,
     updatedAt: serverTimestamp(),
   };
+  const resolvedPrivDeliveryAddress = (
+    params.deliveryAddress !== undefined
+      ? params.deliveryAddress
+      : existingPrivData?.deliveryAddress
+        ? String(existingPrivData.deliveryAddress)
+        : ''
+  )
+    .trim()
+    .slice(0, 300);
+  if (params.deliveryAddress !== undefined || resolvedPrivDeliveryAddress) {
+    privateData.deliveryAddress = resolvedPrivDeliveryAddress;
+  }
   if (resolvedVirtualLine) {
     privateData.virtualLine = resolvedVirtualLine.slice(0, 24);
   }
@@ -1046,6 +1059,17 @@ function buildUserProfileFromDocs(
       typeof publicData.defaultCarrierDeadlineDays === 'number' &&
       publicData.defaultCarrierDeadlineDays >= 1
         ? Math.round(publicData.defaultCarrierDeadlineDays)
+        : undefined,
+    deliveryAddress: privateData.deliveryAddress
+      ? String(privateData.deliveryAddress)
+      : undefined,
+    resellerVolumeNote: privateData.resellerVolumeNote
+      ? String(privateData.resellerVolumeNote)
+      : undefined,
+    resellerDefaultShippingMode:
+      privateData.resellerDefaultShippingMode === 'customer_address' ||
+      privateData.resellerDefaultShippingMode === 'reseller_address'
+        ? (privateData.resellerDefaultShippingMode as 'reseller_address' | 'customer_address')
         : undefined,
   };
 }
@@ -2151,6 +2175,8 @@ export type OrderChatMilestone =
   | 'stock_confirmed'
   | 'payment_confirmed'
   | 'delivery_submitted'
+  | 'factory_delivery_submitted'
+  | 'factory_shipping_dispatched'
   | 'shipping_dispatched'
   | 'order_completed';
 
@@ -2177,7 +2203,7 @@ export async function sendOrderUpdateCardOnce(params: {
   const [userA, userB] = [params.myUid, params.otherUid].sort();
   const chatId = `${userA}__${userB}`;
   const safeOrderKey = params.orderId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
-  const safeMilestone = params.milestone.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 24);
+  const safeMilestone = params.milestone.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32);
   const deterministicMsgId = `order_upd_${safeOrderKey}_${safeMilestone}`;
 
   try {
@@ -3205,6 +3231,31 @@ export function subscribeOrdersAndSubOrders(
         typeof d.deliveryAddressSubmittedAtMs === 'number'
           ? d.deliveryAddressSubmittedAtMs
           : undefined,
+      factoryDeliveryMode:
+        d.factoryDeliveryMode === 'customer_address' ||
+        d.factoryDeliveryMode === 'reseller_address'
+          ? (d.factoryDeliveryMode as 'reseller_address' | 'customer_address')
+          : undefined,
+      factoryDeliveryAddress: d.factoryDeliveryAddress
+        ? String(d.factoryDeliveryAddress)
+        : undefined,
+      factoryVolumeMarkingNote: d.factoryVolumeMarkingNote
+        ? String(d.factoryVolumeMarkingNote)
+        : undefined,
+      factoryDeliverySubmittedAtMs:
+        typeof d.factoryDeliverySubmittedAtMs === 'number'
+          ? d.factoryDeliverySubmittedAtMs
+          : undefined,
+      factoryShippingReceiptNote: d.factoryShippingReceiptNote
+        ? String(d.factoryShippingReceiptNote)
+        : undefined,
+      factoryShippingReceiptUrl: d.factoryShippingReceiptUrl
+        ? String(d.factoryShippingReceiptUrl)
+        : undefined,
+      factoryShippingDispatchedAtMs:
+        typeof d.factoryShippingDispatchedAtMs === 'number'
+          ? d.factoryShippingDispatchedAtMs
+          : undefined,
       shippingReceiptNote: d.shippingReceiptNote ? String(d.shippingReceiptNote) : undefined,
       shippingReceiptUrl: d.shippingReceiptUrl ? String(d.shippingReceiptUrl) : undefined,
       shippingDispatchedAtMs:
@@ -3539,6 +3590,13 @@ export async function updateRealOrder(
     deliveryAddress: string;
     volumeMarkingNote: string;
     deliveryAddressSubmittedAtMs: number;
+    factoryDeliveryMode: 'reseller_address' | 'customer_address';
+    factoryDeliveryAddress: string;
+    factoryVolumeMarkingNote: string;
+    factoryDeliverySubmittedAtMs: number;
+    factoryShippingReceiptNote: string;
+    factoryShippingReceiptUrl: string;
+    factoryShippingDispatchedAtMs: number;
     shippingReceiptNote: string;
     shippingReceiptUrl: string;
     shippingDispatchedAtMs: number;
@@ -6354,6 +6412,31 @@ export function subscribeAllOrdersForAdmin(
           deliveryAddressSubmittedAtMs:
             typeof d.deliveryAddressSubmittedAtMs === 'number'
               ? d.deliveryAddressSubmittedAtMs
+              : undefined,
+          factoryDeliveryMode:
+            d.factoryDeliveryMode === 'customer_address' ||
+            d.factoryDeliveryMode === 'reseller_address'
+              ? (d.factoryDeliveryMode as 'reseller_address' | 'customer_address')
+              : undefined,
+          factoryDeliveryAddress: d.factoryDeliveryAddress
+            ? String(d.factoryDeliveryAddress)
+            : undefined,
+          factoryVolumeMarkingNote: d.factoryVolumeMarkingNote
+            ? String(d.factoryVolumeMarkingNote)
+            : undefined,
+          factoryDeliverySubmittedAtMs:
+            typeof d.factoryDeliverySubmittedAtMs === 'number'
+              ? d.factoryDeliverySubmittedAtMs
+              : undefined,
+          factoryShippingReceiptNote: d.factoryShippingReceiptNote
+            ? String(d.factoryShippingReceiptNote)
+            : undefined,
+          factoryShippingReceiptUrl: d.factoryShippingReceiptUrl
+            ? String(d.factoryShippingReceiptUrl)
+            : undefined,
+          factoryShippingDispatchedAtMs:
+            typeof d.factoryShippingDispatchedAtMs === 'number'
+              ? d.factoryShippingDispatchedAtMs
               : undefined,
           shippingReceiptNote: d.shippingReceiptNote ? String(d.shippingReceiptNote) : undefined,
           shippingReceiptUrl: d.shippingReceiptUrl ? String(d.shippingReceiptUrl) : undefined,

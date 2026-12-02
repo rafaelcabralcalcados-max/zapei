@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Building2,
   CalendarClock,
+  Camera,
   Check,
   CheckCircle2,
   Clock,
@@ -56,6 +58,7 @@ import type {
 } from '../types/zapei';
 import { BACK_PRIORITY, useSystemBackHandler } from '../lib/backNavigation';
 import { evaluateSubscriptionCycle, formatPlanDatePtBr } from '../lib/subscriptionPlanUtils';
+import { compressImageFileToMaxBytes } from '../lib/phoneUtils';
 import {
   canCancelUnpaidOrder,
   AsaasChargeError,
@@ -67,6 +70,7 @@ import {
   type AsaasOrderStatusResult,
   type CancelOrderResult,
   type CreateAsaasChargeResult,
+  type ResellerShippingProfile,
 } from '../lib/asaasService';
 import {
   ANCHOR_DISCOUNT_PRESETS,
@@ -219,6 +223,25 @@ interface ResellerPanelProps {
   onUnlinkConnection?: (connection: FactoryConnection) => Promise<void>;
   onDeleteOwnStorefront?: (confirmText: string) => Promise<void>;
   onOpenHelp?: (ctx: HelpCenterContext) => void;
+  resellerShippingProfile?: ResellerShippingProfile | null;
+  onSaveResellerShippingProfile?: (payload: {
+    deliveryAddress: string;
+    volumeMarkingNote: string;
+    defaultFactoryMode: 'reseller_address' | 'customer_address';
+  }) => Promise<void>;
+  onSubmitFactoryDeliveryDetails?: (
+    order: MixedOrder,
+    payload: {
+      mode: 'reseller_address' | 'customer_address';
+      factoryDeliveryAddress: string;
+      factoryVolumeMarkingNote: string;
+      saveAsResellerDefault?: boolean;
+    }
+  ) => Promise<void>;
+  onSubmitCustomerShippingReceipt?: (
+    order: MixedOrder,
+    payload: { receiptNote: string; receiptUrl: string; leg?: 'customer' }
+  ) => Promise<void>;
 }
 
 type ResellerTab = 'connections' | 'review' | 'orders' | 'finance' | 'identity';
@@ -254,6 +277,10 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
   onUnlinkConnection,
   onDeleteOwnStorefront,
   onOpenHelp,
+  resellerShippingProfile,
+  onSaveResellerShippingProfile,
+  onSubmitFactoryDeliveryDetails,
+  onSubmitCustomerShippingReceipt,
 }) => {
   const [activeTab, setActiveTab] = useState<ResellerTab>('connections');
   const [feedback, setFeedback] = useState('');
@@ -307,6 +334,60 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
   useEffect(() => {
     setDefaultCarrierDays(String(profile.defaultCarrierDeadlineDays ?? 7));
   }, [profile.defaultCarrierDeadlineDays]);
+
+  const savedResellerAddress =
+    resellerShippingProfile?.address?.trim() ||
+    profile.deliveryAddress?.trim() ||
+    '';
+  const savedResellerVolume =
+    resellerShippingProfile?.volumeNote?.trim() ||
+    profile.resellerVolumeNote?.trim() ||
+    '';
+  const savedResellerDefaultMode =
+    resellerShippingProfile?.defaultMode ||
+    profile.resellerDefaultShippingMode ||
+    'reseller_address';
+
+  const [shippingAddressDraft, setShippingAddressDraft] = useState(savedResellerAddress);
+  const [shippingVolumeDraft, setShippingVolumeDraft] = useState(savedResellerVolume);
+  const [shippingDefaultModeDraft, setShippingDefaultModeDraft] = useState<
+    'reseller_address' | 'customer_address'
+  >(savedResellerDefaultMode);
+  const [savingShippingProfile, setSavingShippingProfile] = useState(false);
+
+  useEffect(() => {
+    setShippingAddressDraft(savedResellerAddress);
+  }, [savedResellerAddress]);
+
+  useEffect(() => {
+    setShippingVolumeDraft(savedResellerVolume);
+  }, [savedResellerVolume]);
+
+  useEffect(() => {
+    setShippingDefaultModeDraft(savedResellerDefaultMode);
+  }, [savedResellerDefaultMode]);
+
+  const [factoryModeByOrder, setFactoryModeByOrder] = useState<
+    Record<string, 'reseller_address' | 'customer_address'>
+  >({});
+  const [factoryAddressByOrder, setFactoryAddressByOrder] = useState<Record<string, string>>({});
+  const [factoryVolumeByOrder, setFactoryVolumeByOrder] = useState<Record<string, string>>({});
+  const [factorySaveDefaultByOrder, setFactorySaveDefaultByOrder] = useState<
+    Record<string, boolean>
+  >({});
+  const [factoryEditingByOrder, setFactoryEditingByOrder] = useState<Record<string, boolean>>({});
+  const [factoryBusyOrderId, setFactoryBusyOrderId] = useState<string | null>(null);
+  const [factoryErrorByOrder, setFactoryErrorByOrder] = useState<Record<string, string>>({});
+  const [customerReceiptNoteByOrder, setCustomerReceiptNoteByOrder] = useState<
+    Record<string, string>
+  >({});
+  const [customerReceiptUrlByOrder, setCustomerReceiptUrlByOrder] = useState<
+    Record<string, string>
+  >({});
+  const [customerReceiptBusyOrderId, setCustomerReceiptBusyOrderId] = useState<string | null>(null);
+  const [customerReceiptErrorByOrder, setCustomerReceiptErrorByOrder] = useState<
+    Record<string, string>
+  >({});
 
   // R02 Connect factory by phone & Margin Split Simulator state (isolated per connectionId)
   const [factoryPhone, setFactoryPhone] = useState('');
@@ -2277,6 +2358,313 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
                     </div>
                   )}
 
+                  {/* 2. Partner Advertiser Shipping Address Selector (Reseller's Choice) */}
+                  {order.status !== 'cancelled' &&
+                    order.factoryIds.some((fid) => fid && fid !== order.resellerId) && (
+                      <div
+                        className={`rounded-xl border p-3.5 text-xs space-y-2.5 ${
+                          order.factoryDeliveryAddress?.trim()
+                            ? 'border-emerald-200 bg-emerald-50/40'
+                            : 'border-amber-200 bg-amber-50/40'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 font-bold text-slate-900">
+                            <Building2 className="h-4 w-4 text-[#0E7A34]" />
+                            2. Endereço para o Anunciante (Sua escolha para despacho)
+                          </span>
+                          <span
+                            className={`rounded-lg px-2 py-0.5 text-[10px] font-bold ${
+                              order.factoryDeliveryAddress?.trim()
+                                ? 'bg-emerald-100 text-[#0E7A34]'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {order.factoryDeliveryAddress?.trim()
+                              ? order.factoryDeliveryMode === 'customer_address'
+                                ? 'Cliente liberado p/ anunciante'
+                                : 'Meu endereço enviado'
+                              : 'Aguardando sua escolha'}
+                          </span>
+                        </div>
+
+                        {(() => {
+                          const isOrderDispatched =
+                            order.status === 'dispatched' ||
+                            order.status === 'completed' ||
+                            Boolean(order.factoryShippingReceiptUrl) ||
+                            order.subOrders.some(
+                              (s) =>
+                                s.factoryId !== profile.uid &&
+                                (s.status === 'dispatched' || s.status === 'completed')
+                            );
+                          const hasFactorySaved = Boolean(order.factoryDeliveryAddress?.trim());
+                          const isEditingFactory = Boolean(factoryEditingByOrder[order.id]);
+                          const currentMode =
+                            factoryModeByOrder[order.id] ??
+                            order.factoryDeliveryMode ??
+                            savedResellerDefaultMode;
+                          const currentAddress =
+                            factoryAddressByOrder[order.id] ??
+                            order.factoryDeliveryAddress ??
+                            (currentMode === 'customer_address'
+                              ? order.deliveryAddress || ''
+                              : savedResellerAddress);
+                          const currentVolume =
+                            factoryVolumeByOrder[order.id] ??
+                            order.factoryVolumeMarkingNote ??
+                            (currentMode === 'customer_address'
+                              ? order.volumeMarkingNote || ''
+                              : savedResellerVolume || order.volumeMarkingNote || '');
+                          const saveDefaultChecked = factorySaveDefaultByOrder[order.id] ?? true;
+
+                          if (hasFactorySaved && !isEditingFactory) {
+                            return (
+                              <div className="space-y-2">
+                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                  <div className="rounded-lg border border-slate-200/80 bg-white p-2.5">
+                                    <span className="block text-[10px] font-bold uppercase text-slate-400">
+                                      {order.factoryDeliveryMode === 'customer_address'
+                                        ? 'Endereço do cliente enviado ao anunciante'
+                                        : 'Seu endereço enviado ao anunciante'}
+                                    </span>
+                                    <p className="mt-0.5 whitespace-pre-wrap break-words font-medium text-slate-800">
+                                      {order.factoryDeliveryAddress}
+                                    </p>
+                                  </div>
+                                  <div className="rounded-lg border border-emerald-200/80 bg-white p-2.5">
+                                    <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase text-[#0E7A34]">
+                                      <Tag className="h-3 w-3" />
+                                      Volumes (Anunciante)
+                                    </span>
+                                    <p className="mt-0.5 whitespace-pre-wrap break-words font-semibold text-slate-900">
+                                      {order.factoryVolumeMarkingNote || 'Não informado'}
+                                    </p>
+                                  </div>
+                                </div>
+                                {!isOrderDispatched && onSubmitFactoryDeliveryDetails && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setFactoryEditingByOrder((prev) => ({
+                                        ...prev,
+                                        [order.id]: true,
+                                      }))
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                                  >
+                                    Alterar escolha / endereço
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          }
+
+                          if (isOrderDispatched || !onSubmitFactoryDeliveryDetails) {
+                            return (
+                              <p className="text-[11px] text-slate-500">
+                                Defina na conversa com o anunciante qual endereço usar para despacho.
+                              </p>
+                            );
+                          }
+
+                          return (
+                            <div className="space-y-2">
+                              <p className="text-[11px] text-slate-600">
+                                O anunciante só recebe o endereço que você autorizar abaixo. Por
+                                padrão, o endereço particular do seu cliente fica visível apenas para
+                                você.
+                              </p>
+                              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setFactoryModeByOrder((prev) => ({
+                                      ...prev,
+                                      [order.id]: 'reseller_address',
+                                    }));
+                                    setFactoryAddressByOrder((prev) => ({
+                                      ...prev,
+                                      [order.id]: savedResellerAddress,
+                                    }));
+                                    setFactoryVolumeByOrder((prev) => ({
+                                      ...prev,
+                                      [order.id]:
+                                        savedResellerVolume || order.volumeMarkingNote || '',
+                                    }));
+                                    setFactoryErrorByOrder((prev) => ({ ...prev, [order.id]: '' }));
+                                  }}
+                                  className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition ${
+                                    currentMode === 'reseller_address'
+                                      ? 'border-[#0E7A34] bg-[#0E7A34] text-white'
+                                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                                  }`}
+                                >
+                                  Meu endereço (Revendedor)
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={!order.deliveryAddress?.trim()}
+                                  onClick={() => {
+                                    setFactoryModeByOrder((prev) => ({
+                                      ...prev,
+                                      [order.id]: 'customer_address',
+                                    }));
+                                    setFactoryAddressByOrder((prev) => ({
+                                      ...prev,
+                                      [order.id]: order.deliveryAddress || '',
+                                    }));
+                                    setFactoryVolumeByOrder((prev) => ({
+                                      ...prev,
+                                      [order.id]: order.volumeMarkingNote || '',
+                                    }));
+                                    setFactoryErrorByOrder((prev) => ({ ...prev, [order.id]: '' }));
+                                  }}
+                                  className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition disabled:opacity-50 ${
+                                    currentMode === 'customer_address'
+                                      ? 'border-[#0E7A34] bg-[#0E7A34] text-white'
+                                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                                  }`}
+                                >
+                                  Usar endereço do próprio cliente
+                                </button>
+                              </div>
+
+                              <textarea
+                                rows={2}
+                                value={currentAddress}
+                                onChange={(e) =>
+                                  setFactoryAddressByOrder((prev) => ({
+                                    ...prev,
+                                    [order.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder={
+                                  currentMode === 'reseller_address'
+                                    ? 'Informe seu endereço de recebimento para o anunciante...'
+                                    : 'Endereço do cliente para entrega direta pelo anunciante...'
+                                }
+                                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-[#0E7A34] focus:outline-none"
+                              />
+                              <input
+                                type="text"
+                                value={currentVolume}
+                                onChange={(e) =>
+                                  setFactoryVolumeByOrder((prev) => ({
+                                    ...prev,
+                                    [order.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder="O que escrever nos volumes (ex.: nome, pedido, cidade)"
+                                className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs focus:border-[#0E7A34] focus:outline-none"
+                              />
+
+                              {currentMode === 'reseller_address' && (
+                                <label className="flex items-center gap-2 text-[11px] text-slate-600">
+                                  <input
+                                    type="checkbox"
+                                    checked={saveDefaultChecked}
+                                    onChange={(e) =>
+                                      setFactorySaveDefaultByOrder((prev) => ({
+                                        ...prev,
+                                        [order.id]: e.target.checked,
+                                      }))
+                                    }
+                                    className="h-3.5 w-3.5 rounded accent-[#0E7A34]"
+                                  />
+                                  <span>Salvar como meu endereço padrão de revendedor</span>
+                                </label>
+                              )}
+
+                              {factoryErrorByOrder[order.id] && (
+                                <p className="text-[11px] font-semibold text-rose-600">
+                                  {factoryErrorByOrder[order.id]}
+                                </p>
+                              )}
+
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={factoryBusyOrderId === order.id}
+                                  onClick={async () => {
+                                    const cleanAddr = currentAddress.trim();
+                                    const cleanVol = currentVolume.trim();
+                                    if (cleanAddr.length < 8) {
+                                      setFactoryErrorByOrder((prev) => ({
+                                        ...prev,
+                                        [order.id]:
+                                          'Informe o endereço completo para o anunciante (mín. 8 caracteres).',
+                                      }));
+                                      return;
+                                    }
+                                    if (cleanVol.length < 2) {
+                                      setFactoryErrorByOrder((prev) => ({
+                                        ...prev,
+                                        [order.id]:
+                                          'Informe o que o anunciante deve escrever nos volumes.',
+                                      }));
+                                      return;
+                                    }
+                                    setFactoryErrorByOrder((prev) => ({
+                                      ...prev,
+                                      [order.id]: '',
+                                    }));
+                                    setFactoryBusyOrderId(order.id);
+                                    try {
+                                      await onSubmitFactoryDeliveryDetails(order, {
+                                        mode: currentMode,
+                                        factoryDeliveryAddress: cleanAddr,
+                                        factoryVolumeMarkingNote: cleanVol,
+                                        saveAsResellerDefault:
+                                          currentMode === 'reseller_address' && saveDefaultChecked,
+                                      });
+                                      setFactoryEditingByOrder((prev) => ({
+                                        ...prev,
+                                        [order.id]: false,
+                                      }));
+                                      setFeedback(
+                                        `Endereço enviado ao anunciante no pedido ${order.orderCode}.`
+                                      );
+                                    } catch (err) {
+                                      setFactoryErrorByOrder((prev) => ({
+                                        ...prev,
+                                        [order.id]:
+                                          err instanceof Error
+                                            ? err.message
+                                            : 'Não foi possível enviar o endereço ao anunciante.',
+                                      }));
+                                    } finally {
+                                      setFactoryBusyOrderId(null);
+                                    }
+                                  }}
+                                  className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-[#0E7A34] px-3.5 text-xs font-bold text-white hover:bg-[#0B5D27] disabled:opacity-60"
+                                >
+                                  <Send className="h-3.5 w-3.5" />
+                                  {factoryBusyOrderId === order.id
+                                    ? 'Enviando...'
+                                    : 'Enviar endereço ao anunciante'}
+                                </button>
+                                {isEditingFactory && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setFactoryEditingByOrder((prev) => ({
+                                        ...prev,
+                                        [order.id]: false,
+                                      }))
+                                    }
+                                    className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                                  >
+                                    Cancelar
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })()}
+                      </div>
+                    )}
+
                   {/* Sub-orders & Post-Confirmation Logistics (R05) */}
                   <div className="space-y-3">
                     {order.subOrders.map((sub) => {
@@ -2350,6 +2738,13 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
                             </div>
                           ) : sub.status === 'dispatched' || sub.status === 'completed' ? (
                             <div className="rounded-lg bg-emerald-50 p-3 text-xs text-[#0E7A34] space-y-2">
+                              <p className="text-[11px] font-bold uppercase tracking-wide text-[#0B5D27]">
+                                {sub.factoryId !== profile.uid
+                                  ? order.factoryDeliveryMode === 'customer_address'
+                                    ? 'Comprovante do Anunciante (Espelhado p/ o cliente final)'
+                                    : 'Comprovante do Anunciante → Você (Revendedor)'
+                                  : 'Comprovante de envio'}
+                              </p>
                               <p className="font-semibold">
                                 Despachado via {sub.logisticsType} ({sub.logisticsCompany}) ·{' '}
                                 {sub.receiptNote || 'Comprovante anexado'}
@@ -2631,6 +3026,199 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
                       );
                     })}
                   </div>
+
+                  {order.status !== 'cancelled' &&
+                    order.factoryIds.some((fid) => fid && fid !== profile.uid) &&
+                    order.factoryDeliveryMode !== 'customer_address' && (() => {
+                      const customerDispatched =
+                        order.status === 'dispatched' ||
+                        order.status === 'completed' ||
+                        Boolean(order.shippingReceiptUrl);
+                      const customerReady =
+                        isAsaasChargePaid(order.asaasChargeStatus) &&
+                        Boolean(order.deliveryAddress?.trim() && order.deliveryAddress.trim().length >= 8) &&
+                        Boolean(order.volumeMarkingNote?.trim() && order.volumeMarkingNote.trim().length >= 2);
+                      const draftNote = customerReceiptNoteByOrder[order.id] ?? '';
+                      const draftUrl = customerReceiptUrlByOrder[order.id] ?? '';
+                      const draftErr = customerReceiptErrorByOrder[order.id] ?? '';
+
+                      return (
+                        <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-3.5 space-y-2.5 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 font-bold text-[#0D2B3E]">
+                              <Truck className="h-3.5 w-3.5 text-[#0E7A34]" />
+                              Comprovante para o Cliente Final (Revendedor → Cliente)
+                            </span>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                customerDispatched
+                                  ? 'bg-emerald-100 text-[#0E7A34]'
+                                  : customerReady
+                                    ? 'bg-sky-100 text-sky-800'
+                                    : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {order.status === 'completed'
+                                ? 'Entregue ao cliente'
+                                : customerDispatched
+                                  ? 'Enviado ao cliente'
+                                  : customerReady
+                                    ? 'Pronto p/ enviar ao cliente'
+                                    : 'Aguardando etapa anterior'}
+                            </span>
+                          </div>
+
+                          {customerDispatched ? (
+                            <div className="space-y-2 rounded-lg border border-emerald-200 bg-white p-3">
+                              <p className="font-semibold text-[#0E7A34]">
+                                {order.shippingReceiptNote || 'Comprovante enviado ao cliente final'}
+                              </p>
+                              {order.shippingReceiptUrl && (
+                                <img
+                                  src={order.shippingReceiptUrl}
+                                  alt="Comprovante enviado ao cliente"
+                                  className="h-28 rounded-lg border border-emerald-200 object-cover"
+                                />
+                              )}
+                            </div>
+                          ) : !customerReady ? (
+                            <p className="text-[11px] text-slate-600">
+                              Como o anunciante entregou em um endereço diferente do cliente, após pagamento confirmado e endereço do cliente salvo você poderá anexar aqui o comprovante de entrega para o cliente final.
+                            </p>
+                          ) : onSubmitCustomerShippingReceipt ? (
+                            <div className="space-y-2">
+                              <p className="text-[11px] text-slate-600">
+                                O comprovante do anunciante fica visível apenas para você. Envie aqui o comprovante da sua entrega para o cliente final visualizar.
+                              </p>
+                              <input
+                                type="text"
+                                value={draftNote}
+                                onChange={(e) => {
+                                  setCustomerReceiptNoteByOrder((prev) => ({
+                                    ...prev,
+                                    [order.id]: e.target.value,
+                                  }));
+                                  if (draftErr) {
+                                    setCustomerReceiptErrorByOrder((prev) => ({
+                                      ...prev,
+                                      [order.id]: '',
+                                    }));
+                                  }
+                                }}
+                                maxLength={240}
+                                placeholder="Código de rastreio ou observação para o cliente..."
+                                className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs focus:border-[#0E7A34] focus:outline-none"
+                              />
+                              <div className="flex flex-wrap items-center gap-2">
+                                <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-dashed border-[#0E7A34] bg-white px-3 text-xs font-bold text-[#0E7A34] hover:bg-emerald-50">
+                                  <Camera className="h-3.5 w-3.5" />
+                                  <span>
+                                    {draftUrl
+                                      ? 'Foto anexada (trocar)'
+                                      : 'Anexar foto do comprovante *'}
+                                  </span>
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    onChange={async (e) => {
+                                      const file = e.target.files?.[0];
+                                      e.target.value = '';
+                                      if (!file) return;
+                                      if (!file.type.startsWith('image/')) {
+                                        setCustomerReceiptErrorByOrder((prev) => ({
+                                          ...prev,
+                                          [order.id]: 'Selecione uma imagem válida.',
+                                        }));
+                                        return;
+                                      }
+                                      try {
+                                        const compressed = await compressImageFileToMaxBytes(
+                                          file,
+                                          260_000
+                                        );
+                                        setCustomerReceiptUrlByOrder((prev) => ({
+                                          ...prev,
+                                          [order.id]: compressed,
+                                        }));
+                                        setCustomerReceiptErrorByOrder((prev) => ({
+                                          ...prev,
+                                          [order.id]: '',
+                                        }));
+                                      } catch {
+                                        setCustomerReceiptErrorByOrder((prev) => ({
+                                          ...prev,
+                                          [order.id]: 'Não foi possível preparar a imagem.',
+                                        }));
+                                      }
+                                    }}
+                                    className="hidden"
+                                  />
+                                </label>
+                                <button
+                                  type="button"
+                                  disabled={
+                                    customerReceiptBusyOrderId === order.id || !draftUrl
+                                  }
+                                  onClick={async () => {
+                                    if (!draftUrl) return;
+                                    setCustomerReceiptBusyOrderId(order.id);
+                                    setCustomerReceiptErrorByOrder((prev) => ({
+                                      ...prev,
+                                      [order.id]: '',
+                                    }));
+                                    try {
+                                      await onSubmitCustomerShippingReceipt(order, {
+                                        receiptNote:
+                                          draftNote.trim() || 'Comprovante de envio anexado',
+                                        receiptUrl: draftUrl,
+                                        leg: 'customer',
+                                      });
+                                      setCustomerReceiptNoteByOrder((prev) => ({
+                                        ...prev,
+                                        [order.id]: '',
+                                      }));
+                                      setCustomerReceiptUrlByOrder((prev) => ({
+                                        ...prev,
+                                        [order.id]: '',
+                                      }));
+                                      setFeedback(
+                                        `Comprovante para o cliente enviado no pedido ${order.orderCode}.`
+                                      );
+                                    } catch (err) {
+                                      setCustomerReceiptErrorByOrder((prev) => ({
+                                        ...prev,
+                                        [order.id]:
+                                          err instanceof Error
+                                            ? err.message
+                                            : 'Não foi possível enviar o comprovante.',
+                                      }));
+                                    } finally {
+                                      setCustomerReceiptBusyOrderId(null);
+                                    }
+                                  }}
+                                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#0E7A34] px-3.5 text-xs font-bold text-white hover:bg-[#0B5D27] disabled:opacity-50"
+                                >
+                                  <Send className="h-3.5 w-3.5" />
+                                  {customerReceiptBusyOrderId === order.id
+                                    ? 'Enviando...'
+                                    : 'Enviar ao cliente'}
+                                </button>
+                              </div>
+                              {draftUrl && (
+                                <img
+                                  src={draftUrl}
+                                  alt="Prévia do comprovante ao cliente"
+                                  className="h-24 rounded-lg border border-emerald-200 object-cover"
+                                />
+                              )}
+                              {draftErr && (
+                                <p className="text-[11px] font-semibold text-rose-600">{draftErr}</p>
+                              )}
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })()}
 
                   {(order.orderAgreementHistory?.length ?? 0) > 0 && (
                     <div className="rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
@@ -3194,6 +3782,113 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
             />
           </div>
         </form>
+
+        {/* Reseller Receiving Address for Partner Advertiser Orders */}
+        {onSaveResellerShippingProfile && (
+          <section className="mt-4 max-w-xl rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
+            <div>
+              <h3 className="inline-flex items-center gap-1.5 text-sm font-bold text-slate-900">
+                <MapPin className="h-4 w-4 text-[#0E7A34]" />
+                Meu Endereço de Recebimento (Pedidos com Anunciantes)
+              </h3>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Salve seu endereço padrão de revendedor para despacho pelos anunciantes. Por
+                padrão, os anunciantes não visualizam o endereço do seu cliente — você decide por
+                pedido quando usar o seu endereço ou o do próprio cliente.
+              </p>
+            </div>
+
+            <div className="space-y-2.5 text-xs">
+              <div>
+                <label className="mb-1 block font-semibold text-slate-700">
+                  Seu endereço completo de recebimento
+                </label>
+                <textarea
+                  rows={2}
+                  value={shippingAddressDraft}
+                  onChange={(e) => setShippingAddressDraft(e.target.value)}
+                  placeholder="Rua, número, bairro, cidade/UF, CEP e referência..."
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs focus:border-[#0E7A34] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block font-semibold text-slate-700">
+                  Identificação padrão nos volumes (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={shippingVolumeDraft}
+                  onChange={(e) => setShippingVolumeDraft(e.target.value)}
+                  placeholder="Ex.: A/C Sua Loja · Cidade/UF"
+                  className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs focus:border-[#0E7A34] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <span className="mb-1 block font-semibold text-slate-700">
+                  Modo padrão para pedidos com anunciantes
+                </span>
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() => setShippingDefaultModeDraft('reseller_address')}
+                    className={`rounded-xl border px-3 py-2 text-left text-[11px] font-bold transition ${
+                      shippingDefaultModeDraft === 'reseller_address'
+                        ? 'border-[#0E7A34] bg-[#0E7A34] text-white'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    Enviar meu endereço (Revendedor)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShippingDefaultModeDraft('customer_address')}
+                    className={`rounded-xl border px-3 py-2 text-left text-[11px] font-bold transition ${
+                      shippingDefaultModeDraft === 'customer_address'
+                        ? 'border-[#0E7A34] bg-[#0E7A34] text-white'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    Usar endereço do cliente automaticamente
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={savingShippingProfile}
+                onClick={async () => {
+                  if (
+                    shippingDefaultModeDraft === 'reseller_address' &&
+                    shippingAddressDraft.trim().length < 8
+                  ) {
+                    setFeedback(
+                      'Informe seu endereço completo (mín. 8 caracteres) para salvar como padrão.'
+                    );
+                    return;
+                  }
+                  setSavingShippingProfile(true);
+                  try {
+                    await onSaveResellerShippingProfile({
+                      deliveryAddress: shippingAddressDraft.trim(),
+                      volumeMarkingNote: shippingVolumeDraft.trim(),
+                      defaultFactoryMode: shippingDefaultModeDraft,
+                    });
+                    setFeedback('Endereço padrão de recebimento do revendedor salvo.');
+                  } finally {
+                    setSavingShippingProfile(false);
+                  }
+                }}
+                className="h-10 w-full rounded-xl bg-[#0D2B3E] text-xs font-semibold text-white hover:bg-[#143d57] disabled:opacity-50"
+              >
+                {savingShippingProfile
+                  ? 'Salvando endereço...'
+                  : 'Salvar Meu Endereço de Recebimento'}
+              </button>
+            </div>
+          </section>
+        )}
 
         {/* Individual Storefront Ads Management (Remove / Restore without losing partnership or data) */}
         <section className="mt-4 max-w-xl rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">

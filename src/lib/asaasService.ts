@@ -274,10 +274,30 @@ export async function fetchPaidOrderOverrides(): Promise<PaidOrderOverride[]> {
 export interface DeliveryOrderOverride {
   orderId: string;
   orderCode?: string;
-  deliveryAddress: string;
-  volumeMarkingNote: string;
-  deliveryAddressSubmittedAtMs: number;
+  deliveryAddress?: string;
+  volumeMarkingNote?: string;
+  deliveryAddressSubmittedAtMs?: number;
+  factoryDeliveryMode?: 'reseller_address' | 'customer_address';
+  factoryDeliveryAddress?: string;
+  factoryVolumeMarkingNote?: string;
+  factoryDeliverySubmittedAtMs?: number;
+  factoryShippingReceiptNote?: string;
+  factoryShippingReceiptUrl?: string;
+  factoryShippingDispatchedAtMs?: number;
+  shippingReceiptNote?: string;
+  shippingReceiptUrl?: string;
+  shippingDispatchedAtMs?: number;
+  customerDispatched?: boolean;
+  mirroredToCustomer?: boolean;
   pendingRulesSync?: boolean;
+}
+
+export interface ResellerShippingProfile {
+  uid?: string;
+  address: string;
+  volumeNote: string;
+  defaultMode: 'reseller_address' | 'customer_address';
+  updatedAtMs?: number;
 }
 
 export async function submitOrderDeliveryDetails(
@@ -309,6 +329,91 @@ export async function submitOrderDeliveryDetails(
     deliveryAddress: data.deliveryAddress,
     volumeMarkingNote: data.volumeMarkingNote || payload.volumeMarkingNote.trim(),
     deliveryAddressSubmittedAtMs: data.deliveryAddressSubmittedAtMs || Date.now(),
+    factoryDeliveryMode: data.factoryDeliveryMode,
+    factoryDeliveryAddress: data.factoryDeliveryAddress,
+    factoryVolumeMarkingNote: data.factoryVolumeMarkingNote,
+    factoryDeliverySubmittedAtMs: data.factoryDeliverySubmittedAtMs,
+    pendingRulesSync: data.pendingRulesSync,
+  };
+}
+
+export async function submitOrderFactoryDeliveryDetails(
+  orderId: string,
+  payload: {
+    mode: 'reseller_address' | 'customer_address';
+    factoryDeliveryAddress?: string;
+    factoryVolumeMarkingNote?: string;
+    saveAsResellerDefault?: boolean;
+  }
+): Promise<DeliveryOrderOverride> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Sessão inválida. Faça login novamente.');
+  }
+  const idToken = await user.getIdToken();
+  const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/factory-delivery-details`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<DeliveryOrderOverride> & {
+    error?: string;
+  };
+  if (!res.ok || !data.factoryDeliveryAddress) {
+    throw new Error(data.error || `Falha ao enviar endereço para o anunciante (${res.status}).`);
+  }
+  return {
+    orderId: data.orderId || orderId,
+    orderCode: data.orderCode,
+    factoryDeliveryMode: data.factoryDeliveryMode || payload.mode,
+    factoryDeliveryAddress: data.factoryDeliveryAddress,
+    factoryVolumeMarkingNote: data.factoryVolumeMarkingNote,
+    factoryDeliverySubmittedAtMs: data.factoryDeliverySubmittedAtMs || Date.now(),
+    pendingRulesSync: data.pendingRulesSync,
+  };
+}
+
+export async function submitOrderShippingProof(
+  orderId: string,
+  payload: {
+    leg?: 'factory' | 'customer';
+    receiptNote: string;
+    receiptUrl: string;
+  }
+): Promise<DeliveryOrderOverride> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Sessão inválida. Faça login novamente.');
+  }
+  const idToken = await user.getIdToken();
+  const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/shipping-proof`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<DeliveryOrderOverride> & {
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error || `Falha ao registrar comprovante de envio (${res.status}).`);
+  }
+  return {
+    orderId: data.orderId || orderId,
+    orderCode: data.orderCode,
+    factoryShippingReceiptNote: data.factoryShippingReceiptNote,
+    factoryShippingReceiptUrl: data.factoryShippingReceiptUrl,
+    factoryShippingDispatchedAtMs: data.factoryShippingDispatchedAtMs,
+    shippingReceiptNote: data.shippingReceiptNote,
+    shippingReceiptUrl: data.shippingReceiptUrl,
+    shippingDispatchedAtMs: data.shippingDispatchedAtMs,
+    customerDispatched: data.customerDispatched,
+    mirroredToCustomer: data.mirroredToCustomer,
     pendingRulesSync: data.pendingRulesSync,
   };
 }
@@ -331,6 +436,52 @@ export async function fetchDeliveryOrderOverrides(): Promise<DeliveryOrderOverri
   } catch {
     return [];
   }
+}
+
+export async function fetchResellerShippingProfile(): Promise<ResellerShippingProfile | null> {
+  const user = auth.currentUser;
+  if (!user) return null;
+  try {
+    const idToken = await user.getIdToken();
+    const res = await fetch('/api/reseller/shipping-profile', {
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json().catch(() => ({}))) as {
+      shippingProfile?: ResellerShippingProfile | null;
+    };
+    return data.shippingProfile || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveResellerShippingProfile(
+  payload: ResellerShippingProfile
+): Promise<ResellerShippingProfile> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Sessão inválida. Faça login novamente.');
+  }
+  const idToken = await user.getIdToken();
+  const res = await fetch('/api/reseller/shipping-profile', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    shippingProfile?: ResellerShippingProfile;
+    error?: string;
+  };
+  if (!res.ok || !data.shippingProfile) {
+    throw new Error(data.error || `Falha ao salvar endereço do revendedor (${res.status}).`);
+  }
+  return data.shippingProfile;
 }
 
 export async function cancelOrderAndReleaseStock(

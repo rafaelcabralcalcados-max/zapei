@@ -270,12 +270,16 @@ import {
   fetchCancelledOrderOverrides,
   fetchDeliveryOrderOverrides,
   fetchPaidOrderOverrides,
+  fetchResellerShippingProfile,
   getOrderReservationDeadlineMs,
   AsaasChargeError,
   isAsaasChargePaid,
   isAsaasSplitDisabledMessage,
   isRealPixCopyPastePayload,
+  saveResellerShippingProfile,
   submitOrderDeliveryDetails,
+  submitOrderFactoryDeliveryDetails,
+  submitOrderShippingProof,
   type AsaasOrderStatusResult,
   type CancelledOrderOverride,
   type CancelOrderResult,
@@ -283,6 +287,7 @@ import {
   type DeliveryOrderOverride,
   type OrderCancelReason,
   type PaidOrderOverride,
+  type ResellerShippingProfile,
 } from './lib/asaasService';
 import {
   isSupportAdminIdentity,
@@ -555,6 +560,8 @@ export default function App() {
   const [localDeliveryOrders, setLocalDeliveryOrders] = useState<
     Record<string, DeliveryOrderOverride>
   >({});
+  const [resellerShippingProfile, setResellerShippingProfile] =
+    useState<ResellerShippingProfile | null>(null);
   const syncedDeliveryFirestoreIdsRef = useRef<Set<string>>(new Set());
   const [payments, setPayments] = useState<DualPaymentRecord[]>([]);
   const [supportTickets, setSupportTickets] = useState<SupportTicket[]>([]);
@@ -1380,9 +1387,73 @@ export default function App() {
       setLocalDeliveryOrders((prev) => {
         const next = { ...prev };
         for (const ov of deliveryOverrides) {
-          const prevTs = next[ov.orderId]?.deliveryAddressSubmittedAtMs || 0;
-          if (!next[ov.orderId] || (ov.deliveryAddressSubmittedAtMs || 0) >= prevTs) {
+          const cur = next[ov.orderId];
+          const prevCustomerTs = cur?.deliveryAddressSubmittedAtMs || 0;
+          const nextCustomerTs = ov.deliveryAddressSubmittedAtMs || 0;
+          const prevFactoryTs = cur?.factoryDeliverySubmittedAtMs || 0;
+          const nextFactoryTs = ov.factoryDeliverySubmittedAtMs || 0;
+          const prevFactoryProofTs = cur?.factoryShippingDispatchedAtMs || 0;
+          const nextFactoryProofTs = ov.factoryShippingDispatchedAtMs || 0;
+          const prevCustomerProofTs = cur?.shippingDispatchedAtMs || 0;
+          const nextCustomerProofTs = ov.shippingDispatchedAtMs || 0;
+          if (!cur) {
             next[ov.orderId] = ov;
+          } else if (
+            nextCustomerTs >= prevCustomerTs ||
+            nextFactoryTs >= prevFactoryTs ||
+            nextFactoryProofTs >= prevFactoryProofTs ||
+            nextCustomerProofTs >= prevCustomerProofTs ||
+            (ov.factoryDeliveryAddress && !cur.factoryDeliveryAddress) ||
+            (ov.factoryShippingReceiptUrl && !cur.factoryShippingReceiptUrl) ||
+            (ov.shippingReceiptUrl && !cur.shippingReceiptUrl)
+          ) {
+            next[ov.orderId] = {
+              ...cur,
+              ...ov,
+              deliveryAddress:
+                nextCustomerTs >= prevCustomerTs
+                  ? ov.deliveryAddress ?? cur.deliveryAddress
+                  : cur.deliveryAddress,
+              volumeMarkingNote:
+                nextCustomerTs >= prevCustomerTs
+                  ? ov.volumeMarkingNote ?? cur.volumeMarkingNote
+                  : cur.volumeMarkingNote,
+              deliveryAddressSubmittedAtMs: Math.max(prevCustomerTs, nextCustomerTs) || undefined,
+              factoryDeliveryMode:
+                nextFactoryTs >= prevFactoryTs
+                  ? ov.factoryDeliveryMode ?? cur.factoryDeliveryMode
+                  : cur.factoryDeliveryMode,
+              factoryDeliveryAddress:
+                nextFactoryTs >= prevFactoryTs
+                  ? ov.factoryDeliveryAddress ?? cur.factoryDeliveryAddress
+                  : cur.factoryDeliveryAddress,
+              factoryVolumeMarkingNote:
+                nextFactoryTs >= prevFactoryTs
+                  ? ov.factoryVolumeMarkingNote ?? cur.factoryVolumeMarkingNote
+                  : cur.factoryVolumeMarkingNote,
+              factoryDeliverySubmittedAtMs: Math.max(prevFactoryTs, nextFactoryTs) || undefined,
+              factoryShippingReceiptNote:
+                nextFactoryProofTs >= prevFactoryProofTs
+                  ? ov.factoryShippingReceiptNote ?? cur.factoryShippingReceiptNote
+                  : cur.factoryShippingReceiptNote,
+              factoryShippingReceiptUrl:
+                nextFactoryProofTs >= prevFactoryProofTs
+                  ? ov.factoryShippingReceiptUrl ?? cur.factoryShippingReceiptUrl
+                  : cur.factoryShippingReceiptUrl,
+              factoryShippingDispatchedAtMs:
+                Math.max(prevFactoryProofTs, nextFactoryProofTs) || undefined,
+              shippingReceiptNote:
+                nextCustomerProofTs >= prevCustomerProofTs
+                  ? ov.shippingReceiptNote ?? cur.shippingReceiptNote
+                  : cur.shippingReceiptNote,
+              shippingReceiptUrl:
+                nextCustomerProofTs >= prevCustomerProofTs
+                  ? ov.shippingReceiptUrl ?? cur.shippingReceiptUrl
+                  : cur.shippingReceiptUrl,
+              shippingDispatchedAtMs:
+                Math.max(prevCustomerProofTs, nextCustomerProofTs) || undefined,
+              customerDispatched: Boolean(ov.customerDispatched || cur.customerDispatched),
+            };
           }
         }
         try {
@@ -1392,6 +1463,30 @@ export default function App() {
         }
         return next;
       });
+    });
+
+    const resellerShippingKey = `chatfi_reseller_shipping_v1_${uid}`;
+    try {
+      const rawShipping = localStorage.getItem(resellerShippingKey);
+      if (rawShipping) {
+        const parsedShipping = JSON.parse(rawShipping) as ResellerShippingProfile;
+        if (parsedShipping && typeof parsedShipping === 'object') {
+          setResellerShippingProfile(parsedShipping);
+        }
+      } else {
+        setResellerShippingProfile(null);
+      }
+    } catch {
+      setResellerShippingProfile(null);
+    }
+    void fetchResellerShippingProfile().then((srvShipping) => {
+      if (!srvShipping) return;
+      setResellerShippingProfile(srvShipping);
+      try {
+        localStorage.setItem(resellerShippingKey, JSON.stringify(srvShipping));
+      } catch {
+        // ignore storage quota
+      }
     });
 
     const deletedMeKey = `chatfi_deleted_for_me_v1_${uid}`;
@@ -1698,7 +1793,16 @@ export default function App() {
   const recordLocalDeliveryOrder = useCallback(
     (ov: DeliveryOrderOverride) => {
       setLocalDeliveryOrders((prev) => {
-        const next = { ...prev, [ov.orderId]: ov };
+        const current = prev[ov.orderId] || { orderId: ov.orderId };
+        const cleanPatch = Object.fromEntries(
+          Object.entries(ov).filter(([, value]) => value !== undefined)
+        ) as Partial<DeliveryOrderOverride>;
+        const merged: DeliveryOrderOverride = {
+          ...current,
+          ...cleanPatch,
+          orderId: ov.orderId,
+        };
+        const next = { ...prev, [ov.orderId]: merged };
         if (authUid) {
           try {
             localStorage.setItem(`chatfi_delivery_orders_v1_${authUid}`, JSON.stringify(next));
@@ -1724,12 +1828,16 @@ export default function App() {
         !isAsaasChargePaid(o.asaasChargeStatus) &&
         !localPaidOrders[o.id]
     );
-    const hasAwaitingDeliveryOrder = orders.some(
-      (o) =>
-        o.status !== 'cancelled' &&
-        o.status !== 'completed' &&
-        (!o.deliveryAddress || !o.volumeMarkingNote)
-    );
+    const hasAwaitingDeliveryOrder = orders.some((o) => {
+      if (o.status === 'cancelled' || o.status === 'completed') return false;
+      const hasPartnerFactory = o.factoryIds.some((fid) => fid && fid !== o.resellerId);
+      const missingCustomer = !o.deliveryAddress || !o.volumeMarkingNote;
+      const missingFactory =
+        hasPartnerFactory && (!o.factoryDeliveryAddress || !o.factoryVolumeMarkingNote);
+      const missingProof =
+        (hasPartnerFactory && !o.factoryShippingReceiptUrl) || !o.shippingReceiptUrl;
+      return missingCustomer || missingFactory || missingProof;
+    });
     if (!hasPendingAsaasOrder && !hasAwaitingDeliveryOrder) return;
     const syncOrderOverrides = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
@@ -1770,7 +1878,18 @@ export default function App() {
                 !prevOv ||
                 prevOv.deliveryAddress !== ov.deliveryAddress ||
                 prevOv.volumeMarkingNote !== ov.volumeMarkingNote ||
-                (ov.deliveryAddressSubmittedAtMs || 0) > (prevOv.deliveryAddressSubmittedAtMs || 0)
+                (ov.deliveryAddressSubmittedAtMs || 0) > (prevOv.deliveryAddressSubmittedAtMs || 0) ||
+                prevOv.factoryDeliveryMode !== ov.factoryDeliveryMode ||
+                prevOv.factoryDeliveryAddress !== ov.factoryDeliveryAddress ||
+                prevOv.factoryVolumeMarkingNote !== ov.factoryVolumeMarkingNote ||
+                (ov.factoryDeliverySubmittedAtMs || 0) > (prevOv.factoryDeliverySubmittedAtMs || 0) ||
+                prevOv.factoryShippingReceiptUrl !== ov.factoryShippingReceiptUrl ||
+                prevOv.factoryShippingReceiptNote !== ov.factoryShippingReceiptNote ||
+                (ov.factoryShippingDispatchedAtMs || 0) > (prevOv.factoryShippingDispatchedAtMs || 0) ||
+                prevOv.shippingReceiptUrl !== ov.shippingReceiptUrl ||
+                prevOv.shippingReceiptNote !== ov.shippingReceiptNote ||
+                (ov.shippingDispatchedAtMs || 0) > (prevOv.shippingDispatchedAtMs || 0) ||
+                Boolean(ov.customerDispatched) !== Boolean(prevOv.customerDispatched)
               ) {
                 next[ov.orderId] = ov;
                 changed = true;
@@ -1839,14 +1958,38 @@ export default function App() {
       const delOv = localDeliveryOrders[order.id];
       if (!delOv) continue;
       if (order.status === 'cancelled' || order.status === 'completed') continue;
-      if (order.deliveryAddress?.trim() && order.volumeMarkingNote?.trim()) continue;
-      if (syncedDeliveryFirestoreIdsRef.current.has(order.id)) continue;
-      if (profile.uid !== order.buyerId) continue;
-      syncedDeliveryFirestoreIdsRef.current.add(order.id);
+
+      const needsCustomerSync =
+        profile.uid === order.buyerId &&
+        Boolean(delOv.deliveryAddress?.trim() && delOv.volumeMarkingNote?.trim()) &&
+        (!order.deliveryAddress?.trim() || !order.volumeMarkingNote?.trim());
+
+      const needsFactorySync =
+        profile.uid === order.resellerId &&
+        Boolean(delOv.factoryDeliveryAddress?.trim() && delOv.factoryVolumeMarkingNote?.trim()) &&
+        (!order.factoryDeliveryAddress?.trim() || !order.factoryVolumeMarkingNote?.trim());
+
+      if (!needsCustomerSync && !needsFactorySync) continue;
+      const syncKey = `${order.id}__${needsCustomerSync ? 'c' : ''}${needsFactorySync ? 'f' : ''}`;
+      if (syncedDeliveryFirestoreIdsRef.current.has(syncKey)) continue;
+      syncedDeliveryFirestoreIdsRef.current.add(syncKey);
+
       void updateRealOrder(order.id, {
-        deliveryAddress: delOv.deliveryAddress,
-        volumeMarkingNote: delOv.volumeMarkingNote,
-        deliveryAddressSubmittedAtMs: delOv.deliveryAddressSubmittedAtMs || Date.now(),
+        ...(needsCustomerSync
+          ? {
+              deliveryAddress: delOv.deliveryAddress,
+              volumeMarkingNote: delOv.volumeMarkingNote,
+              deliveryAddressSubmittedAtMs: delOv.deliveryAddressSubmittedAtMs || Date.now(),
+            }
+          : {}),
+        ...(needsFactorySync
+          ? {
+              factoryDeliveryMode: delOv.factoryDeliveryMode || 'reseller_address',
+              factoryDeliveryAddress: delOv.factoryDeliveryAddress,
+              factoryVolumeMarkingNote: delOv.factoryVolumeMarkingNote,
+              factoryDeliverySubmittedAtMs: delOv.factoryDeliverySubmittedAtMs || Date.now(),
+            }
+          : {}),
       }).catch(() => {
         // Ignore until live firestore.rules are published; server ledger already holds it
       });
@@ -1857,7 +2000,8 @@ export default function App() {
     const hasCancelled = Object.keys(localCancelledOrders).length > 0;
     const hasPaid = Object.keys(localPaidOrders).length > 0;
     const hasDelivery = Object.keys(localDeliveryOrders).length > 0;
-    if (!hasCancelled && !hasPaid && !hasDelivery) return orders;
+    const uid = profile?.uid;
+    if (!hasCancelled && !hasPaid && !hasDelivery && !uid) return orders;
     return orders.map((o) => {
       const ov = localCancelledOrders[o.id];
       if (ov && !(o.status === 'cancelled' && o.stockRestored)) {
@@ -1881,23 +2025,144 @@ export default function App() {
         };
       }
       const delOv = localDeliveryOrders[o.id];
+      if (delOv && o.status !== 'cancelled') {
+        const shouldApplyCustomer =
+          Boolean(delOv.deliveryAddress?.trim()) &&
+          (!nextOrder.deliveryAddress?.trim() ||
+            !nextOrder.volumeMarkingNote?.trim() ||
+            (delOv.deliveryAddressSubmittedAtMs || 0) >
+              (nextOrder.deliveryAddressSubmittedAtMs || 0));
+        const shouldApplyFactory =
+          Boolean(delOv.factoryDeliveryAddress?.trim()) &&
+          (!nextOrder.factoryDeliveryAddress?.trim() ||
+            !nextOrder.factoryVolumeMarkingNote?.trim() ||
+            (delOv.factoryDeliverySubmittedAtMs || 0) >
+              (nextOrder.factoryDeliverySubmittedAtMs || 0));
+        const shouldApplyFactoryProof =
+          Boolean(delOv.factoryShippingReceiptUrl?.trim()) &&
+          (!nextOrder.factoryShippingReceiptUrl?.trim() ||
+            (delOv.factoryShippingDispatchedAtMs || 0) >
+              (nextOrder.factoryShippingDispatchedAtMs || 0));
+        const shouldApplyCustomerProof =
+          (Boolean(delOv.shippingReceiptUrl?.trim()) &&
+            (!nextOrder.shippingReceiptUrl?.trim() ||
+              (delOv.shippingDispatchedAtMs || 0) >
+                (nextOrder.shippingDispatchedAtMs || 0))) ||
+          (Boolean(delOv.customerDispatched) &&
+            nextOrder.status !== 'dispatched' &&
+            nextOrder.status !== 'completed');
+
+        if (
+          shouldApplyCustomer ||
+          shouldApplyFactory ||
+          shouldApplyFactoryProof ||
+          shouldApplyCustomerProof
+        ) {
+          nextOrder = {
+            ...nextOrder,
+            ...(shouldApplyCustomer
+              ? {
+                  deliveryAddress: delOv.deliveryAddress,
+                  volumeMarkingNote: delOv.volumeMarkingNote,
+                  deliveryAddressSubmittedAtMs: delOv.deliveryAddressSubmittedAtMs,
+                }
+              : {}),
+            ...(shouldApplyFactory
+              ? {
+                  factoryDeliveryMode: delOv.factoryDeliveryMode,
+                  factoryDeliveryAddress: delOv.factoryDeliveryAddress,
+                  factoryVolumeMarkingNote: delOv.factoryVolumeMarkingNote,
+                  factoryDeliverySubmittedAtMs: delOv.factoryDeliverySubmittedAtMs,
+                }
+              : {}),
+            ...(shouldApplyFactoryProof
+              ? {
+                  factoryShippingReceiptNote: delOv.factoryShippingReceiptNote,
+                  factoryShippingReceiptUrl: delOv.factoryShippingReceiptUrl,
+                  factoryShippingDispatchedAtMs: delOv.factoryShippingDispatchedAtMs,
+                }
+              : {}),
+            ...(shouldApplyCustomerProof
+              ? {
+                  ...(delOv.shippingReceiptNote
+                    ? { shippingReceiptNote: delOv.shippingReceiptNote }
+                    : {}),
+                  ...(delOv.shippingReceiptUrl
+                    ? { shippingReceiptUrl: delOv.shippingReceiptUrl }
+                    : {}),
+                  ...(delOv.shippingDispatchedAtMs
+                    ? { shippingDispatchedAtMs: delOv.shippingDispatchedAtMs }
+                    : {}),
+                  ...(delOv.customerDispatched &&
+                  nextOrder.status !== 'dispatched' &&
+                  nextOrder.status !== 'completed'
+                    ? { status: 'dispatched' as const }
+                    : {}),
+                }
+              : {}),
+          };
+        }
+      }
+
+      // Enforce strict client-side address & proof isolation:
+      // 1) A partner advertiser who is neither buyer nor reseller never sees customer address
+      //    (and in reseller_address mode never sees customer-leg receipt).
       if (
-        delOv &&
-        o.status !== 'cancelled' &&
-        (!nextOrder.deliveryAddress?.trim() ||
-          !nextOrder.volumeMarkingNote?.trim() ||
-          (delOv.deliveryAddressSubmittedAtMs || 0) > (nextOrder.deliveryAddressSubmittedAtMs || 0))
+        uid &&
+        nextOrder.factoryIds.includes(uid) &&
+        nextOrder.resellerId !== uid &&
+        nextOrder.buyerId !== uid
       ) {
         nextOrder = {
           ...nextOrder,
-          deliveryAddress: delOv.deliveryAddress,
-          volumeMarkingNote: delOv.volumeMarkingNote,
-          deliveryAddressSubmittedAtMs: delOv.deliveryAddressSubmittedAtMs,
+          deliveryAddress: undefined,
+          volumeMarkingNote: undefined,
+          deliveryAddressSubmittedAtMs: undefined,
+          ...(nextOrder.factoryDeliveryMode !== 'customer_address'
+            ? {
+                shippingReceiptNote: undefined,
+                shippingReceiptUrl: undefined,
+                shippingDispatchedAtMs: undefined,
+              }
+            : {}),
         };
       }
+
+      // 2) When reseller chose an address different from the customer's address, the final buyer
+      //    never sees the advertiser->reseller shipping proof until the reseller dispatches leg 2.
+      const orderHasPartnerFactory = nextOrder.factoryIds.some(
+        (fid) => fid && fid !== nextOrder.resellerId
+      );
+      if (
+        uid &&
+        nextOrder.buyerId === uid &&
+        nextOrder.resellerId !== uid &&
+        orderHasPartnerFactory &&
+        nextOrder.factoryDeliveryMode !== 'customer_address'
+      ) {
+        const customerLegDone =
+          nextOrder.status === 'dispatched' || nextOrder.status === 'completed';
+        nextOrder = {
+          ...nextOrder,
+          factoryShippingReceiptNote: undefined,
+          factoryShippingReceiptUrl: undefined,
+          factoryShippingDispatchedAtMs: undefined,
+          subOrders: nextOrder.subOrders.map((sub) => ({
+            ...sub,
+            receiptNote: undefined,
+            receiptUrl: undefined,
+            receiptAttached: false,
+            status:
+              sub.status === 'dispatched' && !customerLegDone
+                ? ('logistics_sent' as const)
+                : sub.status,
+          })),
+        };
+      }
+
       return nextOrder;
     });
-  }, [orders, localCancelledOrders, localPaidOrders, localDeliveryOrders]);
+  }, [orders, localCancelledOrders, localPaidOrders, localDeliveryOrders, profile?.uid]);
 
   const effectivePayments = useMemo(() => {
     const hasCancelled = Object.keys(localCancelledOrders).length > 0;
@@ -2752,6 +3017,10 @@ export default function App() {
             : base?.resellerReleaseNote,
         defaultCarrierDeadlineDays:
           overrides.defaultCarrierDeadlineDays ?? base?.defaultCarrierDeadlineDays,
+        deliveryAddress:
+          overrides.deliveryAddress !== undefined
+            ? overrides.deliveryAddress
+            : base?.deliveryAddress,
       });
       if (overrides.avatarUrl !== undefined && overrides.avatarUrl !== base?.avatarUrl) {
         void invalidateServerPushAvatarCache(authUser);
@@ -5103,6 +5372,8 @@ export default function App() {
         stockConfirmed: boolean;
         paid: boolean;
         deliverySubmitted: boolean;
+        factoryDeliverySubmitted: boolean;
+        factoryDispatched: boolean;
         dispatched: boolean;
         completed: boolean;
       }
@@ -5146,6 +5417,14 @@ export default function App() {
         delivery_submitted: {
           label: 'Endereço e identificação nos volumes enviados',
           textPrefix: 'Endereço e volumes enviados',
+        },
+        factory_delivery_submitted: {
+          label: 'Endereço para despacho definido pelo revendedor',
+          textPrefix: 'Endereço para despacho definido pelo revendedor',
+        },
+        factory_shipping_dispatched: {
+          label: 'Anunciante enviou ao revendedor',
+          textPrefix: 'Anunciante enviou o pedido ao revendedor (comprovante anexo)',
         },
         shipping_dispatched: {
           label: 'Enviado · comprovante de postagem anexado',
@@ -5214,6 +5493,25 @@ export default function App() {
             : profile.name;
 
       for (const target of targets) {
+        // Strict address & proof isolation:
+        // - Customer's own `delivery_submitted` NEVER goes to partner advertiser chats
+        // - Reseller's `factory_delivery_submitted` and `factory_shipping_dispatched` ONLY go to partner advertiser chats
+        // - Reseller's customer-leg `shipping_dispatched` in `reseller_address` mode NEVER goes to partner advertiser chats
+        if (milestone === 'delivery_submitted' && target.isPartnerFactoryChat) continue;
+        if (milestone === 'factory_delivery_submitted' && !target.isPartnerFactoryChat) continue;
+        if (milestone === 'factory_shipping_dispatched' && !target.isPartnerFactoryChat) continue;
+        const orderHasPartnerFactory = order.factoryIds.some(
+          (fid) => fid && fid !== order.resellerId
+        );
+        if (
+          milestone === 'shipping_dispatched' &&
+          target.isPartnerFactoryChat &&
+          orderHasPartnerFactory &&
+          order.factoryDeliveryMode !== 'customer_address'
+        ) {
+          continue;
+        }
+
         const dedupKey = `${order.id}__${milestone}__${target.uid}`;
         if (sentOrderMilestonesRef.current.has(dedupKey)) continue;
         sentOrderMilestonesRef.current.add(dedupKey);
@@ -5238,7 +5536,17 @@ export default function App() {
                   ? `\nEscrever nos volumes: ${order.volumeMarkingNote.trim().slice(0, 140)}`
                   : ''
               }`
-            : '';
+            : milestone === 'factory_delivery_submitted' && order.factoryDeliveryAddress?.trim()
+              ? `\n${
+                  order.factoryDeliveryMode === 'customer_address'
+                    ? 'Endereço do cliente liberado p/ despacho'
+                    : 'Endereço do revendedor p/ despacho'
+                }: ${order.factoryDeliveryAddress.trim().slice(0, 240)}${
+                  order.factoryVolumeMarkingNote?.trim()
+                    ? `\nEscrever nos volumes: ${order.factoryVolumeMarkingNote.trim().slice(0, 140)}`
+                    : ''
+                }`
+              : '';
 
         void sendOrderUpdateCardOnce({
           myUid: profile.uid,
@@ -5271,6 +5579,7 @@ export default function App() {
     }
     const prevMap = prevOrderMilestonesRef.current;
     for (const order of effectiveOrders) {
+      const hasPartnerFactory = order.factoryIds.some((fid) => fid && fid !== order.resellerId);
       const currentSnap = {
         stockConfirmed:
           order.status !== 'pending_inquiry' &&
@@ -5282,6 +5591,23 @@ export default function App() {
             order.deliveryAddress.trim().length >= 8 &&
             order.volumeMarkingNote &&
             order.volumeMarkingNote.trim().length >= 2
+        ),
+        factoryDeliverySubmitted: Boolean(
+          hasPartnerFactory &&
+            order.factoryDeliveryAddress &&
+            order.factoryDeliveryAddress.trim().length >= 8 &&
+            order.factoryVolumeMarkingNote &&
+            order.factoryVolumeMarkingNote.trim().length >= 2
+        ),
+        factoryDispatched: Boolean(
+          hasPartnerFactory &&
+            order.factoryDeliveryMode !== 'customer_address' &&
+            (Boolean(order.factoryShippingReceiptUrl) ||
+              order.subOrders.some(
+                (s) =>
+                  s.factoryId !== order.resellerId &&
+                  (s.status === 'dispatched' || s.status === 'completed')
+              ))
         ),
         dispatched: order.status === 'dispatched' || order.status === 'completed',
         completed: order.status === 'completed',
@@ -5298,6 +5624,12 @@ export default function App() {
       }
       if (!prevSnap.deliverySubmitted && currentSnap.deliverySubmitted) {
         void notifyOrderMilestoneInChats(order, 'delivery_submitted');
+      }
+      if (!prevSnap.factoryDeliverySubmitted && currentSnap.factoryDeliverySubmitted) {
+        void notifyOrderMilestoneInChats(order, 'factory_delivery_submitted');
+      }
+      if (!prevSnap.factoryDispatched && currentSnap.factoryDispatched) {
+        void notifyOrderMilestoneInChats(order, 'factory_shipping_dispatched');
       }
       if (!prevSnap.dispatched && currentSnap.dispatched) {
         void notifyOrderMilestoneInChats(order, 'shipping_dispatched');
@@ -5592,6 +5924,7 @@ export default function App() {
 
       const persistedTs = savedViaServer?.deliveryAddressSubmittedAtMs || submittedAtMs;
       recordLocalDeliveryOrder({
+        ...savedViaServer,
         orderId: order.id,
         orderCode: order.orderCode,
         deliveryAddress: cleanAddress,
@@ -5605,10 +5938,21 @@ export default function App() {
         deliveryAddress: cleanAddress,
         volumeMarkingNote: cleanVolumeNote,
         deliveryAddressSubmittedAtMs: persistedTs,
+        ...(savedViaServer?.factoryDeliveryAddress
+          ? {
+              factoryDeliveryMode: savedViaServer.factoryDeliveryMode,
+              factoryDeliveryAddress: savedViaServer.factoryDeliveryAddress,
+              factoryVolumeMarkingNote: savedViaServer.factoryVolumeMarkingNote,
+              factoryDeliverySubmittedAtMs: savedViaServer.factoryDeliverySubmittedAtMs,
+            }
+          : {}),
       };
       void notifyOrderMilestoneInChats(updatedOrder, 'delivery_submitted');
+      if (savedViaServer?.factoryDeliveryAddress) {
+        void notifyOrderMilestoneInChats(updatedOrder, 'factory_delivery_submitted');
+      }
 
-      // Also notify reseller (and partner factories) in chat with the exact delivery details if edited or to guarantee delivery visibility
+      // Notify ONLY the reseller with the customer's delivery address (never partner factories)
       if (order.resellerId && order.resellerId !== profile.uid) {
         const resellerName =
           order.storefrontName ||
@@ -5636,10 +5980,223 @@ export default function App() {
     [profile, showToast, notifyOrderMilestoneInChats, recordLocalDeliveryOrder, directoryByUid]
   );
 
+  const handleSaveResellerShippingProfile = useCallback(
+    async (payload: {
+      deliveryAddress: string;
+      volumeMarkingNote: string;
+      defaultFactoryMode: 'reseller_address' | 'customer_address';
+    }) => {
+      if (!profile) {
+        throw new Error('Sessão inválida. Faça login novamente.');
+      }
+      const saved = await saveResellerShippingProfile({
+        address: payload.deliveryAddress,
+        volumeNote: payload.volumeMarkingNote,
+        defaultMode: payload.defaultFactoryMode,
+      });
+      setResellerShippingProfile(saved);
+      try {
+        localStorage.setItem(
+          `chatfi_reseller_shipping_v1_${profile.uid}`,
+          JSON.stringify(saved)
+        );
+      } catch {
+        // ignore storage quota
+      }
+      if (saved.address) {
+        await persistProfileUpdate({
+          deliveryAddress: saved.address.slice(0, 300),
+        }).catch(() => {});
+      }
+    },
+    [profile, persistProfileUpdate]
+  );
+
+  const handleSubmitOrderFactoryDeliveryInChat = useCallback(
+    async (
+      order: MixedOrder,
+      payload: {
+        mode: 'reseller_address' | 'customer_address';
+        factoryDeliveryAddress?: string;
+        factoryVolumeMarkingNote?: string;
+        saveAsResellerDefault?: boolean;
+      }
+    ) => {
+      if (!profile) {
+        throw new Error('Sessão inválida. Faça login novamente para enviar o endereço.');
+      }
+      if (order.resellerId !== profile.uid) {
+        throw new Error('Apenas o revendedor pode definir o endereço enviado ao anunciante.');
+      }
+      const mode = payload.mode;
+      const fallbackAddress =
+        mode === 'customer_address'
+          ? order.deliveryAddress || ''
+          : resellerShippingProfile?.address || profile.deliveryAddress || '';
+      const fallbackVolume =
+        mode === 'customer_address'
+          ? order.volumeMarkingNote || ''
+          : resellerShippingProfile?.volumeNote ||
+            profile.resellerVolumeNote ||
+            order.volumeMarkingNote ||
+            '';
+      const cleanAddress = (payload.factoryDeliveryAddress ?? fallbackAddress)
+        .trim()
+        .slice(0, 400);
+      const cleanVolumeNote = (payload.factoryVolumeMarkingNote ?? fallbackVolume)
+        .trim()
+        .slice(0, 240);
+
+      if (cleanAddress.length < 8) {
+        const msg =
+          mode === 'customer_address'
+            ? 'O endereço do cliente ainda não foi informado.'
+            : 'Informe seu endereço completo de recebimento para o anunciante.';
+        showToast(msg);
+        throw new Error(msg);
+      }
+      if (cleanVolumeNote.length < 2) {
+        const msg = 'Informe o que o anunciante deve escrever nos volumes.';
+        showToast(msg);
+        throw new Error(msg);
+      }
+
+      const wasAlreadySubmitted = Boolean(order.factoryDeliveryAddress?.trim());
+      const submittedAtMs = Date.now();
+      let savedDirectly = false;
+      let savedViaServer: DeliveryOrderOverride | null = null;
+      let lastErr: unknown = null;
+
+      try {
+        await updateRealOrder(order.id, {
+          factoryDeliveryMode: mode,
+          factoryDeliveryAddress: cleanAddress,
+          factoryVolumeMarkingNote: cleanVolumeNote,
+          factoryDeliverySubmittedAtMs: submittedAtMs,
+        });
+        savedDirectly = true;
+      } catch (err) {
+        lastErr = err;
+      }
+
+      try {
+        savedViaServer = await submitOrderFactoryDeliveryDetails(order.id, {
+          mode,
+          factoryDeliveryAddress: cleanAddress,
+          factoryVolumeMarkingNote: cleanVolumeNote,
+          saveAsResellerDefault: Boolean(payload.saveAsResellerDefault),
+        });
+      } catch (err) {
+        if (!savedDirectly) lastErr = err;
+      }
+
+      if (!savedDirectly && !savedViaServer) {
+        const msg = formatUserFacingFirestoreError(
+          lastErr,
+          'Não foi possível enviar o endereço ao anunciante agora.'
+        );
+        showToast(msg);
+        throw new Error(msg);
+      }
+
+      const persistedTs = savedViaServer?.factoryDeliverySubmittedAtMs || submittedAtMs;
+      recordLocalDeliveryOrder({
+        orderId: order.id,
+        orderCode: order.orderCode,
+        deliveryAddress: order.deliveryAddress,
+        volumeMarkingNote: order.volumeMarkingNote,
+        deliveryAddressSubmittedAtMs: order.deliveryAddressSubmittedAtMs,
+        factoryDeliveryMode: mode,
+        factoryDeliveryAddress: cleanAddress,
+        factoryVolumeMarkingNote: cleanVolumeNote,
+        factoryDeliverySubmittedAtMs: persistedTs,
+        pendingRulesSync: !savedDirectly,
+      });
+
+      if (payload.saveAsResellerDefault && mode === 'reseller_address') {
+        const nextProfile: ResellerShippingProfile = {
+          uid: profile.uid,
+          address: cleanAddress,
+          volumeNote: cleanVolumeNote,
+          defaultMode: 'reseller_address',
+          updatedAtMs: Date.now(),
+        };
+        setResellerShippingProfile(nextProfile);
+        try {
+          localStorage.setItem(
+            `chatfi_reseller_shipping_v1_${profile.uid}`,
+            JSON.stringify(nextProfile)
+          );
+        } catch {
+          // ignore storage quota
+        }
+        void persistProfileUpdate({
+          deliveryAddress: cleanAddress.slice(0, 300),
+        }).catch(() => {});
+      }
+
+      const updatedOrder: MixedOrder = {
+        ...order,
+        factoryDeliveryMode: mode,
+        factoryDeliveryAddress: cleanAddress,
+        factoryVolumeMarkingNote: cleanVolumeNote,
+        factoryDeliverySubmittedAtMs: persistedTs,
+      };
+      void notifyOrderMilestoneInChats(updatedOrder, 'factory_delivery_submitted');
+
+      const partnerFactoryIds = Array.from(
+        new Set(order.factoryIds.filter((fid) => fid && fid !== profile.uid))
+      );
+      const myResellerName = profile.storefrontName || profile.name;
+      for (const fid of partnerFactoryIds) {
+        const factorySub = order.subOrders.find((s) => s.factoryId === fid);
+        const factoryName =
+          factorySub?.factoryName ||
+          directoryByUid.get(fid)?.storefrontName ||
+          directoryByUid.get(fid)?.displayName ||
+          'Anunciante';
+        const headerLine =
+          mode === 'customer_address'
+            ? wasAlreadySubmitted
+              ? `Endereço para despacho atualizado (${order.orderCode} · Cliente liberado pelo revendedor):`
+              : `Endereço do cliente liberado pelo revendedor para despacho (${order.orderCode}):`
+            : wasAlreadySubmitted
+              ? `Endereço do revendedor atualizado para despacho (${order.orderCode}):`
+              : `Endereço do revendedor para despacho (${order.orderCode}):`;
+        void sendRealChatMessage({
+          myUid: profile.uid,
+          myName: myResellerName,
+          otherUid: fid,
+          otherName: factoryName,
+          type: 'text',
+          text: `${headerLine}\nEndereço: ${cleanAddress}\nEscrever nos volumes: ${cleanVolumeNote}`.slice(
+            0,
+            950
+          ),
+        }).catch(() => {});
+      }
+
+      showToast(
+        mode === 'customer_address'
+          ? `Endereço do cliente liberado para o anunciante no pedido ${order.orderCode}!`
+          : `Seu endereço de revendedor foi enviado ao anunciante no pedido ${order.orderCode}!`
+      );
+    },
+    [
+      profile,
+      resellerShippingProfile,
+      showToast,
+      notifyOrderMilestoneInChats,
+      recordLocalDeliveryOrder,
+      directoryByUid,
+      persistProfileUpdate,
+    ]
+  );
+
   const handleSubmitOrderReceiptInChat = useCallback(
     async (
       order: MixedOrder,
-      payload: { receiptNote: string; receiptUrl: string }
+      payload: { receiptNote: string; receiptUrl: string; leg?: 'factory' | 'customer' }
     ) => {
       if (!profile) return;
       const stockConfirmed =
@@ -5647,49 +6204,200 @@ export default function App() {
         order.status !== 'checking_stock' &&
         order.status !== 'cancelled';
       const paid = isAsaasChargePaid(order.asaasChargeStatus);
-      const hasAddress = Boolean(order.deliveryAddress && order.deliveryAddress.trim().length >= 8);
-      const hasVolumeNote = Boolean(
-        order.volumeMarkingNote && order.volumeMarkingNote.trim().length >= 2
+      const hasPartnerFactory = order.factoryIds.some(
+        (fid) => fid && fid !== order.resellerId
       );
+      const isPartnerFactoryActor =
+        hasPartnerFactory &&
+        order.factoryIds.includes(profile.uid) &&
+        order.resellerId !== profile.uid;
+      const effectiveLeg: 'factory' | 'customer' = isPartnerFactoryActor ? 'factory' : 'customer';
+      const isCustomerAddressMode =
+        !hasPartnerFactory || order.factoryDeliveryMode === 'customer_address';
+
+      const hasAddress =
+        effectiveLeg === 'factory'
+          ? Boolean(
+              order.factoryDeliveryAddress &&
+                order.factoryDeliveryAddress.trim().length >= 8
+            )
+          : Boolean(order.deliveryAddress && order.deliveryAddress.trim().length >= 8);
+      const hasVolumeNote =
+        effectiveLeg === 'factory'
+          ? Boolean(
+              order.factoryVolumeMarkingNote &&
+                order.factoryVolumeMarkingNote.trim().length >= 2
+            )
+          : Boolean(order.volumeMarkingNote && order.volumeMarkingNote.trim().length >= 2);
+
       if (!stockConfirmed || !paid || !hasAddress || !hasVolumeNote) {
         showToast(
-          'Envio da imagem bloqueado: conclua confirmação de estoque, pagamento, endereço de entrega e observação dos volumes primeiro.'
+          effectiveLeg === 'factory'
+            ? 'Envio da imagem bloqueado: conclua confirmação de estoque, pagamento e aguarde o revendedor definir o endereço para despacho.'
+            : 'Envio da imagem bloqueado: conclua confirmação de estoque, pagamento, endereço de entrega e observação dos volumes primeiro.'
         );
         return;
       }
       if (!payload.receiptUrl) {
-        showToast('Anexe a imagem/comprovante de envio antes de marcar como Enviado.');
+        showToast('Anexe a imagem/comprovante de envio antes de continuar.');
         return;
       }
       const cleanNote = payload.receiptNote.trim().slice(0, 240) || 'Comprovante de envio anexado';
+      const nowMs = Date.now();
       try {
+        if (effectiveLeg === 'factory' && hasPartnerFactory && !isCustomerAddressMode) {
+          // Case 1 (Partner advertiser -> Reseller only): NEVER set order.status = 'dispatched' or shippingReceiptUrl for customer
+          for (const sub of order.subOrders) {
+            if (sub.factoryId === profile.uid) {
+              await updateRealSubOrder(sub.id, {
+                status: 'dispatched',
+                receiptNote: cleanNote,
+                receiptUrl: payload.receiptUrl,
+                receiptAttached: true,
+              }).catch(() => {});
+            }
+          }
+          await submitOrderShippingProof(order.id, {
+            leg: 'factory',
+            receiptNote: cleanNote,
+            receiptUrl: payload.receiptUrl,
+          }).catch(() => null);
+          await updateRealOrder(order.id, {
+            factoryShippingReceiptNote: cleanNote,
+            factoryShippingReceiptUrl: payload.receiptUrl,
+            factoryShippingDispatchedAtMs: nowMs,
+          }).catch(() => {});
+          recordLocalDeliveryOrder({
+            orderId: order.id,
+            orderCode: order.orderCode,
+            factoryShippingReceiptNote: cleanNote,
+            factoryShippingReceiptUrl: payload.receiptUrl,
+            factoryShippingDispatchedAtMs: nowMs,
+          });
+          void notifyOrderMilestoneInChats(
+            {
+              ...order,
+              factoryShippingReceiptNote: cleanNote,
+              factoryShippingReceiptUrl: payload.receiptUrl,
+              factoryShippingDispatchedAtMs: nowMs,
+            },
+            'factory_shipping_dispatched'
+          );
+          showToast(
+            `Comprovante enviado ao revendedor! O cliente final verá apenas o comprovante enviado pelo revendedor.`
+          );
+          return;
+        }
+
+        if (effectiveLeg === 'factory' && hasPartnerFactory && isCustomerAddressMode) {
+          // Case 2 (Partner advertiser -> customer_address): mirror to reseller AND final customer
+          for (const sub of order.subOrders) {
+            if (sub.factoryId === profile.uid) {
+              await updateRealSubOrder(sub.id, {
+                status: 'dispatched',
+                receiptNote: cleanNote,
+                receiptUrl: payload.receiptUrl,
+                receiptAttached: true,
+              }).catch(() => {});
+            }
+          }
+          await submitOrderShippingProof(order.id, {
+            leg: 'factory',
+            receiptNote: cleanNote,
+            receiptUrl: payload.receiptUrl,
+          }).catch(() => null);
+          try {
+            await updateRealOrder(order.id, {
+              status: 'dispatched',
+              shippingReceiptNote: cleanNote,
+              shippingReceiptUrl: payload.receiptUrl,
+              shippingDispatchedAtMs: nowMs,
+              factoryShippingReceiptNote: cleanNote,
+              factoryShippingReceiptUrl: payload.receiptUrl,
+              factoryShippingDispatchedAtMs: nowMs,
+            });
+          } catch {
+            await updateRealOrder(order.id, {
+              status: 'dispatched',
+              shippingReceiptNote: cleanNote,
+              shippingReceiptUrl: payload.receiptUrl,
+              shippingDispatchedAtMs: nowMs,
+            }).catch(() => {});
+          }
+          recordLocalDeliveryOrder({
+            orderId: order.id,
+            orderCode: order.orderCode,
+            factoryShippingReceiptNote: cleanNote,
+            factoryShippingReceiptUrl: payload.receiptUrl,
+            factoryShippingDispatchedAtMs: nowMs,
+            shippingReceiptNote: cleanNote,
+            shippingReceiptUrl: payload.receiptUrl,
+            shippingDispatchedAtMs: nowMs,
+            customerDispatched: true,
+          });
+          void notifyOrderMilestoneInChats(
+            {
+              ...order,
+              status: 'dispatched',
+              factoryShippingReceiptNote: cleanNote,
+              factoryShippingReceiptUrl: payload.receiptUrl,
+              factoryShippingDispatchedAtMs: nowMs,
+              shippingReceiptNote: cleanNote,
+              shippingReceiptUrl: payload.receiptUrl,
+              shippingDispatchedAtMs: nowMs,
+            },
+            'shipping_dispatched'
+          );
+          showToast(
+            `Comprovante registrado e espelhado para o revendedor e o cliente final! Pedido ${order.orderCode} atualizado para Enviado.`
+          );
+          return;
+        }
+
+        // Case 3 (Direct sale OR Reseller leg 2 -> Final customer)
+        await submitOrderShippingProof(order.id, {
+          leg: 'customer',
+          receiptNote: cleanNote,
+          receiptUrl: payload.receiptUrl,
+        }).catch(() => null);
         await updateRealOrder(order.id, {
           status: 'dispatched',
           shippingReceiptNote: cleanNote,
           shippingReceiptUrl: payload.receiptUrl,
-          shippingDispatchedAtMs: Date.now(),
+          shippingDispatchedAtMs: nowMs,
         });
-        for (const sub of order.subOrders) {
-          if (sub.resellerId === profile.uid || sub.factoryId === profile.uid) {
-            await updateRealSubOrder(sub.id, {
-              status: 'dispatched',
-              receiptNote: cleanNote,
-              receiptUrl: payload.receiptUrl,
-              receiptAttached: true,
-            }).catch(() => {});
+        if (!hasPartnerFactory) {
+          for (const sub of order.subOrders) {
+            if (sub.resellerId === profile.uid || sub.factoryId === profile.uid) {
+              await updateRealSubOrder(sub.id, {
+                status: 'dispatched',
+                receiptNote: cleanNote,
+                receiptUrl: payload.receiptUrl,
+                receiptAttached: true,
+              }).catch(() => {});
+            }
           }
         }
+        recordLocalDeliveryOrder({
+          orderId: order.id,
+          orderCode: order.orderCode,
+          shippingReceiptNote: cleanNote,
+          shippingReceiptUrl: payload.receiptUrl,
+          shippingDispatchedAtMs: nowMs,
+          customerDispatched: true,
+        });
         void notifyOrderMilestoneInChats(
           {
             ...order,
             status: 'dispatched',
             shippingReceiptNote: cleanNote,
             shippingReceiptUrl: payload.receiptUrl,
+            shippingDispatchedAtMs: nowMs,
           },
           'shipping_dispatched'
         );
         showToast(
-          `Comprovante de envio registrado! Pedido ${order.orderCode} atualizado para Enviado.`
+          `Comprovante de envio ao cliente registrado! Pedido ${order.orderCode} atualizado para Enviado.`
         );
       } catch (err) {
         showToast(
@@ -5700,7 +6408,7 @@ export default function App() {
         );
       }
     },
-    [profile, showToast, notifyOrderMilestoneInChats]
+    [profile, showToast, notifyOrderMilestoneInChats, recordLocalDeliveryOrder]
   );
 
   const handleConfirmOrderDeliveredInChat = useCallback(
@@ -9318,6 +10026,15 @@ export default function App() {
                     onPayOrderInChat={handlePayOrderInChat}
                     onRefreshOrderPaymentInChat={handleRefreshOrderPaymentInChat}
                     onSubmitOrderDeliveryInChat={handleSubmitOrderDeliveryInChat}
+                    onSubmitOrderFactoryDeliveryInChat={handleSubmitOrderFactoryDeliveryInChat}
+                    resellerSavedAddress={
+                      resellerShippingProfile?.address || profile.deliveryAddress || ''
+                    }
+                    resellerSavedVolumeNote={
+                      resellerShippingProfile?.volumeNote ||
+                      profile.resellerVolumeNote ||
+                      ''
+                    }
                     onSubmitOrderReceiptInChat={handleSubmitOrderReceiptInChat}
                     onConfirmOrderDeliveredInChat={handleConfirmOrderDeliveredInChat}
                     isPeerBlocked={chatPrefs.blockedUids.includes(selectedPeer.uid)}
@@ -9781,15 +10498,26 @@ export default function App() {
                     parent.status !== 'checking_stock' &&
                     parent.status !== 'cancelled';
                   const paid = isAsaasChargePaid(parent.asaasChargeStatus);
-                  const hasAddress = Boolean(
-                    parent.deliveryAddress && parent.deliveryAddress.trim().length >= 8
-                  );
-                  const hasVolumeNote = Boolean(
-                    parent.volumeMarkingNote && parent.volumeMarkingNote.trim().length >= 2
-                  );
+                  const isPartnerResellerOrder = parent.resellerId !== profile.uid;
+                  const hasAddress = isPartnerResellerOrder
+                    ? Boolean(
+                        parent.factoryDeliveryAddress &&
+                          parent.factoryDeliveryAddress.trim().length >= 8
+                      )
+                    : Boolean(parent.deliveryAddress && parent.deliveryAddress.trim().length >= 8);
+                  const hasVolumeNote = isPartnerResellerOrder
+                    ? Boolean(
+                        parent.factoryVolumeMarkingNote &&
+                          parent.factoryVolumeMarkingNote.trim().length >= 2
+                      )
+                    : Boolean(
+                        parent.volumeMarkingNote && parent.volumeMarkingNote.trim().length >= 2
+                      );
                   if (!stockConfirmed || !paid || !hasAddress || !hasVolumeNote) {
                     showToast(
-                      'Envio do comprovante bloqueado: conclua confirmação de estoque, pagamento, endereço e observação dos volumes primeiro.'
+                      isPartnerResellerOrder
+                        ? 'Envio do comprovante bloqueado: conclua confirmação de estoque, pagamento e aguarde o revendedor definir o endereço para despacho.'
+                        : 'Envio do comprovante bloqueado: conclua confirmação de estoque, pagamento, endereço e observação dos volumes primeiro.'
                     );
                     return;
                   }
@@ -9812,9 +10540,11 @@ export default function App() {
                   ...deadlineUpdate,
                 });
                 if (parent) {
-                  const allDispatched = parent.subOrders.every(
-                    (s) => s.id === sub.id || s.status === 'dispatched' || s.status === 'completed'
-                  );
+                  const isPartnerResellerOrder = parent.resellerId !== profile.uid;
+                  const isMirrorToCustomer =
+                    !isPartnerResellerOrder || parent.factoryDeliveryMode === 'customer_address';
+                  const cleanNote =
+                    receiptNote.trim().slice(0, 240) || 'Mercadoria despachada';
                   const nextHistory = appendAgreementHistory(
                     parent.orderAgreementHistory,
                     createAgreementHistoryEntry({
@@ -9823,20 +10553,110 @@ export default function App() {
                       actorName: profile.factoryName || profile.name,
                       eventType: 'carrier_receipt_attached',
                       timestampMs: nowMs,
-                      summary: `Despacho e comprovante anexados (${sub.subOrderCode}): ${receiptNote}${
+                      summary: `${
+                        isPartnerResellerOrder && !isMirrorToCustomer
+                          ? 'Despacho ao revendedor anexado'
+                          : 'Despacho e comprovante anexados'
+                      } (${sub.subOrderCode}): ${cleanNote}${
                         typeof carrierDeadlineDays === 'number'
                           ? ` · Prazo ${carrierDeadlineDays}d`
                           : ''
                       }`,
                     })
                   );
-                  await updateRealOrder(parent.id, {
-                    ...(allDispatched ? { status: 'dispatched' } : {}),
-                    shippingReceiptNote: receiptNote.slice(0, 240),
-                    ...(receiptUrl ? { shippingReceiptUrl: receiptUrl } : {}),
-                    shippingDispatchedAtMs: nowMs,
-                    orderAgreementHistory: nextHistory,
-                  });
+
+                  if (receiptUrl) {
+                    await submitOrderShippingProof(parent.id, {
+                      leg: isPartnerResellerOrder ? 'factory' : 'customer',
+                      receiptNote: cleanNote,
+                      receiptUrl,
+                    }).catch(() => null);
+                  }
+
+                  if (isPartnerResellerOrder && !isMirrorToCustomer) {
+                    await updateRealOrder(parent.id, {
+                      orderAgreementHistory: nextHistory,
+                    }).catch(() => {});
+                    await updateRealOrder(parent.id, {
+                      factoryShippingReceiptNote: cleanNote,
+                      ...(receiptUrl ? { factoryShippingReceiptUrl: receiptUrl } : {}),
+                      factoryShippingDispatchedAtMs: nowMs,
+                    }).catch(() => {});
+                    if (receiptUrl) {
+                      recordLocalDeliveryOrder({
+                        orderId: parent.id,
+                        orderCode: parent.orderCode,
+                        factoryShippingReceiptNote: cleanNote,
+                        factoryShippingReceiptUrl: receiptUrl,
+                        factoryShippingDispatchedAtMs: nowMs,
+                      });
+                    }
+                    void notifyOrderMilestoneInChats(
+                      {
+                        ...parent,
+                        factoryShippingReceiptNote: cleanNote,
+                        ...(receiptUrl ? { factoryShippingReceiptUrl: receiptUrl } : {}),
+                        factoryShippingDispatchedAtMs: nowMs,
+                      },
+                      'factory_shipping_dispatched'
+                    );
+                  } else {
+                    const allDispatched = parent.subOrders.every(
+                      (s) =>
+                        s.id === sub.id || s.status === 'dispatched' || s.status === 'completed'
+                    );
+                    try {
+                      await updateRealOrder(parent.id, {
+                        ...(allDispatched ? { status: 'dispatched' } : {}),
+                        shippingReceiptNote: cleanNote,
+                        ...(receiptUrl ? { shippingReceiptUrl: receiptUrl } : {}),
+                        shippingDispatchedAtMs: nowMs,
+                        ...(isPartnerResellerOrder
+                          ? {
+                              factoryShippingReceiptNote: cleanNote,
+                              ...(receiptUrl ? { factoryShippingReceiptUrl: receiptUrl } : {}),
+                              factoryShippingDispatchedAtMs: nowMs,
+                            }
+                          : {}),
+                        orderAgreementHistory: nextHistory,
+                      });
+                    } catch {
+                      await updateRealOrder(parent.id, {
+                        ...(allDispatched ? { status: 'dispatched' } : {}),
+                        shippingReceiptNote: cleanNote,
+                        ...(receiptUrl ? { shippingReceiptUrl: receiptUrl } : {}),
+                        shippingDispatchedAtMs: nowMs,
+                        orderAgreementHistory: nextHistory,
+                      }).catch(() => {});
+                    }
+                    if (receiptUrl) {
+                      recordLocalDeliveryOrder({
+                        orderId: parent.id,
+                        orderCode: parent.orderCode,
+                        ...(isPartnerResellerOrder
+                          ? {
+                              factoryShippingReceiptNote: cleanNote,
+                              factoryShippingReceiptUrl: receiptUrl,
+                              factoryShippingDispatchedAtMs: nowMs,
+                            }
+                          : {}),
+                        shippingReceiptNote: cleanNote,
+                        shippingReceiptUrl: receiptUrl,
+                        shippingDispatchedAtMs: nowMs,
+                        ...(allDispatched ? { customerDispatched: true } : {}),
+                      });
+                    }
+                    void notifyOrderMilestoneInChats(
+                      {
+                        ...parent,
+                        ...(allDispatched ? { status: 'dispatched' as const } : {}),
+                        shippingReceiptNote: cleanNote,
+                        ...(receiptUrl ? { shippingReceiptUrl: receiptUrl } : {}),
+                        shippingDispatchedAtMs: nowMs,
+                      },
+                      'shipping_dispatched'
+                    );
+                  }
                 }
               }}
               onExtendCarrierDeadline={handleExtendCarrierDeadline}
@@ -9874,6 +10694,12 @@ export default function App() {
               onSaveStorefrontIdentity={async (storefrontName, storefrontPrivacy) => {
                 await persistProfileUpdate({ storefrontName, storefrontPrivacy });
               }}
+              resellerShippingProfile={resellerShippingProfile}
+              onSaveResellerShippingProfile={handleSaveResellerShippingProfile}
+              onSubmitFactoryDeliveryDetails={handleSubmitOrderFactoryDeliveryInChat}
+              onSubmitCustomerShippingReceipt={(order, payload) =>
+                handleSubmitOrderReceiptInChat(order, { ...payload, leg: 'customer' })
+              }
               onSaveReleasePreferences={async (prefs) => {
                 await persistProfileUpdate(prefs);
               }}
@@ -11088,10 +11914,18 @@ export default function App() {
       <OrderDetailsModal
         order={inspectedOrderId ? ordersById.get(inspectedOrderId) ?? null : null}
         myUid={profile?.uid || ''}
+        resellerSavedAddress={
+          resellerShippingProfile?.address || profile?.deliveryAddress || ''
+        }
+        resellerSavedVolumeNote={
+          resellerShippingProfile?.volumeNote || profile?.resellerVolumeNote || ''
+        }
         onClose={() => setInspectedOrderId(null)}
         onPayOrder={(order) => handlePayOrderInChat(order)}
         onRefreshPaymentStatus={handleRefreshOrderPaymentInChat}
         onConfirmDelivered={handleConfirmOrderDeliveredInChat}
+        onSubmitFactoryDeliveryDetails={handleSubmitOrderFactoryDeliveryInChat}
+        onSubmitShippingReceipt={handleSubmitOrderReceiptInChat}
       />
       <AsaasChargeModal
         isOpen={Boolean(chatOrderModalCharge)}

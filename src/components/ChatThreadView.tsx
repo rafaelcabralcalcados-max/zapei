@@ -267,9 +267,20 @@ interface ChatThreadViewProps {
     order: MixedOrder,
     payload: { deliveryAddress: string; volumeMarkingNote: string }
   ) => Promise<void>;
+  onSubmitOrderFactoryDeliveryInChat?: (
+    order: MixedOrder,
+    payload: {
+      mode: 'reseller_address' | 'customer_address';
+      factoryDeliveryAddress?: string;
+      factoryVolumeMarkingNote?: string;
+      saveAsResellerDefault?: boolean;
+    }
+  ) => Promise<void>;
+  resellerSavedAddress?: string;
+  resellerSavedVolumeNote?: string;
   onSubmitOrderReceiptInChat?: (
     order: MixedOrder,
-    payload: { receiptNote: string; receiptUrl: string }
+    payload: { receiptNote: string; receiptUrl: string; leg?: 'factory' | 'customer' }
   ) => Promise<void>;
   onConfirmOrderDeliveredInChat?: (order: MixedOrder) => Promise<void>;
   onPreviewAvatar?: (target: AvatarPreviewTarget) => void;
@@ -920,6 +931,9 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   onPayOrderInChat,
   onRefreshOrderPaymentInChat,
   onSubmitOrderDeliveryInChat,
+  onSubmitOrderFactoryDeliveryInChat,
+  resellerSavedAddress,
+  resellerSavedVolumeNote,
   onSubmitOrderReceiptInChat,
   onConfirmOrderDeliveredInChat,
   onPreviewAvatar,
@@ -5488,11 +5502,14 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                       order={msg.orderId ? ordersById?.get(msg.orderId) : undefined}
                       myUid={myUid}
                       isMine={isMine}
+                      resellerSavedAddress={resellerSavedAddress}
+                      resellerSavedVolumeNote={resellerSavedVolumeNote}
                       onInspectOrder={onInspectOrder}
                       onConfirmOrder={onConfirmOrderInChat}
                       onPayOrder={onPayOrderInChat}
                       onRefreshPaymentStatus={onRefreshOrderPaymentInChat}
                       onSubmitDeliveryDetails={onSubmitOrderDeliveryInChat}
+                      onSubmitFactoryDeliveryDetails={onSubmitOrderFactoryDeliveryInChat}
                       onSubmitShippingReceipt={onSubmitOrderReceiptInChat}
                       onConfirmDelivered={onConfirmOrderDeliveredInChat}
                       onNotify={onNotify}

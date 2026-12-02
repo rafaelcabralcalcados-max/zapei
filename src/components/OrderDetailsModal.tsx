@@ -1,5 +1,7 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
+  Building2,
+  Camera,
   CheckCircle2,
   Clock,
   CreditCard,
@@ -10,6 +12,7 @@ import {
   QrCode,
   Receipt,
   RefreshCw,
+  Send,
   ShieldCheck,
   Store,
   Tag,
@@ -21,14 +24,30 @@ import {
 import type { MixedOrder } from '../types/zapei';
 import { formatAsaasStatusLabel, isAsaasChargePaid } from '../lib/asaasService';
 import { BACK_PRIORITY, useSystemBackHandler } from '../lib/backNavigation';
+import { compressImageFileToMaxBytes } from '../lib/phoneUtils';
 
 interface OrderDetailsModalProps {
   order: MixedOrder | null;
   myUid: string;
+  resellerSavedAddress?: string;
+  resellerSavedVolumeNote?: string;
   onClose: () => void;
   onPayOrder?: (order: MixedOrder) => Promise<void> | void;
   onRefreshPaymentStatus?: (order: MixedOrder) => Promise<void> | void;
   onConfirmDelivered?: (order: MixedOrder) => Promise<void> | void;
+  onSubmitFactoryDeliveryDetails?: (
+    order: MixedOrder,
+    payload: {
+      mode: 'reseller_address' | 'customer_address';
+      factoryDeliveryAddress: string;
+      factoryVolumeMarkingNote: string;
+      saveAsResellerDefault?: boolean;
+    }
+  ) => Promise<void>;
+  onSubmitShippingReceipt?: (
+    order: MixedOrder,
+    payload: { receiptNote: string; receiptUrl: string; leg?: 'factory' | 'customer' }
+  ) => Promise<void>;
 }
 
 function formatBRL(value: number): string {
@@ -58,13 +77,57 @@ function formatDateTimeMs(ms?: number, fallback?: string): string {
 export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
   order,
   myUid,
+  resellerSavedAddress = '',
+  resellerSavedVolumeNote = '',
   onClose,
   onPayOrder,
   onRefreshPaymentStatus,
   onConfirmDelivered,
+  onSubmitFactoryDeliveryDetails,
+  onSubmitShippingReceipt,
 }) => {
   const [zoomReceiptUrl, setZoomReceiptUrl] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [factoryModeDraft, setFactoryModeDraft] = useState<'reseller_address' | 'customer_address'>('reseller_address');
+  const [factoryAddressDraft, setFactoryAddressDraft] = useState('');
+  const [factoryVolumeDraft, setFactoryVolumeDraft] = useState('');
+  const [saveAsDefaultDraft, setSaveAsDefaultDraft] = useState(true);
+  const [editingFactoryDelivery, setEditingFactoryDelivery] = useState(false);
+  const [factoryFormError, setFactoryFormError] = useState('');
+  const [receiptNoteDraft, setReceiptNoteDraft] = useState('');
+  const [receiptPreviewUrl, setReceiptPreviewUrl] = useState<string | null>(null);
+  const [receiptError, setReceiptError] = useState('');
+  const [compressingReceipt, setCompressingReceipt] = useState(false);
+  const receiptFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  React.useEffect(() => {
+    if (!order) return;
+    const mode = order.factoryDeliveryMode || 'reseller_address';
+    setFactoryModeDraft(mode);
+    if (order.factoryDeliveryAddress?.trim()) {
+      setFactoryAddressDraft(order.factoryDeliveryAddress);
+    } else if (mode === 'customer_address') {
+      setFactoryAddressDraft(order.deliveryAddress || '');
+    } else {
+      setFactoryAddressDraft(resellerSavedAddress || '');
+    }
+    if (order.factoryVolumeMarkingNote?.trim()) {
+      setFactoryVolumeDraft(order.factoryVolumeMarkingNote);
+    } else if (mode === 'customer_address') {
+      setFactoryVolumeDraft(order.volumeMarkingNote || '');
+    } else {
+      setFactoryVolumeDraft(resellerSavedVolumeNote || order.volumeMarkingNote || '');
+    }
+    setEditingFactoryDelivery(false);
+    setFactoryFormError('');
+  }, [
+    order?.id,
+    order?.factoryDeliveryMode,
+    order?.factoryDeliveryAddress,
+    order?.factoryVolumeMarkingNote,
+    resellerSavedAddress,
+    resellerSavedVolumeNote,
+  ]);
 
   useSystemBackHandler(
     Boolean(zoomReceiptUrl),
@@ -105,15 +168,72 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
   const hasSavedAddress = savedAddress.length >= 8;
   const hasDeliveryInfo = hasSavedAddress && savedVolumeNote.length >= 2;
 
-  const savedReceiptUrl =
+  const savedFactoryAddress = order.factoryDeliveryAddress?.trim() || '';
+  const savedFactoryVolumeNote = order.factoryVolumeMarkingNote?.trim() || '';
+  const hasSavedFactoryAddress = savedFactoryAddress.length >= 8;
+  const hasFactoryDeliveryInfo =
+    hasSavedFactoryAddress && savedFactoryVolumeNote.length >= 2;
+  const effectiveDeliveryReady =
+    hasPartnerFactory && isFactoryOnly
+      ? hasFactoryDeliveryInfo
+      : hasPartnerFactory && isReseller
+        ? hasDeliveryInfo && hasFactoryDeliveryInfo
+        : hasDeliveryInfo;
+  const section3BadgeSaved =
+    hasPartnerFactory && isFactoryOnly ? hasSavedFactoryAddress : hasSavedAddress;
+
+  const isDirectOrMirroredToCustomer =
+    !hasPartnerFactory || order.factoryDeliveryMode === 'customer_address';
+  const partnerFactorySubs = hasPartnerFactory
+    ? visibleSubOrders.filter((s) =>
+        isFactoryOnly ? s.factoryId === myUid : s.factoryId !== order.resellerId
+      )
+    : [];
+
+  const factoryReceiptUrl = (
+    order.factoryShippingReceiptUrl ||
+    partnerFactorySubs.find((s) => s.receiptUrl)?.receiptUrl ||
+    (isDirectOrMirroredToCustomer ? order.shippingReceiptUrl : '') ||
+    ''
+  ).trim();
+  const factoryReceiptNote = (
+    order.factoryShippingReceiptNote ||
+    partnerFactorySubs.find((s) => s.receiptNote)?.receiptNote ||
+    (isDirectOrMirroredToCustomer ? order.shippingReceiptNote : '') ||
+    ''
+  ).trim();
+  const hasFactoryProof = Boolean(
+    factoryReceiptUrl ||
+      partnerFactorySubs.some((s) => s.status === 'dispatched' || s.status === 'completed') ||
+      (isDirectOrMirroredToCustomer && isDispatched)
+  );
+
+  const customerReceiptUrl = (
     order.shippingReceiptUrl ||
-    visibleSubOrders.find((s) => s.receiptUrl)?.receiptUrl ||
-    '';
-  const savedReceiptNote =
+    (!hasPartnerFactory ? visibleSubOrders.find((s) => s.receiptUrl)?.receiptUrl : '') ||
+    (hasPartnerFactory && isDirectOrMirroredToCustomer ? factoryReceiptUrl : '') ||
+    ''
+  ).trim();
+  const customerReceiptNote = (
     order.shippingReceiptNote ||
-    visibleSubOrders.find((s) => s.receiptNote)?.receiptNote ||
-    '';
-  const hasShippingProof = Boolean(savedReceiptUrl) || isDispatched;
+    (!hasPartnerFactory ? visibleSubOrders.find((s) => s.receiptNote)?.receiptNote : '') ||
+    (hasPartnerFactory && isDirectOrMirroredToCustomer ? factoryReceiptNote : '') ||
+    ''
+  ).trim();
+  const isCustomerDispatched =
+    isDispatched ||
+    (isDirectOrMirroredToCustomer &&
+      visibleSubOrders.some((s) => s.status === 'dispatched' || s.status === 'completed'));
+  const hasCustomerProof = Boolean(customerReceiptUrl) || isCustomerDispatched;
+
+  const isEffectiveDispatchedForViewer =
+    isFactoryOnly && hasPartnerFactory ? hasFactoryProof : isCustomerDispatched;
+  const savedReceiptUrl =
+    isFactoryOnly && hasPartnerFactory ? factoryReceiptUrl : customerReceiptUrl;
+  const savedReceiptNote =
+    isFactoryOnly && hasPartnerFactory ? factoryReceiptNote : customerReceiptNote;
+  const hasShippingProof =
+    isFactoryOnly && hasPartnerFactory ? hasFactoryProof : hasCustomerProof;
 
   const totalBoxes = visibleSubOrders.reduce(
     (sum, sub) => sum + sub.items.reduce((acc, it) => acc + Number(it.boxesRequested || 0), 0),
@@ -166,12 +286,12 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
           label: 'Concluído',
           className: 'bg-emerald-50 text-[#0E7A34] border-emerald-200',
         }
-      : isDispatched
+      : isEffectiveDispatchedForViewer
         ? {
             label: 'Enviado',
             className: 'bg-teal-50 text-teal-800 border-teal-200',
           }
-        : paid && hasDeliveryInfo
+        : paid && effectiveDeliveryReady
           ? {
               label: 'Pago · Pronto p/ envio',
               className: 'bg-emerald-50 text-[#0E7A34] border-emerald-200',
@@ -513,63 +633,310 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
             </section>
 
             {/* 3. Delivery address & volume marking note */}
-            <section className="rounded-2xl border border-slate-200 bg-white p-3.5 space-y-2">
+            <section className="rounded-2xl border border-slate-200 bg-white p-3.5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <MapPin className="h-4 w-4 text-[#0E7A34]" />
                   <h3 className="text-xs font-bold uppercase tracking-wide text-slate-800">
-                    Entrega e identificação nos volumes
+                    {isFactoryOnly && hasPartnerFactory
+                      ? 'Endereço de despacho (definido pelo Revendedor)'
+                      : 'Entrega e identificação nos volumes'}
                   </h3>
                 </div>
                 <span
                   className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                    hasSavedAddress
+                    section3BadgeSaved
                       ? 'bg-emerald-50 text-[#0E7A34]'
                       : 'bg-amber-50 text-amber-800'
                   }`}
                 >
-                  {hasSavedAddress ? 'Salvo e enviado' : 'Pendente'}
+                  {section3BadgeSaved ? 'Salvo e enviado' : 'Pendente'}
                 </span>
               </div>
 
-              {hasSavedAddress ? (
-                <div className="space-y-2 text-xs">
-                  <div className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] font-bold text-[#0B5D27]">
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#0E7A34]" />
-                    <span>
-                      {isBuyer
-                        ? 'Endereço salvo e enviado para o revendedor'
-                        : 'Endereço de entrega enviado pelo cliente'}
-                      {order.deliveryAddressSubmittedAtMs
-                        ? ` · ${formatDateTimeMs(order.deliveryAddressSubmittedAtMs)}`
-                        : ''}
-                    </span>
-                  </div>
-                  <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-2.5">
-                    <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
-                      Endereço de entrega
-                    </p>
-                    <p className="mt-0.5 whitespace-pre-wrap font-medium text-slate-800">
-                      {savedAddress}
-                    </p>
-                  </div>
-                  {savedVolumeNote && (
+              {isFactoryOnly && hasPartnerFactory ? (
+                hasSavedFactoryAddress ? (
+                  <div className="space-y-2 text-xs">
+                    <div className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] font-bold text-[#0B5D27]">
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#0E7A34]" />
+                      <span>
+                        {order.factoryDeliveryMode === 'customer_address'
+                          ? 'Endereço do cliente liberado pelo revendedor para envio direto'
+                          : 'Endereço do revendedor enviado para despacho'}
+                        {order.factoryDeliverySubmittedAtMs
+                          ? ` · ${formatDateTimeMs(order.factoryDeliverySubmittedAtMs)}`
+                          : ''}
+                      </span>
+                    </div>
                     <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-2.5">
-                      <p className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-slate-400">
-                        <Tag className="h-3 w-3" />
-                        O que escrever nos volumes
+                      <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
+                        {order.factoryDeliveryMode === 'customer_address'
+                          ? 'Endereço para despacho (Cliente liberado)'
+                          : 'Endereço do revendedor para despacho'}
                       </p>
-                      <p className="mt-0.5 whitespace-pre-wrap font-semibold text-slate-900">
-                        {savedVolumeNote}
+                      <p className="mt-0.5 whitespace-pre-wrap font-medium text-slate-800">
+                        {savedFactoryAddress}
                       </p>
                     </div>
-                  )}
-                </div>
+                    {savedFactoryVolumeNote && (
+                      <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-2.5">
+                        <p className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-slate-400">
+                          <Tag className="h-3 w-3" />
+                          O que escrever nos volumes
+                        </p>
+                        <p className="mt-0.5 whitespace-pre-wrap font-semibold text-slate-900">
+                          {savedFactoryVolumeNote}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500">
+                    Aguardando o revendedor definir e enviar o endereço de despacho para o
+                    anunciante (o endereço particular do cliente do revendedor permanece restrito ao
+                    revendedor).
+                  </p>
+                )
               ) : (
-                <p className="text-xs text-slate-500">
-                  O cliente ainda não informou o endereço de entrega e a observação do que escrever
-                  nos volumes.
-                </p>
+                <>
+                  {hasSavedAddress ? (
+                    <div className="space-y-2 text-xs">
+                      <div className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] font-bold text-[#0B5D27]">
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#0E7A34]" />
+                        <span>
+                          {isBuyer
+                            ? 'Endereço salvo e enviado para o revendedor'
+                            : isReseller && hasPartnerFactory
+                              ? '1. Endereço do seu cliente (recebido apenas por você)'
+                              : 'Endereço de entrega enviado pelo cliente'}
+                          {order.deliveryAddressSubmittedAtMs
+                            ? ` · ${formatDateTimeMs(order.deliveryAddressSubmittedAtMs)}`
+                            : ''}
+                        </span>
+                      </div>
+                      <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-2.5">
+                        <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
+                          {isReseller && hasPartnerFactory
+                            ? 'Endereço do cliente'
+                            : 'Endereço de entrega'}
+                        </p>
+                        <p className="mt-0.5 whitespace-pre-wrap font-medium text-slate-800">
+                          {savedAddress}
+                        </p>
+                      </div>
+                      {savedVolumeNote && (
+                        <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-2.5">
+                          <p className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-slate-400">
+                            <Tag className="h-3 w-3" />
+                            O que escrever nos volumes
+                          </p>
+                          <p className="mt-0.5 whitespace-pre-wrap font-semibold text-slate-900">
+                            {savedVolumeNote}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-500">
+                      O cliente ainda não informou o endereço de entrega e a observação do que
+                      escrever nos volumes.
+                    </p>
+                  )}
+
+                  {isReseller && hasPartnerFactory && !isCancelled && (
+                    <div className="mt-2 rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-3 space-y-2.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#0D2B3E]">
+                          <Building2 className="h-3.5 w-3.5 text-[#0E7A34]" />
+                          2. Endereço enviado ao anunciante (Sua escolha)
+                        </span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            hasSavedFactoryAddress
+                              ? 'bg-emerald-100 text-[#0B5D27]'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {hasSavedFactoryAddress
+                            ? order.factoryDeliveryMode === 'customer_address'
+                              ? 'Cliente liberado'
+                              : 'Meu endereço enviado'
+                            : 'Aguardando sua escolha'}
+                        </span>
+                      </div>
+
+                      {hasSavedFactoryAddress && !editingFactoryDelivery ? (
+                        <div className="space-y-1.5">
+                          <div className="rounded-lg border border-slate-200/80 bg-white p-2.5">
+                            <p className="text-[10px] font-bold uppercase text-slate-400">
+                              {order.factoryDeliveryMode === 'customer_address'
+                                ? 'Endereço do cliente enviado ao anunciante'
+                                : 'Seu endereço enviado ao anunciante'}
+                            </p>
+                            <p className="mt-0.5 whitespace-pre-wrap font-medium text-slate-800">
+                              {savedFactoryAddress}
+                            </p>
+                            {savedFactoryVolumeNote && (
+                              <p className="mt-1 text-[11px] text-slate-600">
+                                <strong>Volumes:</strong> {savedFactoryVolumeNote}
+                              </p>
+                            )}
+                          </div>
+                          {!isDispatched && onSubmitFactoryDeliveryDetails && (
+                            <button
+                              type="button"
+                              onClick={() => setEditingFactoryDelivery(true)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                            >
+                              Alterar endereço do anunciante
+                            </button>
+                          )}
+                        </div>
+                      ) : !isDispatched && onSubmitFactoryDeliveryDetails ? (
+                        <div className="space-y-2">
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFactoryModeDraft('reseller_address');
+                                setFactoryAddressDraft(resellerSavedAddress || '');
+                                setFactoryVolumeDraft(
+                                  resellerSavedVolumeNote || savedVolumeNote || ''
+                                );
+                                setFactoryFormError('');
+                              }}
+                              className={`rounded-lg border px-2 py-1.5 text-[11px] font-bold transition ${
+                                factoryModeDraft === 'reseller_address'
+                                  ? 'border-[#0E7A34] bg-[#0E7A34] text-white'
+                                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              Meu endereço (Revendedor)
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!hasSavedAddress}
+                              onClick={() => {
+                                setFactoryModeDraft('customer_address');
+                                setFactoryAddressDraft(savedAddress);
+                                setFactoryVolumeDraft(savedVolumeNote);
+                                setFactoryFormError('');
+                              }}
+                              className={`rounded-lg border px-2 py-1.5 text-[11px] font-bold transition disabled:opacity-50 ${
+                                factoryModeDraft === 'customer_address'
+                                  ? 'border-[#0E7A34] bg-[#0E7A34] text-white'
+                                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              Usar endereço do cliente
+                            </button>
+                          </div>
+
+                          <textarea
+                            rows={2}
+                            value={factoryAddressDraft}
+                            onChange={(e) => setFactoryAddressDraft(e.target.value)}
+                            placeholder={
+                              factoryModeDraft === 'reseller_address'
+                                ? 'Seu endereço completo para o anunciante despachar...'
+                                : 'Endereço do cliente para envio direto pelo anunciante...'
+                            }
+                            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-[#0E7A34] focus:outline-none"
+                          />
+                          <input
+                            type="text"
+                            value={factoryVolumeDraft}
+                            onChange={(e) => setFactoryVolumeDraft(e.target.value)}
+                            placeholder="O que escrever nos volumes (ex.: nome, pedido, cidade)"
+                            className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs focus:border-[#0E7A34] focus:outline-none"
+                          />
+
+                          {factoryModeDraft === 'reseller_address' && (
+                            <label className="flex items-center gap-2 text-[11px] text-slate-600">
+                              <input
+                                type="checkbox"
+                                checked={saveAsDefaultDraft}
+                                onChange={(e) => setSaveAsDefaultDraft(e.target.checked)}
+                                className="h-3.5 w-3.5 rounded accent-[#0E7A34]"
+                              />
+                              <span>Salvar como meu endereço padrão de revendedor</span>
+                            </label>
+                          )}
+
+                          {factoryFormError && (
+                            <p className="text-[11px] font-semibold text-rose-600">
+                              {factoryFormError}
+                            </p>
+                          )}
+
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={busyAction === 'factory_delivery'}
+                              onClick={async () => {
+                                const cleanAddr = factoryAddressDraft.trim();
+                                const cleanVol = factoryVolumeDraft.trim();
+                                if (cleanAddr.length < 8) {
+                                  setFactoryFormError(
+                                    'Informe o endereço completo para o anunciante (mín. 8 caracteres).'
+                                  );
+                                  return;
+                                }
+                                if (cleanVol.length < 2) {
+                                  setFactoryFormError(
+                                    'Informe o que o anunciante deve escrever nos volumes.'
+                                  );
+                                  return;
+                                }
+                                setFactoryFormError('');
+                                setBusyAction('factory_delivery');
+                                try {
+                                  await onSubmitFactoryDeliveryDetails(order, {
+                                    mode: factoryModeDraft,
+                                    factoryDeliveryAddress: cleanAddr,
+                                    factoryVolumeMarkingNote: cleanVol,
+                                    saveAsResellerDefault:
+                                      factoryModeDraft === 'reseller_address' &&
+                                      saveAsDefaultDraft,
+                                  });
+                                  setEditingFactoryDelivery(false);
+                                } catch (err) {
+                                  setFactoryFormError(
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Não foi possível enviar o endereço ao anunciante.'
+                                  );
+                                } finally {
+                                  setBusyAction(null);
+                                }
+                              }}
+                              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#0E7A34] px-3 py-2 text-xs font-bold text-white hover:bg-[#0B5D27] disabled:opacity-60"
+                            >
+                              <Send className="h-3.5 w-3.5" />
+                              {busyAction === 'factory_delivery'
+                                ? 'Enviando ao anunciante...'
+                                : 'Enviar endereço ao anunciante'}
+                            </button>
+                            {editingFactoryDelivery && (
+                              <button
+                                type="button"
+                                onClick={() => setEditingFactoryDelivery(false)}
+                                className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                              >
+                                Cancelar
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-slate-500">
+                          Defina o endereço de despacho na conversa com o anunciante ou no Painel do
+                          Revendedor.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </>
               )}
             </section>
 
@@ -591,18 +958,278 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                         : 'bg-slate-100 text-slate-600'
                   }`}
                 >
-                  {isCompleted ? 'Entregue' : hasShippingProof ? 'Enviado' : 'Aguardando envio'}
+                  {isCompleted
+                    ? 'Entregue'
+                    : isFactoryOnly && hasPartnerFactory
+                      ? hasFactoryProof
+                        ? order.factoryDeliveryMode === 'customer_address'
+                          ? 'Espelhado ao cliente'
+                          : 'Enviado ao revendedor'
+                        : 'Aguardando envio'
+                      : isCustomerDispatched
+                        ? 'Enviado'
+                        : isReseller &&
+                            hasPartnerFactory &&
+                            order.factoryDeliveryMode !== 'customer_address' &&
+                            hasFactoryProof
+                          ? 'Falta envio ao cliente'
+                          : 'Aguardando envio'}
                 </span>
               </div>
 
-              {hasShippingProof ? (
+              {isReseller &&
+              !isFactoryOnly &&
+              hasPartnerFactory &&
+              order.factoryDeliveryMode !== 'customer_address' ? (
+                <div className="space-y-3">
+                  {/* Leg 1: Advertiser -> Reseller */}
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-[#0D2B3E]">
+                        1. Comprovante do Anunciante → Você (Revendedor)
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          hasFactoryProof
+                            ? 'bg-emerald-100 text-[#0E7A34]'
+                            : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {hasFactoryProof ? 'Recebido' : 'Aguardando'}
+                      </span>
+                    </div>
+                    {hasFactoryProof ? (
+                      <div className="space-y-1.5">
+                        <p className="text-[11px] text-slate-600">
+                          Comprovante restrito entre o anunciante e você (não exibido para o cliente final).
+                        </p>
+                        {factoryReceiptNote && (
+                          <p className="text-xs font-medium text-slate-800">{factoryReceiptNote}</p>
+                        )}
+                        {order.factoryShippingDispatchedAtMs && (
+                          <p className="text-[10px] text-slate-400">
+                            Despachado ao revendedor em{' '}
+                            {formatDateTimeMs(order.factoryShippingDispatchedAtMs)}
+                          </p>
+                        )}
+                        {factoryReceiptUrl && (
+                          <button
+                            type="button"
+                            onClick={() => setZoomReceiptUrl(factoryReceiptUrl)}
+                            className="group relative block w-full overflow-hidden rounded-xl border border-slate-200 bg-white text-left"
+                          >
+                            <img
+                              src={factoryReceiptUrl}
+                              alt="Comprovante do anunciante para o revendedor"
+                              className="max-h-48 w-full object-contain bg-white"
+                            />
+                            <span className="flex items-center justify-center gap-1.5 border-t border-slate-100 bg-white px-3 py-1.5 text-[11px] font-bold text-[#0D2B3E] group-hover:bg-slate-50">
+                              <ImageIcon className="h-3.5 w-3.5" />
+                              Ampliar comprovante do anunciante
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-500">
+                        Aguardando o anunciante despachar para o seu endereço de revendedor.
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Leg 2: Reseller -> Final Customer */}
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/30 p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-[#0D2B3E]">
+                        2. Seu Comprovante de Entrega → Cliente Final
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          hasCustomerProof
+                            ? 'bg-emerald-100 text-[#0E7A34]'
+                            : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {isCompleted
+                          ? 'Entregue'
+                          : hasCustomerProof
+                            ? 'Enviado ao cliente'
+                            : 'Pendente'}
+                      </span>
+                    </div>
+
+                    {hasCustomerProof ? (
+                      <div className="space-y-2">
+                        {customerReceiptNote && (
+                          <p className="text-xs font-medium text-slate-700">{customerReceiptNote}</p>
+                        )}
+                        {order.shippingDispatchedAtMs && (
+                          <p className="text-[10px] text-slate-400">
+                            Enviado ao cliente em {formatDateTimeMs(order.shippingDispatchedAtMs)}
+                          </p>
+                        )}
+                        {customerReceiptUrl && (
+                          <button
+                            type="button"
+                            onClick={() => setZoomReceiptUrl(customerReceiptUrl)}
+                            className="group relative block w-full overflow-hidden rounded-xl border border-slate-200 bg-white text-left"
+                          >
+                            <img
+                              src={customerReceiptUrl}
+                              alt="Comprovante de entrega ao cliente"
+                              className="max-h-56 w-full object-contain bg-white"
+                            />
+                            <span className="flex items-center justify-center gap-1.5 border-t border-slate-100 bg-white px-3 py-2 text-[11px] font-bold text-[#0D2B3E] group-hover:bg-slate-50">
+                              <ImageIcon className="h-3.5 w-3.5" />
+                              Ampliar comprovante enviado ao cliente
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    ) : !stockConfirmed || !paid || !hasDeliveryInfo || isCancelled ? (
+                      <p className="text-xs text-slate-500">
+                        Para enviar o comprovante ao cliente final, aguarde confirmação de estoque, pagamento e o endereço do cliente.
+                      </p>
+                    ) : onSubmitShippingReceipt ? (
+                      <div className="space-y-2">
+                        <p className="text-[11px] font-medium text-[#0B5D27]">
+                          Como você recebeu em outro endereço, anexe o comprovante de entrega para o cliente final visualizar.
+                        </p>
+                        <input
+                          type="text"
+                          value={receiptNoteDraft}
+                          onChange={(e) => {
+                            setReceiptNoteDraft(e.target.value);
+                            if (receiptError) setReceiptError('');
+                          }}
+                          maxLength={240}
+                          placeholder="Código de rastreio ou observação para o cliente..."
+                          className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs focus:border-[#0E7A34] focus:outline-none"
+                        />
+                        <input
+                          ref={receiptFileInputRef}
+                          type="file"
+                          accept="image/*"
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = '';
+                            if (!file) return;
+                            if (!file.type.startsWith('image/')) {
+                              setReceiptError('Selecione uma imagem válida (JPG, PNG ou WebP).');
+                              return;
+                            }
+                            setReceiptError('');
+                            setCompressingReceipt(true);
+                            try {
+                              const compressed = await compressImageFileToMaxBytes(file, 260_000);
+                              setReceiptPreviewUrl(compressed);
+                            } catch {
+                              setReceiptError('Não foi possível processar a imagem.');
+                            } finally {
+                              setCompressingReceipt(false);
+                            }
+                          }}
+                          className="hidden"
+                        />
+                        {receiptPreviewUrl ? (
+                          <div className="relative overflow-hidden rounded-lg border border-emerald-200 bg-white">
+                            <img
+                              src={receiptPreviewUrl}
+                              alt="Prévia do comprovante"
+                              className="max-h-36 w-full object-contain"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setReceiptPreviewUrl(null)}
+                              className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-slate-900/75 text-white hover:bg-slate-900"
+                              aria-label="Remover foto"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={compressingReceipt}
+                            onClick={() => receiptFileInputRef.current?.click()}
+                            className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-[#0E7A34] bg-white px-3 text-xs font-bold text-[#0E7A34] hover:bg-emerald-50"
+                          >
+                            <Camera className="h-3.5 w-3.5" />
+                            {compressingReceipt
+                              ? 'Preparando imagem...'
+                              : 'Anexar foto do comprovante para o cliente'}
+                          </button>
+                        )}
+                        {receiptError && (
+                          <p className="text-[11px] font-semibold text-rose-600">{receiptError}</p>
+                        )}
+                        <button
+                          type="button"
+                          disabled={
+                            busyAction === 'shipping_receipt' ||
+                            compressingReceipt ||
+                            !receiptPreviewUrl
+                          }
+                          onClick={async () => {
+                            if (!receiptPreviewUrl) return;
+                            setBusyAction('shipping_receipt');
+                            setReceiptError('');
+                            try {
+                              await onSubmitShippingReceipt(order, {
+                                receiptNote:
+                                  receiptNoteDraft.trim() || 'Comprovante de envio anexado',
+                                receiptUrl: receiptPreviewUrl,
+                                leg: 'customer',
+                              });
+                              setReceiptNoteDraft('');
+                              setReceiptPreviewUrl(null);
+                            } catch (err) {
+                              setReceiptError(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Não foi possível enviar o comprovante.'
+                              );
+                            } finally {
+                              setBusyAction(null);
+                            }
+                          }}
+                          className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#0E7A34] px-3 py-2 text-xs font-bold text-white hover:bg-[#0B5D27] disabled:opacity-50"
+                        >
+                          <Truck className="h-3.5 w-3.5" />
+                          {busyAction === 'shipping_receipt'
+                            ? 'Enviando ao cliente...'
+                            : 'Enviar comprovante ao cliente (Status: Enviado)'}
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-600">
+                        Envie seu comprovante para o cliente na conversa ou no Painel do Revendedor.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              ) : hasShippingProof ? (
                 <div className="space-y-2">
+                  {isReseller &&
+                    hasPartnerFactory &&
+                    order.factoryDeliveryMode === 'customer_address' && (
+                      <p className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 text-[11px] font-semibold text-[#0B5D27]">
+                        Comprovante do anunciante espelhado automaticamente para você e para o cliente final.
+                      </p>
+                    )}
                   {savedReceiptNote && (
                     <p className="text-xs font-medium text-slate-700">{savedReceiptNote}</p>
                   )}
-                  {order.shippingDispatchedAtMs && (
+                  {(isFactoryOnly && hasPartnerFactory
+                    ? order.factoryShippingDispatchedAtMs || order.shippingDispatchedAtMs
+                    : order.shippingDispatchedAtMs) && (
                     <p className="text-[10px] text-slate-400">
-                      Despachado em {formatDateTimeMs(order.shippingDispatchedAtMs)}
+                      Despachado em{' '}
+                      {formatDateTimeMs(
+                        isFactoryOnly && hasPartnerFactory
+                          ? order.factoryShippingDispatchedAtMs || order.shippingDispatchedAtMs
+                          : order.shippingDispatchedAtMs
+                      )}
                     </p>
                   )}
                   {savedReceiptUrl && (
@@ -623,7 +1250,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                     </button>
                   )}
 
-                  {isBuyer && isDispatched && !isCompleted && onConfirmDelivered && (
+                  {isBuyer && isCustomerDispatched && !isCompleted && onConfirmDelivered && (
                     <button
                       type="button"
                       disabled={busyAction === 'deliver'}
@@ -646,20 +1273,24 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                 </div>
               ) : (
                 <div className="flex items-start gap-2 rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2 text-xs text-slate-600">
-                  {!stockConfirmed || !paid || !hasDeliveryInfo ? (
+                  {!stockConfirmed || !paid || !effectiveDeliveryReady ? (
                     <>
                       <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
                       <span>
-                        O envio do comprovante de postagem é liberado somente após confirmação de
-                        estoque, pagamento confirmado e endereço + observação nos volumes.
+                        {isFactoryOnly && hasPartnerFactory
+                          ? 'O envio do comprovante de postagem é liberado somente após confirmação de estoque, pagamento confirmado e o revendedor definir o endereço para despacho (do revendedor ou do cliente).'
+                          : 'O envio do comprovante de postagem é liberado somente após confirmação de estoque, pagamento confirmado e endereço + observação nos volumes.'}
                       </span>
                     </>
                   ) : (
                     <>
                       <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0E7A34]" />
                       <span>
-                        Todas as etapas anteriores concluídas! Aguardando o anexo do comprovante de
-                        postagem.
+                        {isReseller &&
+                        hasPartnerFactory &&
+                        order.factoryDeliveryMode === 'customer_address'
+                          ? 'Endereço do cliente liberado para o anunciante! Aguardando o anunciante anexar o comprovante de postagem (será espelhado aqui e para o cliente).'
+                          : 'Todas as etapas anteriores concluídas! Aguardando o anexo do comprovante de postagem.'}
                       </span>
                     </>
                   )}

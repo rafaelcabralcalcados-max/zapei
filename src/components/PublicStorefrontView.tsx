@@ -2457,88 +2457,150 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                                 </>
                               );
                             })()}
-                            {(order.shippingReceiptNote || order.shippingReceiptUrl) && (
-                              <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 text-[11px] text-emerald-950">
-                                <strong>Comprovante da postagem:</strong>{' '}
-                                {order.shippingReceiptNote || 'Comprovante anexado na conversa'}
-                              </div>
-                            )}
+                            {(() => {
+                              const hasPartnerFactory = order.factoryIds.some(
+                                (fid) => fid && fid !== order.resellerId
+                              );
+                              const isDirectOrMirrored =
+                                !hasPartnerFactory ||
+                                order.factoryDeliveryMode === 'customer_address';
+                              const customerReceiptUrl = (
+                                order.shippingReceiptUrl ||
+                                (isDirectOrMirrored ? order.factoryShippingReceiptUrl : '') ||
+                                (isDirectOrMirrored
+                                  ? order.subOrders.find((s) => s.receiptUrl)?.receiptUrl
+                                  : '') ||
+                                ''
+                              ).trim();
+                              const customerReceiptNote = (
+                                order.shippingReceiptNote ||
+                                (isDirectOrMirrored ? order.factoryShippingReceiptNote : '') ||
+                                (isDirectOrMirrored
+                                  ? order.subOrders.find((s) => s.receiptNote)?.receiptNote
+                                  : '') ||
+                                ''
+                              ).trim();
+                              if (!customerReceiptNote && !customerReceiptUrl) return null;
+                              return (
+                                <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-2 text-[11px] text-emerald-950 space-y-1.5">
+                                  <p>
+                                    <strong>Comprovante da postagem:</strong>{' '}
+                                    {customerReceiptNote || 'Comprovante anexado'}
+                                  </p>
+                                  {customerReceiptUrl && (
+                                    <img
+                                      src={customerReceiptUrl}
+                                      alt="Comprovante de envio"
+                                      className="h-28 rounded-lg border border-emerald-200 object-cover bg-white"
+                                    />
+                                  )}
+                                </div>
+                              );
+                            })()}
                           </div>
                         );
                       })()}
 
-                      <div className="space-y-2">
-                        {order.subOrders.map((sub) => (
-                          <div
-                            key={sub.id}
-                            className="rounded-xl bg-slate-50 p-3 text-xs space-y-1.5"
-                          >
-                            <div className="flex items-center justify-between font-semibold text-slate-800">
-                              <span>{sub.anonymousGroupLabel}</span>
-                              <span>
-                                {sub.status === 'pending_inquiry'
-                                  ? 'Em conferência de estoque'
-                                  : sub.status === 'partial_confirmed'
-                                    ? 'Confirmado parcialmente'
-                                    : sub.status === 'confirmed'
-                                      ? 'Estoque confirmado'
-                                      : sub.status === 'logistics_sent'
-                                        ? 'Preparando despacho'
-                                        : sub.status === 'dispatched'
-                                          ? 'Despachado'
-                                          : sub.status === 'completed'
-                                            ? 'Entregue'
-                                            : sub.status === 'cancelled'
-                                              ? 'Cancelado'
-                                              : sub.status}
-                              </span>
-                            </div>
-                            {sub.logisticsType !== 'none' && (
-                              <p className="flex items-center gap-1.5 text-[11px] text-slate-600">
-                                <Truck className="h-3.5 w-3.5 shrink-0 text-[#0D2B3E]" />
-                                <span>
-                                  {sub.logisticsType === 'distribuidora'
-                                    ? 'Distribuidora'
-                                    : 'Transportadora'}
-                                  : <strong>{sub.logisticsCompany || 'A definir'}</strong>
-                                  {sub.logisticsAddress ? ` · ${sub.logisticsAddress}` : ''}
-                                </span>
-                              </p>
-                            )}
-                            {(sub.carrierDeadlineDays || sub.carrierDeadlineAtMs) && (
-                              <p className="flex items-center gap-1.5 text-[11px] font-medium text-[#0D2B3E]">
-                                <CalendarClock className="h-3.5 w-3.5 shrink-0" />
-                                <span>
-                                  {formatCarrierDeadlineSummary({
-                                    deadlineDays: sub.carrierDeadlineDays,
-                                    deadlineAtMs: sub.carrierDeadlineAtMs,
-                                    extensions: sub.carrierDeadlineExtensions,
-                                    nowMs,
-                                  })}
-                                </span>
-                              </p>
-                            )}
-                            {(sub.status === 'dispatched' || sub.status === 'completed' || sub.receiptAttached) &&
-                              sub.receiptNote && (
-                                <p className="text-[#0E7A34] font-medium">
-                                  Comprovante: {sub.receiptNote}
-                                </p>
-                              )}
-                            {sub.receiptUrl && (
-                              <img
-                                src={sub.receiptUrl}
-                                alt="Comprovante da transportadora"
-                                className="mt-1 h-28 rounded-lg border border-emerald-200 object-cover"
-                              />
-                            )}
+                      {(() => {
+                        const hasPartnerFactory = order.factoryIds.some(
+                          (fid) => fid && fid !== order.resellerId
+                        );
+                        const isDirectOrMirrored =
+                          !hasPartnerFactory ||
+                          order.factoryDeliveryMode === 'customer_address';
+                        const showSubReceipts =
+                          isDirectOrMirrored ||
+                          order.status === 'dispatched' ||
+                          order.status === 'completed';
+
+                        return (
+                          <div className="space-y-2">
+                            {order.subOrders.map((sub) => (
+                              <div
+                                key={sub.id}
+                                className="rounded-xl bg-slate-50 p-3 text-xs space-y-1.5"
+                              >
+                                <div className="flex items-center justify-between font-semibold text-slate-800">
+                                  <span>{sub.anonymousGroupLabel}</span>
+                                  <span>
+                                    {sub.status === 'pending_inquiry'
+                                      ? 'Em conferência de estoque'
+                                      : sub.status === 'partial_confirmed'
+                                        ? 'Confirmado parcialmente'
+                                        : sub.status === 'confirmed'
+                                          ? 'Estoque confirmado'
+                                          : sub.status === 'logistics_sent'
+                                            ? 'Preparando despacho'
+                                            : sub.status === 'dispatched'
+                                              ? showSubReceipts
+                                                ? 'Despachado'
+                                                : 'Em preparação de entrega'
+                                              : sub.status === 'completed'
+                                                ? 'Entregue'
+                                                : sub.status === 'cancelled'
+                                                  ? 'Cancelado'
+                                                  : sub.status}
+                                  </span>
+                                </div>
+                                {sub.logisticsType !== 'none' && (
+                                  <p className="flex items-center gap-1.5 text-[11px] text-slate-600">
+                                    <Truck className="h-3.5 w-3.5 shrink-0 text-[#0D2B3E]" />
+                                    <span>
+                                      {sub.logisticsType === 'distribuidora'
+                                        ? 'Distribuidora'
+                                        : 'Transportadora'}
+                                      : <strong>{sub.logisticsCompany || 'A definir'}</strong>
+                                      {sub.logisticsAddress ? ` · ${sub.logisticsAddress}` : ''}
+                                    </span>
+                                  </p>
+                                )}
+                                {(sub.carrierDeadlineDays || sub.carrierDeadlineAtMs) && (
+                                  <p className="flex items-center gap-1.5 text-[11px] font-medium text-[#0D2B3E]">
+                                    <CalendarClock className="h-3.5 w-3.5 shrink-0" />
+                                    <span>
+                                      {formatCarrierDeadlineSummary({
+                                        deadlineDays: sub.carrierDeadlineDays,
+                                        deadlineAtMs: sub.carrierDeadlineAtMs,
+                                        extensions: sub.carrierDeadlineExtensions,
+                                        nowMs,
+                                      })}
+                                    </span>
+                                  </p>
+                                )}
+                                {showSubReceipts &&
+                                  (sub.status === 'dispatched' ||
+                                    sub.status === 'completed' ||
+                                    sub.receiptAttached) &&
+                                  sub.receiptNote && (
+                                    <p className="text-[#0E7A34] font-medium">
+                                      Comprovante: {sub.receiptNote}
+                                    </p>
+                                  )}
+                                {showSubReceipts && sub.receiptUrl && (
+                                  <img
+                                    src={sub.receiptUrl}
+                                    alt="Comprovante da transportadora"
+                                    className="mt-1 h-28 rounded-lg border border-emerald-200 object-cover"
+                                  />
+                                )}
+                              </div>
+                            ))}
                           </div>
-                        ))}
-                      </div>
+                        );
+                      })()}
 
                       {(() => {
-                        const hasDispatchedSub = order.subOrders.some(
-                          (s) => s.status === 'dispatched' || s.status === 'completed'
+                        const hasPartnerFactory = order.factoryIds.some(
+                          (fid) => fid && fid !== order.resellerId
                         );
+                        const isDirectOrMirrored =
+                          !hasPartnerFactory ||
+                          order.factoryDeliveryMode === 'customer_address';
+                        const hasDispatchedSub =
+                          isDirectOrMirrored &&
+                          order.subOrders.some(
+                            (s) => s.status === 'dispatched' || s.status === 'completed'
+                          );
                         const canConfirmDelivered =
                           Boolean(onConfirmOrderDelivered) &&
                           order.status !== 'completed' &&

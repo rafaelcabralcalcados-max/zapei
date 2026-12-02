@@ -3070,24 +3070,66 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                   </div>
                 )}
 
-                {(linkedOrder?.deliveryAddress || linkedOrder?.volumeMarkingNote) && (
-                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 text-xs text-slate-800 space-y-1">
-                    <p className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#0E7A34]">
-                      <MapPin className="h-3.5 w-3.5 shrink-0" />
-                      Dados de Entrega informados pelo Cliente
-                    </p>
-                    {linkedOrder?.deliveryAddress && (
-                      <p className="whitespace-pre-wrap break-words">
-                        <strong>Endereço:</strong> {linkedOrder.deliveryAddress}
-                      </p>
-                    )}
-                    {linkedOrder?.volumeMarkingNote && (
-                      <p className="whitespace-pre-wrap break-words">
-                        <strong>Escrever nos volumes:</strong> {linkedOrder.volumeMarkingNote}
-                      </p>
-                    )}
-                  </div>
-                )}
+                {(() => {
+                  const isPartnerResellerOrder = Boolean(
+                    linkedOrder && linkedOrder.resellerId !== profile.uid
+                  );
+                  if (isPartnerResellerOrder) {
+                    if (
+                      linkedOrder?.factoryDeliveryAddress ||
+                      linkedOrder?.factoryVolumeMarkingNote
+                    ) {
+                      return (
+                        <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 text-xs text-slate-800 space-y-1">
+                          <p className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#0E7A34]">
+                            <MapPin className="h-3.5 w-3.5 shrink-0" />
+                            {linkedOrder.factoryDeliveryMode === 'customer_address'
+                              ? 'Endereço para Envio (Cliente liberado pelo Revendedor)'
+                              : 'Endereço do Revendedor para Envio'}
+                          </p>
+                          {linkedOrder.factoryDeliveryAddress && (
+                            <p className="whitespace-pre-wrap break-words">
+                              <strong>Endereço:</strong> {linkedOrder.factoryDeliveryAddress}
+                            </p>
+                          )}
+                          {linkedOrder.factoryVolumeMarkingNote && (
+                            <p className="whitespace-pre-wrap break-words">
+                              <strong>Escrever nos volumes:</strong>{' '}
+                              {linkedOrder.factoryVolumeMarkingNote}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    }
+                    return (
+                      <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3 text-xs text-amber-900">
+                        Aguardando o revendedor enviar o endereço para despacho (endereço do
+                        revendedor ou do cliente).
+                      </div>
+                    );
+                  }
+                  if (linkedOrder?.deliveryAddress || linkedOrder?.volumeMarkingNote) {
+                    return (
+                      <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 text-xs text-slate-800 space-y-1">
+                        <p className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#0E7A34]">
+                          <MapPin className="h-3.5 w-3.5 shrink-0" />
+                          Dados de Entrega informados pelo Cliente
+                        </p>
+                        {linkedOrder?.deliveryAddress && (
+                          <p className="whitespace-pre-wrap break-words">
+                            <strong>Endereço:</strong> {linkedOrder.deliveryAddress}
+                          </p>
+                        )}
+                        {linkedOrder?.volumeMarkingNote && (
+                          <p className="whitespace-pre-wrap break-words">
+                            <strong>Escrever nos volumes:</strong> {linkedOrder.volumeMarkingNote}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  }
+                  return null;
+                })()}
 
                 {sub.logisticsAddress && (
                   <div className="rounded-xl bg-slate-50 p-3 text-xs text-slate-700 space-y-1.5">
@@ -3134,7 +3176,12 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                 {sub.status === 'dispatched' ? (
                   <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-[#0E7A34] space-y-2">
                     <p className="font-semibold">
-                      Despacho concluído · {sub.receiptNote || 'Comprovante anexado'}
+                      {linkedOrder && linkedOrder.resellerId !== profile.uid
+                        ? linkedOrder.factoryDeliveryMode === 'customer_address'
+                          ? 'Despacho concluído (Espelhado p/ revendedor e cliente final)'
+                          : 'Despacho concluído para o revendedor'
+                        : 'Despacho concluído'}{' '}
+                      · {sub.receiptNote || 'Comprovante anexado'}
                     </p>
                     {(sub.carrierDeadlineDays || sub.carrierDeadlineAtMs) && !sub.logisticsAddress && (
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#0D2B3E]">

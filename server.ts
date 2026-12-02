@@ -2445,12 +2445,34 @@ async function startServer(): Promise<void> {
   interface DeliveryOrderRecord {
     orderId: string;
     orderCode: string;
+    buyerId?: string;
+    resellerId?: string;
+    hasPartnerFactory?: boolean;
     participantUids: string[];
-    deliveryAddress: string;
-    volumeMarkingNote: string;
-    deliveryAddressSubmittedAtMs: number;
+    deliveryAddress?: string;
+    volumeMarkingNote?: string;
+    deliveryAddressSubmittedAtMs?: number;
+    factoryDeliveryMode?: 'reseller_address' | 'customer_address';
+    factoryDeliveryAddress?: string;
+    factoryVolumeMarkingNote?: string;
+    factoryDeliverySubmittedAtMs?: number;
+    factoryShippingReceiptNote?: string;
+    factoryShippingReceiptUrl?: string;
+    factoryShippingDispatchedAtMs?: number;
+    shippingReceiptNote?: string;
+    shippingReceiptUrl?: string;
+    shippingDispatchedAtMs?: number;
+    customerDispatched?: boolean;
     submittedByUid: string;
     syncedToFirestore: boolean;
+  }
+
+  interface ResellerShippingProfileRecord {
+    uid: string;
+    address: string;
+    volumeNote: string;
+    defaultMode: 'reseller_address' | 'customer_address';
+    updatedAtMs: number;
   }
 
   interface PersistedAsaasLedger {
@@ -2459,6 +2481,7 @@ async function startServer(): Promise<void> {
     processedWebhookKeys: string[];
     cancelledOrdersByOrderId: Record<string, CancelledOrderRecord>;
     deliveryByOrderId: Record<string, DeliveryOrderRecord>;
+    resellerShippingByUid: Record<string, ResellerShippingProfileRecord>;
     subscriptionChargesById: Record<string, AsaasSubscriptionLedgerRecord>;
     latestSubChargeIdByUid: Record<string, string>;
   }
@@ -2492,6 +2515,10 @@ async function startServer(): Promise<void> {
             parsed.deliveryByOrderId && typeof parsed.deliveryByOrderId === 'object'
               ? parsed.deliveryByOrderId
               : {},
+          resellerShippingByUid:
+            parsed.resellerShippingByUid && typeof parsed.resellerShippingByUid === 'object'
+              ? parsed.resellerShippingByUid
+              : {},
           subscriptionChargesById:
             parsed.subscriptionChargesById && typeof parsed.subscriptionChargesById === 'object'
               ? parsed.subscriptionChargesById
@@ -2511,6 +2538,7 @@ async function startServer(): Promise<void> {
       processedWebhookKeys: [],
       cancelledOrdersByOrderId: {},
       deliveryByOrderId: {},
+      resellerShippingByUid: {},
       subscriptionChargesById: {},
       latestSubChargeIdByUid: {},
     };
@@ -4685,6 +4713,7 @@ async function startServer(): Promise<void> {
       const factoryIds = Array.isArray(orderData.factoryIds)
         ? orderData.factoryIds.map((id) => String(id || '')).filter(Boolean)
         : [];
+      const hasPartnerFactory = factoryIds.some((fid) => fid && fid !== resellerId);
       if (buyerId !== actorUid && resellerId !== actorUid) {
         res.status(403).json({ error: 'Sem permissão para atualizar o endereço deste pedido.' });
         return;
@@ -4697,25 +4726,93 @@ async function startServer(): Promise<void> {
       }
 
       const submittedAtMs = Date.now();
+      const existingRec = asaasLedger.deliveryByOrderId[orderId];
+      const resellerShipping = asaasLedger.resellerShippingByUid[resellerId];
+
+      let nextFactoryMode =
+        existingRec?.factoryDeliveryMode ||
+        (orderData.factoryDeliveryMode === 'customer_address' ||
+        orderData.factoryDeliveryMode === 'reseller_address'
+          ? (orderData.factoryDeliveryMode as 'reseller_address' | 'customer_address')
+          : undefined);
+      let nextFactoryAddress =
+        existingRec?.factoryDeliveryAddress ||
+        (orderData.factoryDeliveryAddress ? String(orderData.factoryDeliveryAddress) : undefined);
+      let nextFactoryVolumeNote =
+        existingRec?.factoryVolumeMarkingNote ||
+        (orderData.factoryVolumeMarkingNote
+          ? String(orderData.factoryVolumeMarkingNote)
+          : undefined);
+      let nextFactorySubmittedAtMs =
+        existingRec?.factoryDeliverySubmittedAtMs ||
+        (typeof orderData.factoryDeliverySubmittedAtMs === 'number'
+          ? orderData.factoryDeliverySubmittedAtMs
+          : undefined);
+      let autoPopulatedFactory = false;
+
+      if (hasPartnerFactory) {
+        if (nextFactoryMode === 'customer_address') {
+          // Reseller explicitly chose to use the customer's address for this order -> keep synced when customer updates
+          nextFactoryAddress = cleanAddress;
+          nextFactoryVolumeNote = cleanVolumeNote;
+          nextFactorySubmittedAtMs = submittedAtMs;
+          autoPopulatedFactory = true;
+        } else if (!nextFactoryAddress && resellerShipping) {
+          if (resellerShipping.defaultMode === 'customer_address') {
+            nextFactoryMode = 'customer_address';
+            nextFactoryAddress = cleanAddress;
+            nextFactoryVolumeNote = cleanVolumeNote;
+            nextFactorySubmittedAtMs = submittedAtMs;
+            autoPopulatedFactory = true;
+          } else if (
+            resellerShipping.address.trim().length >= 8 &&
+            resellerShipping.volumeNote.trim().length >= 2
+          ) {
+            nextFactoryMode = 'reseller_address';
+            nextFactoryAddress = resellerShipping.address.trim().slice(0, 400);
+            nextFactoryVolumeNote = resellerShipping.volumeNote.trim().slice(0, 240);
+            nextFactorySubmittedAtMs = submittedAtMs;
+            autoPopulatedFactory = true;
+          }
+        }
+      }
+
       const docBase = `projects/${firebaseProjectId}/databases/${firebaseDatabaseId}/documents`;
       let syncedToFirestore = false;
+      const commitFields: Record<string, FirestoreRestValue> = {
+        deliveryAddress: encodeFirestoreRestValue(cleanAddress),
+        volumeMarkingNote: encodeFirestoreRestValue(cleanVolumeNote),
+        deliveryAddressSubmittedAtMs: encodeFirestoreRestValue(submittedAtMs),
+      };
+      const commitPaths = [
+        'deliveryAddress',
+        'volumeMarkingNote',
+        'deliveryAddressSubmittedAtMs',
+      ];
+      if (autoPopulatedFactory && nextFactoryMode && nextFactoryAddress && nextFactoryVolumeNote) {
+        commitFields.factoryDeliveryMode = encodeFirestoreRestValue(nextFactoryMode);
+        commitFields.factoryDeliveryAddress = encodeFirestoreRestValue(nextFactoryAddress);
+        commitFields.factoryVolumeMarkingNote = encodeFirestoreRestValue(nextFactoryVolumeNote);
+        commitFields.factoryDeliverySubmittedAtMs = encodeFirestoreRestValue(
+          nextFactorySubmittedAtMs || submittedAtMs
+        );
+        commitPaths.push(
+          'factoryDeliveryMode',
+          'factoryDeliveryAddress',
+          'factoryVolumeMarkingNote',
+          'factoryDeliverySubmittedAtMs'
+        );
+      }
+
       const commitRes = await firestoreRestCommit(
         [
           {
             update: {
               name: `${docBase}/orders/${orderId}`,
-              fields: {
-                deliveryAddress: encodeFirestoreRestValue(cleanAddress),
-                volumeMarkingNote: encodeFirestoreRestValue(cleanVolumeNote),
-                deliveryAddressSubmittedAtMs: encodeFirestoreRestValue(submittedAtMs),
-              },
+              fields: commitFields,
             },
             updateMask: {
-              fieldPaths: [
-                'deliveryAddress',
-                'volumeMarkingNote',
-                'deliveryAddressSubmittedAtMs',
-              ],
+              fieldPaths: commitPaths,
             },
             updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
           },
@@ -4742,29 +4839,279 @@ async function startServer(): Promise<void> {
       );
 
       const record: DeliveryOrderRecord = {
+        ...(existingRec || {}),
         orderId,
         orderCode: orderCodeLabel,
+        buyerId,
+        resellerId,
+        hasPartnerFactory,
         participantUids,
         deliveryAddress: cleanAddress,
         volumeMarkingNote: cleanVolumeNote,
         deliveryAddressSubmittedAtMs: submittedAtMs,
+        ...(nextFactoryMode ? { factoryDeliveryMode: nextFactoryMode } : {}),
+        ...(nextFactoryAddress ? { factoryDeliveryAddress: nextFactoryAddress } : {}),
+        ...(nextFactoryVolumeNote ? { factoryVolumeMarkingNote: nextFactoryVolumeNote } : {}),
+        ...(nextFactorySubmittedAtMs
+          ? { factoryDeliverySubmittedAtMs: nextFactorySubmittedAtMs }
+          : {}),
         submittedByUid: actorUid,
         syncedToFirestore,
       };
       asaasLedger.deliveryByOrderId[orderId] = record;
       saveAsaasLedger();
 
-      const notifyTargets = participantUids.filter((u) => u !== actorUid);
-      for (const targetUid of notifyTargets) {
+      // Strictly isolate buyer address from partner advertisers:
+      // For partner-reseller orders, notify ONLY the reseller with customer's address.
+      // Partner advertisers only get notified if/when factoryDeliveryAddress is set.
+      const buyerNotifyTargets = hasPartnerFactory
+        ? [resellerId].filter((u) => u && u !== actorUid)
+        : participantUids.filter((u) => u !== actorUid);
+      for (const targetUid of buyerNotifyTargets) {
         void dispatchPushToUser(
           targetUid,
           {
             type: 'new_message',
             senderId: actorUid,
             senderName: `Pedido ${orderCodeLabel}`,
-            body: `Endereço de entrega enviado: ${cleanAddress.slice(0, 90)}`,
+            body: `Endereço do cliente enviado: ${cleanAddress.slice(0, 90)}`,
             messageType: 'text',
             messageId: `delivery-${orderId}-${submittedAtMs}`,
+          },
+          { ttl: 3600, urgency: 'normal' },
+          idToken
+        ).catch(() => {});
+      }
+      if (hasPartnerFactory && autoPopulatedFactory && nextFactoryAddress) {
+        const partnerFactoryTargets = factoryIds.filter(
+          (fid) => fid && fid !== resellerId && fid !== actorUid
+        );
+        for (const targetUid of partnerFactoryTargets) {
+          void dispatchPushToUser(
+            targetUid,
+            {
+              type: 'new_message',
+              senderId: resellerId,
+              senderName: `Pedido ${orderCodeLabel}`,
+              body: `Endereço para despacho enviado pelo revendedor: ${nextFactoryAddress.slice(0, 90)}`,
+              messageType: 'text',
+              messageId: `factory-delivery-${orderId}-${submittedAtMs}`,
+            },
+            { ttl: 3600, urgency: 'normal' },
+            idToken
+          ).catch(() => {});
+        }
+      }
+
+      res.json({
+        ok: true,
+        pendingRulesSync: !syncedToFirestore,
+        orderId,
+        orderCode: orderCodeLabel,
+        deliveryAddress: cleanAddress,
+        volumeMarkingNote: cleanVolumeNote,
+        deliveryAddressSubmittedAtMs: submittedAtMs,
+        ...(nextFactoryMode ? { factoryDeliveryMode: nextFactoryMode } : {}),
+        ...(nextFactoryAddress ? { factoryDeliveryAddress: nextFactoryAddress } : {}),
+        ...(nextFactoryVolumeNote ? { factoryVolumeMarkingNote: nextFactoryVolumeNote } : {}),
+        ...(nextFactorySubmittedAtMs
+          ? { factoryDeliverySubmittedAtMs: nextFactorySubmittedAtMs }
+          : {}),
+      });
+    }
+  );
+
+  // 7c-factory-delivery. Reseller chooses whether partner advertiser receives Reseller's address (default) or Customer's address
+  app.post(
+    '/api/orders/:orderId/factory-delivery-details',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const actorUid = req.verifiedUid!;
+      const idToken = req.idToken!;
+      const orderId = String(req.params.orderId || '').trim();
+      if (!VALID_UID_REGEX.test(orderId)) {
+        res.status(400).json({ error: 'ID de pedido inválido.' });
+        return;
+      }
+
+      const body = (req.body || {}) as {
+        mode?: unknown;
+        factoryDeliveryAddress?: unknown;
+        factoryVolumeMarkingNote?: unknown;
+        saveAsResellerDefault?: unknown;
+      };
+      const mode: 'reseller_address' | 'customer_address' =
+        body.mode === 'customer_address' ? 'customer_address' : 'reseller_address';
+
+      const orderMeta = await firestoreRestGetDocWithMeta('orders', orderId, idToken);
+      if (!orderMeta) {
+        res.status(404).json({ error: 'Pedido não encontrado.' });
+        return;
+      }
+
+      const orderData = orderMeta.data;
+      const buyerId = String(orderData.buyerId || '');
+      const resellerId = String(orderData.resellerId || '');
+      const factoryIds = Array.isArray(orderData.factoryIds)
+        ? orderData.factoryIds.map((id) => String(id || '')).filter(Boolean)
+        : [];
+      const hasPartnerFactory = factoryIds.some((fid) => fid && fid !== resellerId);
+
+      if (resellerId !== actorUid) {
+        res.status(403).json({
+          error: 'Somente o revendedor do pedido pode definir o endereço enviado ao anunciante.',
+        });
+        return;
+      }
+
+      const currentStatus = String(orderData.status || 'pending_inquiry');
+      if (currentStatus === 'cancelled' || currentStatus === 'completed' || currentStatus === 'dispatched') {
+        res.status(400).json({
+          error: 'Este pedido já foi despachado ou encerrado e não aceita alteração de endereço.',
+        });
+        return;
+      }
+
+      const existingRec = asaasLedger.deliveryByOrderId[orderId];
+      const existingCustomerAddress = String(
+        existingRec?.deliveryAddress || orderData.deliveryAddress || ''
+      )
+        .trim()
+        .slice(0, 400);
+      const existingCustomerVolume = String(
+        existingRec?.volumeMarkingNote || orderData.volumeMarkingNote || ''
+      )
+        .trim()
+        .slice(0, 240);
+
+      let resolvedAddress = '';
+      let resolvedVolumeNote = '';
+
+      if (mode === 'customer_address') {
+        if (existingCustomerAddress.length < 8) {
+          res.status(400).json({
+            error:
+              'O cliente ainda não informou o endereço de entrega para encaminhar ao anunciante.',
+          });
+          return;
+        }
+        resolvedAddress = existingCustomerAddress;
+        const overrideVol = String(body.factoryVolumeMarkingNote || '').trim().slice(0, 240);
+        resolvedVolumeNote = overrideVol.length >= 2 ? overrideVol : existingCustomerVolume;
+        if (resolvedVolumeNote.length < 2) {
+          res.status(400).json({
+            error: 'Informe a identificação do que escrever nos volumes.',
+          });
+          return;
+        }
+      } else {
+        resolvedAddress = String(body.factoryDeliveryAddress || '').trim().slice(0, 400);
+        resolvedVolumeNote = String(body.factoryVolumeMarkingNote || '').trim().slice(0, 240);
+        if (resolvedAddress.length < 8) {
+          res.status(400).json({
+            error: 'Informe o endereço completo do revendedor (mínimo 8 caracteres).',
+          });
+          return;
+        }
+        if (resolvedVolumeNote.length < 2) {
+          res.status(400).json({
+            error: 'Informe o que o anunciante deve escrever nos volumes.',
+          });
+          return;
+        }
+        if (body.saveAsResellerDefault === true) {
+          asaasLedger.resellerShippingByUid[actorUid] = {
+            uid: actorUid,
+            address: resolvedAddress,
+            volumeNote: resolvedVolumeNote,
+            defaultMode: 'reseller_address',
+            updatedAtMs: Date.now(),
+          };
+        }
+      }
+
+      const submittedAtMs = Date.now();
+      const docBase = `projects/${firebaseProjectId}/databases/${firebaseDatabaseId}/documents`;
+      let syncedToFirestore = false;
+      const commitRes = await firestoreRestCommit(
+        [
+          {
+            update: {
+              name: `${docBase}/orders/${orderId}`,
+              fields: {
+                factoryDeliveryMode: encodeFirestoreRestValue(mode),
+                factoryDeliveryAddress: encodeFirestoreRestValue(resolvedAddress),
+                factoryVolumeMarkingNote: encodeFirestoreRestValue(resolvedVolumeNote),
+                factoryDeliverySubmittedAtMs: encodeFirestoreRestValue(submittedAtMs),
+              },
+            },
+            updateMask: {
+              fieldPaths: [
+                'factoryDeliveryMode',
+                'factoryDeliveryAddress',
+                'factoryVolumeMarkingNote',
+                'factoryDeliverySubmittedAtMs',
+              ],
+            },
+            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+          },
+        ],
+        idToken
+      );
+
+      if (commitRes.ok) {
+        syncedToFirestore = true;
+      } else if (commitRes.status === 403) {
+        console.warn(
+          `[orders-factory-delivery] Firestore commit returned 403 for ${orderId}; persisted in server ledger.`
+        );
+      }
+
+      const orderCodeLabel = String(orderData.orderCode || orderId);
+      const participantUids = Array.from(
+        new Set([buyerId, resellerId, ...factoryIds].filter(Boolean))
+      );
+
+      asaasLedger.deliveryByOrderId[orderId] = {
+        ...(existingRec || {}),
+        orderId,
+        orderCode: orderCodeLabel,
+        buyerId,
+        resellerId,
+        hasPartnerFactory,
+        participantUids,
+        ...(existingCustomerAddress ? { deliveryAddress: existingCustomerAddress } : {}),
+        ...(existingCustomerVolume ? { volumeMarkingNote: existingCustomerVolume } : {}),
+        ...(existingRec?.deliveryAddressSubmittedAtMs || orderData.deliveryAddressSubmittedAtMs
+          ? {
+              deliveryAddressSubmittedAtMs:
+                existingRec?.deliveryAddressSubmittedAtMs ||
+                Number(orderData.deliveryAddressSubmittedAtMs),
+            }
+          : {}),
+        factoryDeliveryMode: mode,
+        factoryDeliveryAddress: resolvedAddress,
+        factoryVolumeMarkingNote: resolvedVolumeNote,
+        factoryDeliverySubmittedAtMs: submittedAtMs,
+        submittedByUid: existingRec?.submittedByUid || actorUid,
+        syncedToFirestore,
+      };
+      saveAsaasLedger();
+
+      const partnerFactoryTargets = factoryIds.filter((fid) => fid && fid !== actorUid);
+      for (const targetUid of partnerFactoryTargets) {
+        void dispatchPushToUser(
+          targetUid,
+          {
+            type: 'new_message',
+            senderId: actorUid,
+            senderName: `Pedido ${orderCodeLabel}`,
+            body:
+              mode === 'customer_address'
+                ? `Revendedor liberou endereço para envio: ${resolvedAddress.slice(0, 90)}`
+                : `Endereço do revendedor para envio: ${resolvedAddress.slice(0, 90)}`,
+            messageType: 'text',
+            messageId: `factory-delivery-${orderId}-${submittedAtMs}`,
           },
           { ttl: 3600, urgency: 'normal' },
           idToken
@@ -4776,9 +5123,276 @@ async function startServer(): Promise<void> {
         pendingRulesSync: !syncedToFirestore,
         orderId,
         orderCode: orderCodeLabel,
-        deliveryAddress: cleanAddress,
-        volumeMarkingNote: cleanVolumeNote,
-        deliveryAddressSubmittedAtMs: submittedAtMs,
+        factoryDeliveryMode: mode,
+        factoryDeliveryAddress: resolvedAddress,
+        factoryVolumeMarkingNote: resolvedVolumeNote,
+        factoryDeliverySubmittedAtMs: submittedAtMs,
+      });
+    }
+  );
+
+  // 7c-shipping-proof. Persist separated advertiser->reseller vs reseller->customer shipping proof (and mirror when customer_address)
+  app.post(
+    '/api/orders/:orderId/shipping-proof',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const actorUid = req.verifiedUid!;
+      const idToken = req.idToken!;
+      const orderId = String(req.params.orderId || '').trim();
+      if (!VALID_UID_REGEX.test(orderId)) {
+        res.status(400).json({ error: 'ID de pedido inválido.' });
+        return;
+      }
+
+      const body = (req.body || {}) as {
+        leg?: unknown;
+        receiptNote?: unknown;
+        receiptUrl?: unknown;
+      };
+      const cleanNote = String(body.receiptNote || '').trim().slice(0, 240) || 'Comprovante de envio anexado';
+      const cleanUrl = String(body.receiptUrl || '').trim();
+      if (!cleanUrl || cleanUrl.length > 350000) {
+        res.status(400).json({ error: 'Anexe a foto/comprovante de envio válida (até 350 KB).' });
+        return;
+      }
+      const isSafeImageUrl =
+        cleanUrl.startsWith('data:image/') ||
+        cleanUrl.startsWith('https://') ||
+        cleanUrl.startsWith('http://');
+      if (!isSafeImageUrl) {
+        res.status(400).json({ error: 'Formato de URL de comprovante inválido.' });
+        return;
+      }
+
+      const orderMeta = await firestoreRestGetDocWithMeta('orders', orderId, idToken);
+      if (!orderMeta) {
+        res.status(404).json({ error: 'Pedido não encontrado.' });
+        return;
+      }
+
+      const orderData = orderMeta.data;
+      const buyerId = String(orderData.buyerId || '');
+      const resellerId = String(orderData.resellerId || '');
+      const factoryIds = Array.isArray(orderData.factoryIds)
+        ? orderData.factoryIds.map((id) => String(id || '')).filter(Boolean)
+        : [];
+      const hasPartnerFactory = factoryIds.some((fid) => fid && fid !== resellerId);
+
+      const isResellerActor = resellerId === actorUid;
+      const isFactoryActor = factoryIds.includes(actorUid);
+      if (!isResellerActor && !isFactoryActor) {
+        res.status(403).json({
+          error: 'Sem permissão para registrar comprovante de envio neste pedido.',
+        });
+        return;
+      }
+
+      const currentStatus = String(orderData.status || 'pending_inquiry');
+      if (currentStatus === 'cancelled' || currentStatus === 'completed') {
+        res.status(400).json({ error: 'Este pedido já foi encerrado e não aceita alteração.' });
+        return;
+      }
+
+      const existingRec = asaasLedger.deliveryByOrderId[orderId];
+      const effFactoryMode: 'reseller_address' | 'customer_address' =
+        existingRec?.factoryDeliveryMode ||
+        (orderData.factoryDeliveryMode === 'customer_address'
+          ? 'customer_address'
+          : 'reseller_address');
+
+      const requestedLeg = body.leg === 'customer' ? 'customer' : body.leg === 'factory' ? 'factory' : undefined;
+      const isPartnerFactorySending = hasPartnerFactory && !isResellerActor;
+      const effectiveLeg: 'factory' | 'customer' = isPartnerFactorySending
+        ? 'factory'
+        : requestedLeg === 'factory' && isFactoryActor
+          ? 'factory'
+          : 'customer';
+
+      const dispatchedAtMs = Date.now();
+      const shouldMirrorToCustomer =
+        !hasPartnerFactory ||
+        effectiveLeg === 'customer' ||
+        (effectiveLeg === 'factory' && effFactoryMode === 'customer_address');
+
+      const docBase = `projects/${firebaseProjectId}/databases/${firebaseDatabaseId}/documents`;
+      const commitFields: Record<string, FirestoreRestValue> = {};
+      const commitPaths: string[] = [];
+
+      if (hasPartnerFactory && effectiveLeg === 'factory') {
+        commitFields.factoryShippingReceiptNote = encodeFirestoreRestValue(cleanNote);
+        commitFields.factoryShippingReceiptUrl = encodeFirestoreRestValue(cleanUrl);
+        commitFields.factoryShippingDispatchedAtMs = encodeFirestoreRestValue(dispatchedAtMs);
+        commitPaths.push(
+          'factoryShippingReceiptNote',
+          'factoryShippingReceiptUrl',
+          'factoryShippingDispatchedAtMs'
+        );
+      }
+
+      if (shouldMirrorToCustomer) {
+        commitFields.status = encodeFirestoreRestValue('dispatched');
+        commitFields.shippingReceiptNote = encodeFirestoreRestValue(cleanNote);
+        commitFields.shippingReceiptUrl = encodeFirestoreRestValue(cleanUrl);
+        commitFields.shippingDispatchedAtMs = encodeFirestoreRestValue(dispatchedAtMs);
+        commitPaths.push(
+          'status',
+          'shippingReceiptNote',
+          'shippingReceiptUrl',
+          'shippingDispatchedAtMs'
+        );
+      }
+
+      let syncedToFirestore = false;
+      if (commitPaths.length > 0) {
+        const commitRes = await firestoreRestCommit(
+          [
+            {
+              update: {
+                name: `${docBase}/orders/${orderId}`,
+                fields: commitFields,
+              },
+              updateMask: {
+                fieldPaths: commitPaths,
+              },
+              updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+            },
+          ],
+          idToken
+        );
+        if (commitRes.ok) {
+          syncedToFirestore = true;
+        } else if (commitRes.status === 403 && shouldMirrorToCustomer && hasPartnerFactory) {
+          // If live rules reject new factoryShippingReceipt* keys, still commit standard customer shipping fields
+          const fallbackRes = await firestoreRestCommit(
+            [
+              {
+                update: {
+                  name: `${docBase}/orders/${orderId}`,
+                  fields: {
+                    status: encodeFirestoreRestValue('dispatched'),
+                    shippingReceiptNote: encodeFirestoreRestValue(cleanNote),
+                    shippingReceiptUrl: encodeFirestoreRestValue(cleanUrl),
+                    shippingDispatchedAtMs: encodeFirestoreRestValue(dispatchedAtMs),
+                  },
+                },
+                updateMask: {
+                  fieldPaths: [
+                    'status',
+                    'shippingReceiptNote',
+                    'shippingReceiptUrl',
+                    'shippingDispatchedAtMs',
+                  ],
+                },
+                updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+              },
+            ],
+            idToken
+          );
+          if (fallbackRes.ok) syncedToFirestore = true;
+        }
+      }
+
+      const orderCodeLabel = String(orderData.orderCode || orderId);
+      const participantUids = Array.from(
+        new Set([buyerId, resellerId, ...factoryIds].filter(Boolean))
+      );
+
+      const nextRecord: DeliveryOrderRecord = {
+        ...(existingRec || {}),
+        orderId,
+        orderCode: orderCodeLabel,
+        buyerId,
+        resellerId,
+        hasPartnerFactory,
+        participantUids,
+        factoryDeliveryMode: existingRec?.factoryDeliveryMode || effFactoryMode,
+        ...(hasPartnerFactory && effectiveLeg === 'factory'
+          ? {
+              factoryShippingReceiptNote: cleanNote,
+              factoryShippingReceiptUrl: cleanUrl,
+              factoryShippingDispatchedAtMs: dispatchedAtMs,
+            }
+          : {}),
+        ...(shouldMirrorToCustomer
+          ? {
+              shippingReceiptNote: cleanNote,
+              shippingReceiptUrl: cleanUrl,
+              shippingDispatchedAtMs: dispatchedAtMs,
+              customerDispatched: true,
+            }
+          : {}),
+        submittedByUid: existingRec?.submittedByUid || actorUid,
+        syncedToFirestore,
+      };
+      asaasLedger.deliveryByOrderId[orderId] = nextRecord;
+      saveAsaasLedger();
+
+      // Isolated push notifications:
+      // - If partner advertiser ships to reseller's address -> push ONLY to reseller (NEVER to buyer)
+      // - If advertiser ships directly to customer's address -> push to BOTH reseller and buyer
+      // - If reseller ships to customer -> push ONLY to buyer
+      const notifyTargets: Array<{ uid: string; body: string }> = [];
+      if (hasPartnerFactory && effectiveLeg === 'factory') {
+        if (resellerId && resellerId !== actorUid) {
+          notifyTargets.push({
+            uid: resellerId,
+            body:
+              effFactoryMode === 'customer_address'
+                ? `Anunciante enviou direto ao cliente e anexou comprovante (${cleanNote.slice(0, 70)})`
+                : `Anunciante anexou comprovante de envio para você (${cleanNote.slice(0, 70)})`,
+          });
+        }
+        if (effFactoryMode === 'customer_address' && buyerId && buyerId !== actorUid) {
+          notifyTargets.push({
+            uid: buyerId,
+            body: `Pedido ${orderCodeLabel} enviado! Comprovante anexado na conversa.`,
+          });
+        }
+      } else if (shouldMirrorToCustomer && buyerId && buyerId !== actorUid) {
+        notifyTargets.push({
+          uid: buyerId,
+          body: `Pedido ${orderCodeLabel} enviado! Comprovante anexado na conversa.`,
+        });
+      }
+
+      for (const target of notifyTargets) {
+        void dispatchPushToUser(
+          target.uid,
+          {
+            type: 'new_message',
+            senderId: actorUid,
+            senderName: `Pedido ${orderCodeLabel}`,
+            body: target.body,
+            messageType: 'text',
+            messageId: `shipping-proof-${orderId}-${dispatchedAtMs}`,
+          },
+          { ttl: 3600, urgency: 'normal' },
+          idToken
+        ).catch(() => {});
+      }
+
+      res.json({
+        ok: true,
+        pendingRulesSync: !syncedToFirestore,
+        orderId,
+        orderCode: orderCodeLabel,
+        leg: effectiveLeg,
+        mirroredToCustomer: shouldMirrorToCustomer,
+        ...(hasPartnerFactory && effectiveLeg === 'factory'
+          ? {
+              factoryShippingReceiptNote: cleanNote,
+              factoryShippingReceiptUrl: cleanUrl,
+              factoryShippingDispatchedAtMs: dispatchedAtMs,
+            }
+          : {}),
+        ...(shouldMirrorToCustomer
+          ? {
+              shippingReceiptNote: cleanNote,
+              shippingReceiptUrl: cleanUrl,
+              shippingDispatchedAtMs: dispatchedAtMs,
+              customerDispatched: true,
+            }
+          : {}),
       });
     }
   );
@@ -4788,10 +5402,97 @@ async function startServer(): Promise<void> {
     requireFirebaseAuth,
     (req: AuthenticatedRequest, res: Response) => {
       const actorUid = req.verifiedUid!;
-      const overrides = Object.values(asaasLedger.deliveryByOrderId).filter((rec) =>
-        rec.participantUids.includes(actorUid)
-      );
+      const overrides = Object.values(asaasLedger.deliveryByOrderId)
+        .filter((rec) => rec.participantUids.includes(actorUid))
+        .map((rec) => {
+          const effBuyerId = rec.buyerId || rec.participantUids[0];
+          const effResellerId =
+            rec.resellerId || (rec.participantUids.length >= 2 ? rec.participantUids[1] : undefined);
+          const isPartnerFactoryOnly =
+            actorUid !== effBuyerId && actorUid !== effResellerId;
+          const isBuyerOnly =
+            actorUid === effBuyerId && actorUid !== effResellerId;
+
+          if (isPartnerFactoryOnly) {
+            return {
+              orderId: rec.orderId,
+              orderCode: rec.orderCode,
+              factoryDeliveryMode: rec.factoryDeliveryMode,
+              factoryDeliveryAddress: rec.factoryDeliveryAddress,
+              factoryVolumeMarkingNote: rec.factoryVolumeMarkingNote,
+              factoryDeliverySubmittedAtMs: rec.factoryDeliverySubmittedAtMs,
+              factoryShippingReceiptNote: rec.factoryShippingReceiptNote,
+              factoryShippingReceiptUrl: rec.factoryShippingReceiptUrl,
+              factoryShippingDispatchedAtMs: rec.factoryShippingDispatchedAtMs,
+              syncedToFirestore: rec.syncedToFirestore,
+            };
+          }
+
+          if (isBuyerOnly && rec.hasPartnerFactory && rec.factoryDeliveryMode !== 'customer_address') {
+            return {
+              orderId: rec.orderId,
+              orderCode: rec.orderCode,
+              deliveryAddress: rec.deliveryAddress,
+              volumeMarkingNote: rec.volumeMarkingNote,
+              deliveryAddressSubmittedAtMs: rec.deliveryAddressSubmittedAtMs,
+              factoryDeliveryMode: rec.factoryDeliveryMode,
+              shippingReceiptNote: rec.shippingReceiptNote,
+              shippingReceiptUrl: rec.shippingReceiptUrl,
+              shippingDispatchedAtMs: rec.shippingDispatchedAtMs,
+              customerDispatched: rec.customerDispatched,
+              syncedToFirestore: rec.syncedToFirestore,
+            };
+          }
+
+          return rec;
+        });
       res.json({ ok: true, overrides });
+    }
+  );
+
+  // 7c-reseller-shipping. Save/load Reseller's own receiving address, volume marking, and default routing preference
+  app.get(
+    '/api/reseller/shipping-profile',
+    requireFirebaseAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const actorUid = req.verifiedUid!;
+      const profileRec = asaasLedger.resellerShippingByUid[actorUid] || null;
+      res.json({ ok: true, shippingProfile: profileRec });
+    }
+  );
+
+  app.post(
+    '/api/reseller/shipping-profile',
+    requireFirebaseAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const actorUid = req.verifiedUid!;
+      const body = (req.body || {}) as {
+        address?: unknown;
+        volumeNote?: unknown;
+        defaultMode?: unknown;
+      };
+      const cleanAddress = String(body.address || '').trim().slice(0, 400);
+      const cleanVolumeNote = String(body.volumeNote || '').trim().slice(0, 240);
+      const defaultMode: 'reseller_address' | 'customer_address' =
+        body.defaultMode === 'customer_address' ? 'customer_address' : 'reseller_address';
+
+      if (defaultMode === 'reseller_address' && cleanAddress.length > 0 && cleanAddress.length < 8) {
+        res.status(400).json({
+          error: 'Informe o endereço completo do revendedor (mínimo 8 caracteres).',
+        });
+        return;
+      }
+
+      const record: ResellerShippingProfileRecord = {
+        uid: actorUid,
+        address: cleanAddress,
+        volumeNote: cleanVolumeNote,
+        defaultMode,
+        updatedAtMs: Date.now(),
+      };
+      asaasLedger.resellerShippingByUid[actorUid] = record;
+      saveAsaasLedger();
+      res.json({ ok: true, shippingProfile: record });
     }
   );
 

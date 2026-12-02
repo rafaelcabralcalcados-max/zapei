@@ -133,7 +133,8 @@ service cloud.firestore {
       return data.keys().hasAll(['ownerId', 'phone', 'phoneHash', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'ownerId', 'phone', 'phoneHash', 'cpfHash', 'virtualLine', 'authMethod',
-          'email', 'deliveryAddress', 'favoriteGrades', 'createdAt', 'updatedAt'
+          'email', 'deliveryAddress', 'resellerVolumeNote', 'resellerDefaultShippingMode',
+          'favoriteGrades', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
@@ -143,7 +144,9 @@ service cloud.firestore {
         && (!('virtualLine' in data) || (data.virtualLine is string && data.virtualLine.size() <= 24))
         && (!('authMethod' in data) || data.authMethod in ['phone', 'cpf'])
         && (!('email' in data) || (data.email is string && data.email.size() <= 120))
-        && (!('deliveryAddress' in data) || (data.deliveryAddress is string && data.deliveryAddress.size() <= 300))
+        && (!('deliveryAddress' in data) || (data.deliveryAddress is string && data.deliveryAddress.size() <= 400))
+        && (!('resellerVolumeNote' in data) || (data.resellerVolumeNote is string && data.resellerVolumeNote.size() <= 240))
+        && (!('resellerDefaultShippingMode' in data) || data.resellerDefaultShippingMode in ['reseller_address', 'customer_address'])
         && (!('favoriteGrades' in data) || (data.favoriteGrades is list && data.favoriteGrades.size() <= 20))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -320,6 +323,8 @@ service cloud.firestore {
           'resellerShareReleasedAtMs', 'resellerShareReleasedByUid',
           'orderAgreementHistory',
           'deliveryAddress', 'volumeMarkingNote', 'deliveryAddressSubmittedAtMs',
+          'factoryDeliveryMode', 'factoryDeliveryAddress', 'factoryVolumeMarkingNote', 'factoryDeliverySubmittedAtMs',
+          'factoryShippingReceiptNote', 'factoryShippingReceiptUrl', 'factoryShippingDispatchedAtMs',
           'shippingReceiptNote', 'shippingReceiptUrl', 'shippingDispatchedAtMs',
           'mirroredToFactoryIds',
           'createdAt', 'updatedAt'
@@ -368,6 +373,13 @@ service cloud.firestore {
         && (!('deliveryAddress' in data) || (data.deliveryAddress is string && data.deliveryAddress.size() <= 400))
         && (!('volumeMarkingNote' in data) || (data.volumeMarkingNote is string && data.volumeMarkingNote.size() <= 240))
         && (!('deliveryAddressSubmittedAtMs' in data) || (data.deliveryAddressSubmittedAtMs is number && data.deliveryAddressSubmittedAtMs >= 0))
+        && (!('factoryDeliveryMode' in data) || data.factoryDeliveryMode in ['reseller_address', 'customer_address'])
+        && (!('factoryDeliveryAddress' in data) || (data.factoryDeliveryAddress is string && data.factoryDeliveryAddress.size() <= 400))
+        && (!('factoryVolumeMarkingNote' in data) || (data.factoryVolumeMarkingNote is string && data.factoryVolumeMarkingNote.size() <= 240))
+        && (!('factoryDeliverySubmittedAtMs' in data) || (data.factoryDeliverySubmittedAtMs is number && data.factoryDeliverySubmittedAtMs >= 0))
+        && (!('factoryShippingReceiptNote' in data) || (data.factoryShippingReceiptNote is string && data.factoryShippingReceiptNote.size() <= 240))
+        && (!('factoryShippingReceiptUrl' in data) || (data.factoryShippingReceiptUrl is string && data.factoryShippingReceiptUrl.size() <= 350000))
+        && (!('factoryShippingDispatchedAtMs' in data) || (data.factoryShippingDispatchedAtMs is number && data.factoryShippingDispatchedAtMs >= 0))
         && (!('shippingReceiptNote' in data) || (data.shippingReceiptNote is string && data.shippingReceiptNote.size() <= 240))
         && (!('shippingReceiptUrl' in data) || (data.shippingReceiptUrl is string && data.shippingReceiptUrl.size() <= 350000))
         && (!('shippingDispatchedAtMs' in data) || (data.shippingDispatchedAtMs is number && data.shippingDispatchedAtMs >= 0))
@@ -380,8 +392,13 @@ service cloud.firestore {
       return data.status in ['confirmed', 'partial_confirmed', 'logistics_sent', 'dispatched']
         && ('asaasChargeStatus' in data)
         && data.asaasChargeStatus in ['RECEIVED', 'CONFIRMED', 'RECEIVED_IN_CASH', 'PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED', 'Quitado', 'QUITADO', 'PAID']
-        && ('deliveryAddress' in data) && data.deliveryAddress is string && data.deliveryAddress.size() >= 8
-        && ('volumeMarkingNote' in data) && data.volumeMarkingNote is string && data.volumeMarkingNote.size() >= 2;
+        && (
+          (('deliveryAddress' in data) && data.deliveryAddress is string && data.deliveryAddress.size() >= 8
+            && ('volumeMarkingNote' in data) && data.volumeMarkingNote is string && data.volumeMarkingNote.size() >= 2)
+          ||
+          (('factoryDeliveryAddress' in data) && data.factoryDeliveryAddress is string && data.factoryDeliveryAddress.size() >= 8
+            && ('factoryVolumeMarkingNote' in data) && data.factoryVolumeMarkingNote is string && data.factoryVolumeMarkingNote.size() >= 2)
+        );
     }
 
     function isValidSubOrder(data) {
@@ -1016,7 +1033,8 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'phone', 'phoneHash', 'cpfHash', 'virtualLine', 'authMethod',
-            'email', 'deliveryAddress', 'favoriteGrades', 'updatedAt'
+            'email', 'deliveryAddress', 'resellerVolumeNote', 'resellerDefaultShippingMode',
+            'favoriteGrades', 'updatedAt'
           ]);
         allow delete: if false;
       }
@@ -1320,19 +1338,24 @@ service cloud.firestore {
               'asaasChargeId', 'asaasChargeStatus', 'asaasInvoiceUrl', 'asaasPixPayload',
               'resellerReleasePreference', 'resellerReleaseNote',
               'resellerShareReleaseStatus', 'orderAgreementHistory',
+              'factoryDeliveryMode', 'factoryDeliveryAddress', 'factoryVolumeMarkingNote', 'factoryDeliverySubmittedAtMs',
               'shippingReceiptNote', 'shippingReceiptUrl', 'shippingDispatchedAtMs',
               'mirroredToFactoryIds',
               'updatedAt'
             ])) ||
-          // Action: Participating manufacturer confirms stock, mirrors card, recalculates totals, or attaches shipping proof/dispatch (only after stock+payment+address+volume note)
+          // Action: Participating manufacturer confirms stock, mirrors card, recalculates totals, or attaches shipping proof/dispatch (only after stock+payment+address+volume note; customer receipt mirroring only when reseller chose customer_address or direct sale)
           (request.auth.uid in existing().factoryIds
-            && (!('shippingReceiptUrl' in incoming().diff(existing()).affectedKeys()) || isOrderReadyForShippingProof(existing()))
-            && (!(incoming().status == 'dispatched' && existing().status != 'dispatched') || isOrderReadyForShippingProof(existing()))
+            && (!('shippingReceiptUrl' in incoming().diff(existing()).affectedKeys())
+              || (isOrderReadyForShippingProof(existing()) && (existing().resellerId == request.auth.uid || (('factoryDeliveryMode' in existing()) && existing().factoryDeliveryMode == 'customer_address'))))
+            && (!('factoryShippingReceiptUrl' in incoming().diff(existing()).affectedKeys()) || isOrderReadyForShippingProof(existing()))
+            && (!(incoming().status == 'dispatched' && existing().status != 'dispatched')
+              || (isOrderReadyForShippingProof(existing()) && (existing().resellerId == request.auth.uid || (('factoryDeliveryMode' in existing()) && existing().factoryDeliveryMode == 'customer_address'))))
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'buyerFinalTotal', 'buyerSubtotal', 'factoryCostTotal', 'discountAmount',
               'buyerChargedTotal', 'gatewayFee', 'platformFeeGross', 'platformFeeNet',
               'minimumFeeApplied', 'splitFactoryNet', 'splitResellerNet', 'stockReserved',
               'orderAgreementHistory',
+              'factoryShippingReceiptNote', 'factoryShippingReceiptUrl', 'factoryShippingDispatchedAtMs',
               'shippingReceiptNote', 'shippingReceiptUrl', 'shippingDispatchedAtMs',
               'mirroredToFactoryIds',
               'updatedAt'
