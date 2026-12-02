@@ -263,6 +263,9 @@ interface ChatThreadViewProps {
   onOpenStorefront: () => void;
   onInspectOrder: (orderId?: string) => void;
   ordersById?: Map<string, MixedOrder>;
+  ordersSynced?: boolean;
+  deletedOrderIds?: Set<string>;
+  onEnsureOrderLoaded?: (orderId: string) => void;
   onConfirmOrderInChat?: (order: MixedOrder) => Promise<void>;
   onPayOrderInChat?: (order: MixedOrder) => Promise<void>;
   onRefreshOrderPaymentInChat?: (order: MixedOrder) => Promise<void>;
@@ -933,6 +936,9 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   onOpenStorefront,
   onInspectOrder,
   ordersById,
+  ordersSynced = false,
+  deletedOrderIds,
+  onEnsureOrderLoaded,
   onConfirmOrderInChat,
   onPayOrderInChat,
   onRefreshOrderPaymentInChat,
@@ -5597,6 +5603,9 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                     <ChatOrderFlowCard
                       msg={msg}
                       order={msg.orderId ? ordersById?.get(msg.orderId) : undefined}
+                      ordersSynced={ordersSynced}
+                      isDeletedOrder={Boolean(msg.orderId && deletedOrderIds?.has(msg.orderId))}
+                      onEnsureOrderLoaded={onEnsureOrderLoaded}
                       myUid={myUid}
                       isMine={isMine}
                       resellerSavedAddress={resellerSavedAddress}

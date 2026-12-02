@@ -66,6 +66,7 @@ import {
   fetchDirectoryUsersByUids,
   fetchOlderChatMessages,
   fetchOlderOrdersPage,
+  fetchOrderByIdOnce,
   fetchPublicUserStorefront,
   fetchStorefrontCatalogBundle,
   fetchUserProfileOnce,
@@ -252,6 +253,7 @@ import {
   subscribeMyPendingGroupInvites,
 } from './lib/groupService';
 import {
+  clearCachedOrdersSnapshot,
   readCachedCallsSnapshot,
   readCachedDirectoryPeers,
   readCachedOrdersSnapshot,
@@ -293,6 +295,8 @@ import {
   AsaasChargeError,
   isAsaasChargePaid,
   isAsaasSplitDisabledMessage,
+  isOrderPaid,
+  isOrderStockConfirmedStatus,
   isRealPixCopyPastePayload,
   saveResellerShippingProfile,
   submitOrderDeliveryDetails,
@@ -600,6 +604,11 @@ export default function App() {
   const [ordersHasMore, setOrdersHasMore] = useState(false);
   const [ordersOldestMs, setOrdersOldestMs] = useState<number | null>(null);
   const [loadingMoreOrders, setLoadingMoreOrders] = useState(false);
+  const [ordersLiveSyncedUid, setOrdersLiveSyncedUid] = useState<string | null>(null);
+  const ordersLiveSyncedUidRef = useRef<string | null>(null);
+  const [deletedOrderIds, setDeletedOrderIds] = useState<Set<string>>(() => new Set());
+  const checkedMissingOrderIdsRef = useRef<Set<string>>(new Set());
+  const reconciledConfirmedOrdersRef = useRef<Set<string>>(new Set());
   const [inspectedOrderId, setInspectedOrderId] = useState<string | null>(null);
   const [chatOrderModalCharge, setChatOrderModalCharge] =
     useState<AsaasChargeModalData | null>(null);
@@ -1382,9 +1391,20 @@ export default function App() {
       setCalls(cachedCalls);
     }
 
+    ordersLiveSyncedUidRef.current = null;
+    setOrdersLiveSyncedUid(null);
+    setDeletedOrderIds(new Set());
+    checkedMissingOrderIdsRef.current.clear();
+    reconciledConfirmedOrdersRef.current.clear();
+
     void readCachedOrdersSnapshot(uid).then((cachedOrders) => {
+      // Never overwrite live Firestore state (including an empty [] list after deletions) with stale cache
+      if (ordersLiveSyncedUidRef.current === uid) return;
       if (cachedOrders.length > 0) {
-        setOrders((prev) => (prev.length > 0 ? prev : cachedOrders));
+        setOrders((prev) => {
+          if (ordersLiveSyncedUidRef.current === uid) return prev;
+          return prev.length > 0 ? prev : cachedOrders;
+        });
       }
     });
 
@@ -1781,7 +1801,10 @@ export default function App() {
     []
   );
 
-  // Orders listener: paginated (25 recent + older on demand) and strictly scoped to user's active commercial roles
+  // Orders listener: paginated (25 recent + older on demand) and synced authoritatively with live Firestore state
+  const effectiveIncludeReseller = isResellerRole || isCommercialAny;
+  const effectiveIncludeManufacturer = isManufacturerRole || isCommercialAny;
+
   useEffect(() => {
     if (!authUid || !profileUid || deviceAuthState !== 'authorized') return undefined;
     const uid = authUid;
@@ -1793,15 +1816,70 @@ export default function App() {
           setOrdersHasMore(Boolean(meta?.hasMore));
           setOrdersOldestMs(meta?.oldestMs ?? null);
         }
-        void writeCachedOrdersSnapshot(uid, nextOrders);
+
+        if (meta?.isLiveServerSync) {
+          ordersLiveSyncedUidRef.current = uid;
+          setOrdersLiveSyncedUid(uid);
+          if (nextOrders.length === 0) {
+            void clearCachedOrdersSnapshot(uid);
+          } else {
+            void writeCachedOrdersSnapshot(uid, nextOrders);
+          }
+
+          const liveIds = new Set(nextOrders.map((o) => o.id));
+          if (liveIds.size > 0) {
+            setDeletedOrderIds((prev) => {
+              let changed = false;
+              const next = new Set(prev);
+              for (const id of liveIds) {
+                if (next.delete(id)) changed = true;
+              }
+              return changed ? next : prev;
+            });
+          }
+
+          // Reconcile olderOrders against Firestore deletions
+          if (!meta.hasMore) {
+            setOlderOrders((prev) => (prev.length > 0 ? [] : prev));
+          } else if (meta.oldestMs) {
+            const windowFloor = meta.oldestMs;
+            setOlderOrders((prev) => {
+              if (prev.length === 0) return prev;
+              const filtered = prev.filter(
+                (o) => liveIds.has(o.id) || (o.createdAtMs || 0) < windowFloor
+              );
+              return filtered.length === prev.length ? prev : filtered;
+            });
+          }
+
+          // When live Firestore confirms zero active orders, clear stale local overrides so deleted orders never linger
+          if (nextOrders.length === 0 && !meta.hasMore) {
+            setLocalCancelledOrders((prev) => (Object.keys(prev).length > 0 ? {} : prev));
+            setLocalPaidOrders((prev) => (Object.keys(prev).length > 0 ? {} : prev));
+            setLocalDeliveryOrders((prev) => (Object.keys(prev).length > 0 ? {} : prev));
+            try {
+              localStorage.removeItem(`chatfi_cancelled_orders_v1_${uid}`);
+              localStorage.removeItem(`chatfi_paid_orders_v1_${uid}`);
+              localStorage.removeItem(`chatfi_delivery_orders_v1_${uid}`);
+            } catch {
+              // ignore storage errors
+            }
+          }
+        }
       },
       25,
       {
-        includeReseller: isResellerRole,
-        includeManufacturer: isManufacturerRole,
+        includeReseller: effectiveIncludeReseller,
+        includeManufacturer: effectiveIncludeManufacturer,
       }
     );
-  }, [authUid, profileUid, deviceAuthState, isResellerRole, isManufacturerRole]);
+  }, [
+    authUid,
+    profileUid,
+    deviceAuthState,
+    effectiveIncludeReseller,
+    effectiveIncludeManufacturer,
+  ]);
 
   const handleLoadMoreOrders = useCallback(async () => {
     if (!authUid || loadingMoreOrders || !ordersHasMore || !ordersOldestMs) return;
@@ -1811,8 +1889,8 @@ export default function App() {
         uid: authUid,
         beforeMs: ordersOldestMs,
         pageSize: 25,
-        includeReseller: isResellerRole,
-        includeManufacturer: isManufacturerRole,
+        includeReseller: effectiveIncludeReseller,
+        includeManufacturer: effectiveIncludeManufacturer,
       });
       if (res.orders.length > 0) {
         setOlderOrders((prev) => {
@@ -1834,9 +1912,54 @@ export default function App() {
     loadingMoreOrders,
     ordersHasMore,
     ordersOldestMs,
-    isResellerRole,
-    isManufacturerRole,
+    effectiveIncludeReseller,
+    effectiveIncludeManufacturer,
   ]);
+
+  const handleEnsureOrderLoaded = useCallback(
+    (orderId: string) => {
+      const cleanId = orderId.trim();
+      if (!cleanId || !authUid || ordersLiveSyncedUidRef.current !== authUid) return;
+      if (checkedMissingOrderIdsRef.current.has(cleanId)) return;
+      checkedMissingOrderIdsRef.current.add(cleanId);
+      void fetchOrderByIdOnce(cleanId, authUid).then((fetched) => {
+        if (fetched) {
+          setOlderOrders((prev) => {
+            if (prev.some((o) => o.id === fetched.id)) return prev;
+            return [fetched, ...prev].sort(
+              (a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)
+            );
+          });
+        } else {
+          setDeletedOrderIds((prev) => {
+            if (prev.has(cleanId)) return prev;
+            const next = new Set(prev);
+            next.add(cleanId);
+            return next;
+          });
+          setLocalCancelledOrders((prev) => {
+            if (!prev[cleanId]) return prev;
+            const next = { ...prev };
+            delete next[cleanId];
+            return next;
+          });
+          setLocalPaidOrders((prev) => {
+            if (!prev[cleanId]) return prev;
+            const next = { ...prev };
+            delete next[cleanId];
+            return next;
+          });
+          setLocalDeliveryOrders((prev) => {
+            if (!prev[cleanId]) return prev;
+            const next = { ...prev };
+            delete next[cleanId];
+            return next;
+          });
+        }
+      });
+    },
+    [authUid]
+  );
 
   const handleSearchDirectory = useCallback(
     async (params: {
@@ -2584,7 +2707,13 @@ export default function App() {
 
   // Persist webhook-confirmed paid status back to Firestore orders/payments once so all 3 parties stay permanently synced
   useEffect(() => {
-    if (!profile?.uid || Object.keys(localPaidOrders).length === 0) return;
+    if (
+      !profile?.uid ||
+      ordersLiveSyncedUid !== profile.uid ||
+      Object.keys(localPaidOrders).length === 0
+    ) {
+      return;
+    }
     for (const order of orders) {
       const paidOv = localPaidOrders[order.id];
       if (!paidOv) continue;
@@ -2617,11 +2746,17 @@ export default function App() {
         }
       }
     }
-  }, [profile?.uid, orders, localPaidOrders]);
+  }, [profile?.uid, ordersLiveSyncedUid, orders, localPaidOrders]);
 
   // Persist locally/server-saved delivery details back to Firestore if the live rules allow it
   useEffect(() => {
-    if (!profile?.uid || Object.keys(localDeliveryOrders).length === 0) return;
+    if (
+      !profile?.uid ||
+      ordersLiveSyncedUid !== profile.uid ||
+      Object.keys(localDeliveryOrders).length === 0
+    ) {
+      return;
+    }
     for (const order of orders) {
       const delOv = localDeliveryOrders[order.id];
       if (!delOv) continue;
@@ -2662,7 +2797,7 @@ export default function App() {
         // Ignore until live firestore.rules are published; server ledger already holds it
       });
     }
-  }, [profile?.uid, orders, localDeliveryOrders]);
+  }, [profile?.uid, ordersLiveSyncedUid, orders, localDeliveryOrders]);
 
   const effectiveOrders = useMemo(() => {
     const combinedOrders = (() => {
@@ -2695,7 +2830,7 @@ export default function App() {
       if (
         ov &&
         !(o.status === 'cancelled' && o.stockRestored) &&
-        !(ov.cancelReason === 'expired_2h' && isOrderPaidKnown)
+        !isOrderPaidKnown
       ) {
         return {
           ...o,
@@ -5736,70 +5871,114 @@ export default function App() {
           s.id === sub.id
             ? {
                 ...s,
+                items: updatedItems,
                 factoryCost: newFactoryCost,
                 buyerSubtotal: newBuyerSubtotal,
                 status: newSubStatus,
               }
             : s
         );
-        const totalFactory = mergedSubs.reduce((acc, s) => acc + s.factoryCost, 0);
-        const totalBuyerSub = mergedSubs.reduce((acc, s) => acc + s.buyerSubtotal, 0);
-        const maxCommission = Math.max(0, totalBuyerSub - totalFactory);
-        const clampedDiscount = Math.min(parent.discountAmount, maxCommission);
-        const finalBuyer = Math.max(totalFactory, totalBuyerSub - clampedDiscount);
+        const allMergedSubsConfirmed = mergedSubs.every(
+          (s) => s.status !== 'pending_inquiry' && s.status !== 'checking_stock'
+        );
+        const isPartialMultiFactoryView =
+          parent.factoryIds.length > 1 && mergedSubs.length < parent.factoryIds.length;
+        const noItemsCut = availableItems.length === updatedItems.length;
 
-        const nextBreakdown = calculateOrderSplit({
-          orderTotal: finalBuyer,
-          factoryCostTotal: totalFactory,
-          paymentMethod: parent.paymentMethod || 'pix',
-          installments: parent.installments || 1,
-          isDirectManufacturerSale:
-            parent.factoryIds.length === 1 &&
-            parent.factoryIds[0] === parent.resellerId &&
-            Math.abs(finalBuyer - totalFactory) < 0.01,
-          subOrders: mergedSubs.map((s) => ({
-            id: s.id,
-            subOrderCode: s.subOrderCode,
-            factoryId: s.factoryId,
-            factoryName: s.factoryName,
-            factoryCost: s.factoryCost,
-          })),
-        });
+        if (isPartialMultiFactoryView && noItemsCut) {
+          // Multi-factory order viewed by one factory with all items available: don't zero out other factories' totals
+          if (allMergedSubsConfirmed && parent.factoryIds.length <= mergedSubs.length) {
+            await updateRealOrder(parent.id, { status: 'confirmed' });
+          }
+        } else {
+          const totalFactory = mergedSubs.reduce((acc, s) => acc + s.factoryCost, 0);
+          const totalBuyerSub = mergedSubs.reduce((acc, s) => acc + s.buyerSubtotal, 0);
+          const maxCommission = Math.max(0, totalBuyerSub - totalFactory);
+          const clampedDiscount = Math.min(parent.discountAmount, maxCommission);
+          const finalBuyer = Math.max(totalFactory, totalBuyerSub - clampedDiscount);
 
-        const subSplit = nextBreakdown.subOrderSplits.find((sp) => sp.subOrderId === sub.id);
-        if (subSplit) {
-          await updateRealPayment(`pay_fr_${sub.id}`, {
-            netAmount: subSplit.factoryNetAmount,
-          }).catch(() => {});
-        }
+          const nextBreakdown = calculateOrderSplit({
+            orderTotal: finalBuyer,
+            factoryCostTotal: totalFactory,
+            paymentMethod: parent.paymentMethod || 'pix',
+            installments: parent.installments || 1,
+            isDirectManufacturerSale:
+              parent.factoryIds.length === 1 &&
+              parent.factoryIds[0] === parent.resellerId &&
+              Math.abs(finalBuyer - totalFactory) < 0.01,
+            subOrders: mergedSubs.map((s) => ({
+              id: s.id,
+              subOrderCode: s.subOrderCode,
+              factoryId: s.factoryId,
+              factoryName: s.factoryName,
+              factoryCost: s.factoryCost,
+            })),
+          });
 
-        await updateRealOrder(parent.id, {
-          factoryCostTotal: totalFactory,
-          buyerSubtotal: totalBuyerSub,
-          discountAmount: clampedDiscount,
-          buyerFinalTotal: finalBuyer,
-          status: newSubStatus,
-          ...(availableItems.length > 0 && !parent.stockReserved
-            ? { stockReserved: true }
-            : {}),
-          buyerChargedTotal: nextBreakdown.buyerChargedTotal,
-          gatewayFee: nextBreakdown.gatewayFee,
-          platformFeeGross: nextBreakdown.platformGrossFee,
-          platformFeeNet: nextBreakdown.platformNetFee,
-          minimumFeeApplied: nextBreakdown.minimumRuleApplied,
-          splitFactoryNet: nextBreakdown.factoryNetTotal,
-          splitResellerNet: nextBreakdown.resellerNetTotal,
-        });
-        if (profile && parent.resellerId === profile.uid) {
-          await updateRealPayment(`pay_rb_${parent.id}`, {
-            amount: finalBuyer,
-            costReference: totalFactory,
+          const subSplit = nextBreakdown.subOrderSplits.find((sp) => sp.subOrderId === sub.id);
+          if (subSplit) {
+            await updateRealPayment(`pay_fr_${sub.id}`, {
+              netAmount: subSplit.factoryNetAmount,
+            }).catch(() => {});
+          }
+
+          const nextParentStatus: OrderStatus =
+            newSubStatus === 'cancelled' && mergedSubs.every((s) => s.status === 'cancelled')
+              ? 'cancelled'
+              : allMergedSubsConfirmed
+                ? mergedSubs.some((s) => s.status === 'partial_confirmed')
+                  ? 'partial_confirmed'
+                  : 'confirmed'
+                : parent.status;
+
+          await updateRealOrder(parent.id, {
+            factoryCostTotal: totalFactory,
+            buyerSubtotal: totalBuyerSub,
+            discountAmount: clampedDiscount,
+            buyerFinalTotal: finalBuyer,
+            status: nextParentStatus,
+            ...(availableItems.length > 0 && !parent.stockReserved
+              ? { stockReserved: true }
+              : {}),
+            buyerChargedTotal: nextBreakdown.buyerChargedTotal,
             gatewayFee: nextBreakdown.gatewayFee,
             platformFeeGross: nextBreakdown.platformGrossFee,
             platformFeeNet: nextBreakdown.platformNetFee,
-            netAmount: nextBreakdown.resellerNetTotal,
-            ...(newSubStatus === 'cancelled' ? { status: 'Cancelado' as PaymentStatus } : {}),
+            minimumFeeApplied: nextBreakdown.minimumRuleApplied,
+            splitFactoryNet: nextBreakdown.factoryNetTotal,
+            splitResellerNet: nextBreakdown.resellerNetTotal,
           });
+
+          setOrders((prev) =>
+            prev.map((o) =>
+              o.id === parent.id
+                ? {
+                    ...o,
+                    status: nextParentStatus,
+                    factoryCostTotal: totalFactory,
+                    buyerSubtotal: totalBuyerSub,
+                    discountAmount: clampedDiscount,
+                    buyerFinalTotal: finalBuyer,
+                    buyerChargedTotal: nextBreakdown.buyerChargedTotal,
+                    subOrders: mergedSubs,
+                  }
+                : o
+            )
+          );
+
+          if (profile && parent.resellerId === profile.uid) {
+            await updateRealPayment(`pay_rb_${parent.id}`, {
+              amount: finalBuyer,
+              costReference: totalFactory,
+              gatewayFee: nextBreakdown.gatewayFee,
+              platformFeeGross: nextBreakdown.platformGrossFee,
+              platformFeeNet: nextBreakdown.platformNetFee,
+              netAmount: nextBreakdown.resellerNetTotal,
+              ...(nextParentStatus === 'cancelled'
+                ? { status: 'Cancelado' as PaymentStatus }
+                : {}),
+            });
+          }
         }
       }
     },
@@ -6062,8 +6241,16 @@ export default function App() {
   };
 
   // Automatic Reseller -> Advertiser order mirroring (idempotent, zero extra API cost, synced across all 3 chats)
+  // Strictly gated on live Firestore server sync so deleted/cached orders are never re-mirrored on open or refresh
   useEffect(() => {
-    if (!profile || !isOnline || effectiveOrders.length === 0) return;
+    if (
+      !profile ||
+      !isOnline ||
+      ordersLiveSyncedUid !== profile.uid ||
+      effectiveOrders.length === 0
+    ) {
+      return;
+    }
 
     // Hydrate persisted mirrored keys once per authenticated user so app reloads never re-send
     if (mirroredStorageUidRef.current !== profile.uid) {
@@ -6237,7 +6424,7 @@ export default function App() {
     return () => {
       timers.forEach((t) => window.clearTimeout(t));
     };
-  }, [effectiveOrders, profile, isOnline, directoryByUid, chats]);
+  }, [effectiveOrders, profile, isOnline, ordersLiveSyncedUid, directoryByUid, chats]);
 
   const sentOrderMilestonesRef = useRef<Set<string>>(new Set());
   const sentOrderMilestonesUidRef = useRef<string | null>(null);
@@ -6445,23 +6632,26 @@ export default function App() {
     [profile, isOnline, directoryByUid]
   );
 
-  // Watch live order milestone transitions (never triggers on initial load of historical orders!)
+  // Watch live order milestone transitions (never triggers on initial load or cached snapshots!)
   // so updates made by another party (e.g., Asaas payment confirmation, advertiser dispatch, buyer address)
   // automatically re-surface the order card cleanly at the bottom of the relevant conversations.
   useEffect(() => {
-    if (!profile?.uid) {
+    if (!profile?.uid || ordersLiveSyncedUid !== profile.uid) {
       prevOrderMilestonesRef.current.clear();
       return;
     }
     const prevMap = prevOrderMilestonesRef.current;
+    const activeIds = new Set(effectiveOrders.map((o) => o.id));
+    for (const trackedId of Array.from(prevMap.keys())) {
+      if (!activeIds.has(trackedId)) {
+        prevMap.delete(trackedId);
+      }
+    }
     for (const order of effectiveOrders) {
       const hasPartnerFactory = order.factoryIds.some((fid) => fid && fid !== order.resellerId);
       const currentSnap = {
-        stockConfirmed:
-          order.status !== 'pending_inquiry' &&
-          order.status !== 'checking_stock' &&
-          order.status !== 'cancelled',
-        paid: isAsaasChargePaid(order.asaasChargeStatus),
+        stockConfirmed: isOrderStockConfirmedStatus(order),
+        paid: isOrderPaid(order),
         deliverySubmitted: Boolean(
           order.deliveryAddress &&
             order.deliveryAddress.trim().length >= 8 &&
@@ -6514,7 +6704,38 @@ export default function App() {
         void notifyOrderMilestoneInChats(order, 'order_completed');
       }
     }
-  }, [effectiveOrders, profile?.uid, notifyOrderMilestoneInChats]);
+  }, [effectiveOrders, profile?.uid, ordersLiveSyncedUid, notifyOrderMilestoneInChats]);
+
+  // Self-heal any live order whose sub-orders are all confirmed while parent status lagged at pending_inquiry
+  useEffect(() => {
+    if (!profile?.uid || ordersLiveSyncedUid !== profile.uid) return;
+    for (const order of effectiveOrders) {
+      if (order.status !== 'pending_inquiry' && order.status !== 'checking_stock') continue;
+      if (order.subOrders.length === 0) continue;
+      const canUpdateParent =
+        order.resellerId === profile.uid || order.factoryIds.includes(profile.uid);
+      if (!canUpdateParent) continue;
+      const allSubsConfirmed =
+        order.subOrders.length >= order.factoryIds.length &&
+        order.subOrders.every(
+          (s) =>
+            s.status !== 'pending_inquiry' &&
+            s.status !== 'checking_stock' &&
+            s.status !== 'cancelled'
+        );
+      if (!allSubsConfirmed) continue;
+      if (reconciledConfirmedOrdersRef.current.has(order.id)) continue;
+      reconciledConfirmedOrdersRef.current.add(order.id);
+      const targetStatus: OrderStatus = order.subOrders.some(
+        (s) => s.status === 'partial_confirmed'
+      )
+        ? 'partial_confirmed'
+        : 'confirmed';
+      void updateRealOrder(order.id, { status: targetStatus }).catch(() => {
+        reconciledConfirmedOrdersRef.current.delete(order.id);
+      });
+    }
+  }, [effectiveOrders, profile?.uid, ordersLiveSyncedUid]);
 
   const handleConfirmOrderInChat = useCallback(
     async (order: MixedOrder) => {
@@ -6522,22 +6743,89 @@ export default function App() {
       try {
         const mySubs = order.subOrders.filter((sub) => sub.factoryId === profile.uid);
         for (const sub of mySubs) {
-          await updateRealSubOrder(sub.id, { status: 'confirmed' }).catch(() => {});
+          const nextItems = sub.items.map((it) => ({
+            ...it,
+            availability:
+              it.availability === 'unavailable'
+                ? ('unavailable' as const)
+                : ('available' as const),
+          }));
+          await updateRealSubOrder(sub.id, {
+            status: 'confirmed',
+            items: nextItems,
+          }).catch(() => {});
         }
+        const isSingleFactoryOrder =
+          order.factoryIds.length <= 1 && order.factoryIds.includes(profile.uid);
         const allSubsConfirmed =
+          isSingleFactoryOrder ||
           order.subOrders.length === 0 ||
           order.subOrders.every(
             (sub) =>
               sub.factoryId === profile.uid ||
               (sub.status !== 'pending_inquiry' && sub.status !== 'checking_stock')
           );
+
         if (allSubsConfirmed) {
           await updateRealOrder(order.id, { status: 'confirmed' });
-          void notifyOrderMilestoneInChats({ ...order, status: 'confirmed' }, 'stock_confirmed');
+          const nextOrderSnapshot: MixedOrder = {
+            ...order,
+            status: 'confirmed',
+            subOrders: order.subOrders.map((sub) =>
+              sub.factoryId === profile.uid
+                ? {
+                    ...sub,
+                    status: 'confirmed',
+                    items: sub.items.map((it) => ({
+                      ...it,
+                      availability:
+                        it.availability === 'unavailable' ? 'unavailable' : 'available',
+                    })),
+                  }
+                : sub
+            ),
+          };
+          setOrders((prev) =>
+            prev.map((o) => (o.id === order.id ? nextOrderSnapshot : o))
+          );
+          setOlderOrders((prev) =>
+            prev.map((o) => (o.id === order.id ? nextOrderSnapshot : o))
+          );
+          setLocalCancelledOrders((prev) => {
+            if (!prev[order.id]) return prev;
+            const next = { ...prev };
+            delete next[order.id];
+            return next;
+          });
+          void notifyOrderMilestoneInChats(nextOrderSnapshot, 'stock_confirmed');
           showToast(
             `Estoque do pedido ${order.orderCode} confirmado! Pagamento liberado para o cliente.`
           );
         } else {
+          setOrders((prev) =>
+            prev.map((o) =>
+              o.id === order.id
+                ? {
+                    ...o,
+                    subOrders: o.subOrders.map((sub) =>
+                      sub.factoryId === profile.uid
+                        ? {
+                            ...sub,
+                            status: 'confirmed',
+                            items: sub.items.map((it) => ({
+                              ...it,
+                              availability:
+                                it.availability === 'unavailable'
+                                  ? 'unavailable'
+                                  : 'available',
+                            })),
+                          }
+                        : sub
+                    ),
+                  }
+                : o
+            )
+          );
           showToast(
             `Sua parte do estoque (${order.orderCode}) foi confirmada. Aguardando os demais itens.`
           );
@@ -6562,11 +6850,7 @@ export default function App() {
       }
     ) => {
       if (!profile) return;
-      if (
-        order.status === 'pending_inquiry' ||
-        order.status === 'checking_stock' ||
-        order.status === 'cancelled'
-      ) {
+      if (order.status === 'cancelled' || !isOrderStockConfirmedStatus(order)) {
         showToast(
           'Pagamento bloqueado: aguarde a confirmação de disponibilidade em estoque.'
         );
@@ -6591,7 +6875,7 @@ export default function App() {
       const storedRealPixPayload = isRealPixCopyPastePayload(order.asaasPixPayload)
         ? order.asaasPixPayload
         : undefined;
-      if (isAsaasChargePaid(order.asaasChargeStatus)) {
+      if (isOrderPaid(order)) {
         setChatOrderModalCharge({
           orderId: order.id,
           orderCode: order.orderCode,
@@ -7538,8 +7822,14 @@ export default function App() {
   );
 
   // Automatic 2-hour reservation expiration watcher for unpaid active orders only
+  // Strictly waits for BOTH live Firestore server sync AND paid overrides so paid or deleted orders NEVER expire
   useEffect(() => {
-    if (!authUid || paidOverridesReadyUid !== authUid || effectiveOrders.length === 0) {
+    if (
+      !authUid ||
+      ordersLiveSyncedUid !== authUid ||
+      paidOverridesReadyUid !== authUid ||
+      effectiveOrders.length === 0
+    ) {
       return undefined;
     }
 
@@ -7593,7 +7883,22 @@ export default function App() {
               alreadyPaid?: boolean;
               chargeId?: string;
               asaasStatus?: string;
+              status?: number;
             };
+            if (
+              typedErr?.status === 404 ||
+              /não encontrado no firestore/i.test(typedErr?.message || '')
+            ) {
+              expiringOrderAttemptRef.current.set(order.id, Number.MAX_SAFE_INTEGER);
+              setDeletedOrderIds((prev) => {
+                const next = new Set(prev);
+                next.add(order.id);
+                return next;
+              });
+              setOrders((prev) => prev.filter((o) => o.id !== order.id));
+              setOlderOrders((prev) => prev.filter((o) => o.id !== order.id));
+              return;
+            }
             if (
               typedErr?.alreadyPaid ||
               /já está pago|já foi paga|já confirmado/i.test(typedErr?.message || '')
@@ -7630,6 +7935,7 @@ export default function App() {
     };
   }, [
     authUid,
+    ordersLiveSyncedUid,
     paidOverridesReadyUid,
     effectiveOrders,
     effectivePayments,
@@ -11037,11 +11343,17 @@ export default function App() {
                     onInspectOrder={(orderId) => {
                       if (orderId && ordersById.has(orderId)) {
                         setInspectedOrderId(orderId);
+                      } else if (orderId && deletedOrderIds.has(orderId)) {
+                        showToast('Este pedido foi removido da base de dados.');
                       } else {
+                        if (orderId) handleEnsureOrderLoaded(orderId);
                         showToast('Não foi possível localizar os detalhes deste pedido.');
                       }
                     }}
                     ordersById={ordersById}
+                    ordersSynced={ordersLiveSyncedUid === authUid}
+                    deletedOrderIds={deletedOrderIds}
+                    onEnsureOrderLoaded={handleEnsureOrderLoaded}
                     onConfirmOrderInChat={handleConfirmOrderInChat}
                     onPayOrderInChat={handlePayOrderInChat}
                     onRefreshOrderPaymentInChat={handleRefreshOrderPaymentInChat}

@@ -192,11 +192,31 @@ export async function readCachedOrdersSnapshot(uid: string): Promise<MixedOrder[
   });
 }
 
+export async function clearCachedOrdersSnapshot(uid: string): Promise<void> {
+  if (!uid) return;
+  const db = await openCacheDb();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(STORE_ORDERS, 'readwrite');
+      tx.objectStore(STORE_ORDERS).delete(uid);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
 export async function writeCachedOrdersSnapshot(
   uid: string,
   orders: MixedOrder[]
 ): Promise<void> {
   if (!uid) return;
+  if (orders.length === 0) {
+    await clearCachedOrdersSnapshot(uid);
+    return;
+  }
   const db = await openCacheDb();
   if (!db) return;
   return new Promise((resolve) => {

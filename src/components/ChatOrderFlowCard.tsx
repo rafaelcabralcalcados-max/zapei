@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   Check,
@@ -20,12 +20,19 @@ import {
 } from 'lucide-react';
 import type { ChatMessage, MixedOrder } from '../types/zapei';
 import { formatBRL } from '../lib/gradeParser';
-import { isAsaasChargePaid, isOrderPaid } from '../lib/asaasService';
+import {
+  isAsaasChargePaid,
+  isOrderPaid,
+  isOrderStockConfirmedStatus,
+} from '../lib/asaasService';
 import { compressImageFileToMaxBytes } from '../lib/phoneUtils';
 
 export interface ChatOrderFlowCardProps {
   msg: ChatMessage;
   order?: MixedOrder | null;
+  ordersSynced?: boolean;
+  isDeletedOrder?: boolean;
+  onEnsureOrderLoaded?: (orderId: string) => void;
   myUid: string;
   isMine: boolean;
   resellerSavedAddress?: string;
@@ -56,12 +63,7 @@ export interface ChatOrderFlowCardProps {
 }
 
 export function isOrderStockConfirmed(order?: MixedOrder | null): boolean {
-  if (!order) return false;
-  return (
-    order.status !== 'pending_inquiry' &&
-    order.status !== 'checking_stock' &&
-    order.status !== 'cancelled'
-  );
+  return isOrderStockConfirmedStatus(order);
 }
 
 export function isOrderPaidStatus(order?: MixedOrder | null): boolean {
@@ -73,15 +75,29 @@ function getOrderOverallBadge(
   order?: MixedOrder | null,
   fallbackLabel?: string,
   useFactoryAddress?: boolean,
-  overrideDispatched?: boolean
+  overrideDispatched?: boolean,
+  isDeletedOrder?: boolean,
+  ordersSynced?: boolean
 ): {
   label: string;
   className: string;
 } {
   if (!order) {
+    if (isDeletedOrder) {
+      return {
+        label: 'Removido',
+        className: 'bg-slate-100 text-slate-600 border-slate-200',
+      };
+    }
+    if (!ordersSynced) {
+      return {
+        label: 'Sincronizando...',
+        className: 'bg-slate-100 text-slate-600 border-slate-200',
+      };
+    }
     return {
-      label: fallbackLabel || 'Aguardando estoque',
-      className: 'bg-amber-100 text-amber-800 border-amber-200',
+      label: fallbackLabel || 'Encerrado',
+      className: 'bg-slate-100 text-slate-600 border-slate-200',
     };
   }
   if (order.status === 'cancelled') {
@@ -138,6 +154,9 @@ function getOrderOverallBadge(
 export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
   msg,
   order,
+  ordersSynced = false,
+  isDeletedOrder = false,
+  onEnsureOrderLoaded,
   myUid,
   resellerSavedAddress,
   resellerSavedVolumeNote,
@@ -287,12 +306,27 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
     return order.subOrders.filter((s) => s.factoryId === myUid);
   }, [order, isFactory, myUid]);
 
+  useEffect(() => {
+    if (!order && msg.orderId && ordersSynced && !isDeletedOrder && onEnsureOrderLoaded) {
+      onEnsureOrderLoaded(msg.orderId);
+    }
+  }, [order, msg.orderId, ordersSynced, isDeletedOrder, onEnsureOrderLoaded]);
+
   const myFactoryStockAlreadyConfirmed = useMemo(() => {
-    if (!isFactory || myFactorySubOrders.length === 0) return stockConfirmed;
-    return myFactorySubOrders.every(
+    if (!order || !isFactory) return stockConfirmed;
+    if (myFactorySubOrders.length === 0) return stockConfirmed;
+    const allMineSubsConfirmed = myFactorySubOrders.every(
       (s) => s.status !== 'pending_inquiry' && s.status !== 'checking_stock'
     );
-  }, [isFactory, myFactorySubOrders, stockConfirmed]);
+    if (order.factoryIds.length <= 1) {
+      return (
+        allMineSubsConfirmed &&
+        order.status !== 'pending_inquiry' &&
+        order.status !== 'checking_stock'
+      );
+    }
+    return allMineSubsConfirmed;
+  }, [order, isFactory, myFactorySubOrders, stockConfirmed]);
 
   // Strict prerequisite gate before allowing shipping receipt image upload
   const canUploadFactoryProof =
@@ -373,7 +407,9 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
     order,
     msg.orderStatusLabel,
     useFactoryRouting,
-    isDispatchedOrDone
+    isDispatchedOrDone,
+    isDeletedOrder,
+    ordersSynced
   );
 
   const handlePickReceiptFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -620,7 +656,7 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
           </div>
         )}
 
-        {msg.id.startsWith('order_upd_') && msg.orderStatusLabel && (
+        {msg.id.startsWith('order_upd_') && msg.orderStatusLabel && order && (
           <div className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-sky-200/80 bg-sky-50/80 px-2 py-1 text-[10px] font-semibold text-sky-900">
             <CheckCircle2 className="h-3 w-3 shrink-0 text-sky-600" />
             <span>Nova atualização: {msg.orderStatusLabel}</span>
@@ -628,6 +664,24 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
         )}
       </div>
 
+      {!order ? (
+        <div className="p-3 text-xs">
+          {isDeletedOrder ? (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-[11px] text-slate-600">
+              <p className="font-bold text-slate-700">Pedido removido ou encerrado</p>
+              <p className="mt-0.5 text-[10px] leading-relaxed text-slate-500">
+                Este pedido não está mais ativo na base de dados e não pode ser pago nem alterado.
+              </p>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-[11px] text-slate-600">
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-slate-400" />
+              <span>Verificando status atualizado do pedido...</span>
+            </div>
+          )}
+        </div>
+      ) : (
+      <>
       {/* 3 Strict Ordered Visual Stage Boxes ("Quadros") */}
       <div className="space-y-2 p-2.5 text-xs">
         {/* QUADRO 1: Produto escolhido -> Confirmação de estoque */}
@@ -1969,6 +2023,8 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
           Abrir detalhes do pedido
         </button>
       </div>
+      </>
+      )}
 
       {/* Lightweight receipt lightbox */}
       {lightboxImageUrl && (

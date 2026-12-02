@@ -388,6 +388,14 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isOrderPaidDoc(data) {
+      return (data.status in ['logistics_sent', 'dispatched', 'completed'])
+        || (('asaasChargeStatus' in data) && data.asaasChargeStatus in ['RECEIVED', 'CONFIRMED', 'RECEIVED_IN_CASH', 'PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED', 'PAYMENT_ANTICIPATED', 'Quitado', 'QUITADO', 'PAID'])
+        || (('resellerShareReleaseStatus' in data) && data.resellerShareReleaseStatus in ['held', 'released_on_receipt', 'released_on_delivery'])
+        || (('shippingReceiptUrl' in data) && data.shippingReceiptUrl is string && data.shippingReceiptUrl.size() > 0)
+        || (('factoryShippingReceiptUrl' in data) && data.factoryShippingReceiptUrl is string && data.factoryShippingReceiptUrl.size() > 0);
+    }
+
     function isOrderReadyForShippingProof(data) {
       return data.status in ['confirmed', 'partial_confirmed', 'logistics_sent', 'dispatched']
         && ('asaasChargeStatus' in data)
@@ -1296,6 +1304,7 @@ service cloud.firestore {
               request.auth.uid in get(/databases/$(database)/documents/orders/$(incoming().lastStockOrderId)).data.factoryIds
             )
             && !(get(/databases/$(database)/documents/orders/$(incoming().lastStockOrderId)).data.status in ['dispatched', 'completed', 'cancelled'])
+            && !isOrderPaidDoc(get(/databases/$(database)/documents/orders/$(incoming().lastStockOrderId)).data)
             && (!('stockRestored' in get(/databases/$(database)/documents/orders/$(incoming().lastStockOrderId)).data)
               || get(/databases/$(database)/documents/orders/$(incoming().lastStockOrderId)).data.stockRestored == false)
             && getAfter(/databases/$(database)/documents/orders/$(incoming().lastStockOrderId)).data.status == 'cancelled'
@@ -1386,6 +1395,7 @@ service cloud.firestore {
               || existing().resellerId == request.auth.uid
               || request.auth.uid in existing().factoryIds)
             && !(existing().status in ['dispatched', 'completed', 'cancelled'])
+            && !isOrderPaidDoc(existing())
             && (!('stockRestored' in existing()) || existing().stockRestored == false)
             && incoming().status == 'cancelled'
             && incoming().stockRestored == true
@@ -1447,6 +1457,7 @@ service cloud.firestore {
               || existing().factoryId == request.auth.uid
               || request.auth.uid in get(/databases/$(database)/documents/orders/$(existing().parentOrderId)).data.factoryIds)
             && !(existing().status in ['dispatched', 'completed', 'cancelled'])
+            && !isOrderPaidDoc(get(/databases/$(database)/documents/orders/$(existing().parentOrderId)).data)
             && incoming().status == 'cancelled'
             && getAfter(/databases/$(database)/documents/orders/$(existing().parentOrderId)).data.status == 'cancelled'
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))

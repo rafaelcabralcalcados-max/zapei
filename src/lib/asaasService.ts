@@ -540,7 +540,8 @@ export function isAsaasChargePaid(rawStatus?: string): boolean {
     normalized === 'PAYMENT_CONFIRMED' ||
     normalized === 'PAYMENT_RECEIVED' ||
     normalized === 'PAYMENT_ANTICIPATED' ||
-    normalized === 'QUITADO'
+    normalized === 'QUITADO' ||
+    normalized === 'PAID'
   );
 }
 
@@ -551,7 +552,7 @@ export function isOrderPaid(
     resellerShareReleaseStatus?: string;
     shippingReceiptUrl?: string;
     factoryShippingReceiptUrl?: string;
-    subOrders?: Array<{ status?: string; shippingReceiptUrl?: string }>;
+    subOrders?: Array<{ status?: string; receiptUrl?: string; shippingReceiptUrl?: string }>;
   },
   payments?: Array<{ orderId: string; status: string; asaasChargeStatus?: string }>
 ): boolean {
@@ -579,6 +580,7 @@ export function isOrderPaid(
           s.status === 'logistics_sent' ||
           s.status === 'dispatched' ||
           s.status === 'completed' ||
+          Boolean(s.receiptUrl?.trim()) ||
           Boolean(s.shippingReceiptUrl?.trim())
       )
     )
@@ -595,6 +597,37 @@ export function isOrderPaid(
   return false;
 }
 
+export function isOrderStockConfirmedStatus(
+  order?: {
+    status?: string;
+    asaasChargeStatus?: string;
+    resellerShareReleaseStatus?: string;
+    shippingReceiptUrl?: string;
+    factoryShippingReceiptUrl?: string;
+    subOrders?: Array<{ status?: string; receiptUrl?: string; shippingReceiptUrl?: string }>;
+  } | null,
+  payments?: Array<{ orderId: string; status: string; asaasChargeStatus?: string }>
+): boolean {
+  if (!order || order.status === 'cancelled') return false;
+  if (order.status !== 'pending_inquiry' && order.status !== 'checking_stock') {
+    return true;
+  }
+  if (isOrderPaid(order, payments)) return true;
+  if (
+    Array.isArray(order.subOrders) &&
+    order.subOrders.length > 0 &&
+    order.subOrders.every(
+      (s) =>
+        s.status !== 'pending_inquiry' &&
+        s.status !== 'checking_stock' &&
+        s.status !== 'cancelled'
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function canCancelUnpaidOrder(
   order: {
     id: string;
@@ -603,7 +636,7 @@ export function canCancelUnpaidOrder(
     resellerShareReleaseStatus?: string;
     shippingReceiptUrl?: string;
     factoryShippingReceiptUrl?: string;
-    subOrders?: Array<{ status?: string; shippingReceiptUrl?: string }>;
+    subOrders?: Array<{ status?: string; receiptUrl?: string; shippingReceiptUrl?: string }>;
   },
   orderPayments?: Array<{ orderId: string; status: string; asaasChargeStatus?: string }>
 ): boolean {

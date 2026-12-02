@@ -22,7 +22,11 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { MixedOrder } from '../types/zapei';
-import { formatAsaasStatusLabel, isAsaasChargePaid } from '../lib/asaasService';
+import {
+  formatAsaasStatusLabel,
+  isOrderPaid,
+  isOrderStockConfirmedStatus,
+} from '../lib/asaasService';
 import { BACK_PRIORITY, useSystemBackHandler } from '../lib/backNavigation';
 import { compressImageFileToMaxBytes } from '../lib/phoneUtils';
 
@@ -157,11 +161,8 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
   const isCancelled = order.status === 'cancelled';
   const isCompleted = order.status === 'completed';
   const isDispatched = order.status === 'dispatched' || isCompleted;
-  const stockConfirmed =
-    order.status !== 'pending_inquiry' &&
-    order.status !== 'checking_stock' &&
-    !isCancelled;
-  const paid = isAsaasChargePaid(order.asaasChargeStatus);
+  const stockConfirmed = isOrderStockConfirmedStatus(order);
+  const paid = isOrderPaid(order);
   const asaasStatusInfo = formatAsaasStatusLabel(order.asaasChargeStatus);
 
   const savedAddress = order.deliveryAddress?.trim() || '';

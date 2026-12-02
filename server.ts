@@ -4241,7 +4241,18 @@ async function startServer(): Promise<void> {
 
       const orderMeta = await firestoreRestGetDocWithMeta('orders', orderId, idToken);
       if (!orderMeta) {
-        res.status(404).json({ error: 'Pedido não encontrado no Firestore.' });
+        let ledgerDirty = false;
+        if (asaasLedger.cancelledOrdersByOrderId[orderId]) {
+          delete asaasLedger.cancelledOrdersByOrderId[orderId];
+          ledgerDirty = true;
+        }
+        if (ledgerDirty) {
+          saveAsaasLedger();
+        }
+        res.status(404).json({
+          error: 'Pedido não encontrado no Firestore.',
+          deletedInFirestore: true,
+        });
         return;
       }
 
@@ -4299,11 +4310,54 @@ async function startServer(): Promise<void> {
         currentStatus === 'completed' ||
         hasOrderShippingProof;
 
-      if (alreadyPaidInRecords) {
+      const recordPaidInServerLedger = (chargeIdVal: string, statusVal: string) => {
+        const nowTs = Date.now();
+        const existingRec = asaasLedger.chargesByOrderId[orderId];
+        if (existingRec) {
+          if (chargeIdVal) existingRec.chargeId = chargeIdVal;
+          existingRec.asaasStatus = statusVal || existingRec.asaasStatus || 'CONFIRMED';
+          existingRec.mappedPaymentStatus = 'Quitado';
+          existingRec.confirmedAtMs = existingRec.confirmedAtMs || nowTs;
+          existingRec.updatedAtMs = nowTs;
+        } else {
+          const fallbackTotal = Number(orderData.buyerFinalTotal || orderData.buyerChargedTotal || 0);
+          const fallbackFactory = Number(orderData.factoryCostTotal || 0);
+          const fallbackMethod = orderData.paymentMethod === 'credit_card' ? 'credit_card' : 'pix';
+          const fallbackInst =
+            fallbackMethod === 'credit_card' ? Number(orderData.installments || 1) : 1;
+          asaasLedger.chargesByOrderId[orderId] = {
+            chargeId: chargeIdVal || `confirmed_${orderId}`,
+            orderId,
+            orderCode: String(orderData.orderCode || orderId),
+            buyerId,
+            resellerId,
+            factoryIds,
+            mode: 'live',
+            asaasStatus: statusVal || 'CONFIRMED',
+            mappedPaymentStatus: 'Quitado',
+            splitBreakdown: calculateOrderSplit({
+              orderTotal: fallbackTotal,
+              factoryCostTotal: fallbackFactory,
+              paymentMethod: fallbackMethod,
+              installments: fallbackInst,
+            }),
+            splitRecipients: [],
+            confirmedAtMs: nowTs,
+            createdAtMs: nowTs,
+            updatedAtMs: nowTs,
+          };
+        }
+        if (chargeIdVal) {
+          asaasLedger.orderIdByChargeId[chargeIdVal] = orderId;
+        }
         if (asaasLedger.cancelledOrdersByOrderId[orderId]) {
           delete asaasLedger.cancelledOrdersByOrderId[orderId];
-          saveAsaasLedger();
         }
+        saveAsaasLedger();
+      };
+
+      if (alreadyPaidInRecords) {
+        recordPaidInServerLedger(paidChargeId, paidAsaasStatus);
         res.status(409).json({
           error:
             'Pedido já está pago e não pode expirar nem ser cancelado como não pago.',
@@ -4389,15 +4443,7 @@ async function startServer(): Promise<void> {
           if (paidExt) {
             const foundChargeId = String(paidExt.id || '').trim();
             const foundStatus = String(paidExt.status || 'CONFIRMED');
-            if (foundChargeId && ledgerRecord) {
-              ledgerRecord.chargeId = foundChargeId;
-              ledgerRecord.asaasStatus = foundStatus;
-              ledgerRecord.mappedPaymentStatus = 'Quitado';
-              ledgerRecord.confirmedAtMs = ledgerRecord.confirmedAtMs || Date.now();
-              ledgerRecord.updatedAtMs = Date.now();
-              asaasLedger.orderIdByChargeId[foundChargeId] = orderId;
-              saveAsaasLedger();
-            }
+            recordPaidInServerLedger(foundChargeId, foundStatus);
             res.status(409).json({
               error: 'Pagamento já confirmado no Asaas. Pedido pago não pode expirar.',
               errorCode: 'ASAAS_ORDER_ALREADY_PAID',
@@ -4423,13 +4469,7 @@ async function startServer(): Promise<void> {
 
       const asaasCancelRes = await cancelAsaasPaymentIfPresent(asaasPaymentId);
       if (asaasCancelRes.alreadyPaid) {
-        if (ledgerRecord) {
-          ledgerRecord.asaasStatus = asaasCancelRes.asaasStatus || 'CONFIRMED';
-          ledgerRecord.mappedPaymentStatus = 'Quitado';
-          ledgerRecord.confirmedAtMs = ledgerRecord.confirmedAtMs || Date.now();
-          ledgerRecord.updatedAtMs = Date.now();
-          saveAsaasLedger();
-        }
+        recordPaidInServerLedger(asaasPaymentId, asaasCancelRes.asaasStatus || 'CONFIRMED');
         res.status(409).json({
           error:
             asaasCancelRes.errorMessage ||

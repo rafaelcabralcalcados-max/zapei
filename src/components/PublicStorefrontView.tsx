@@ -80,6 +80,8 @@ import {
   getOrderReservationDeadlineMs,
   isAsaasChargePaid,
   isAsaasSplitDisabledMessage,
+  isOrderPaid,
+  isOrderStockConfirmedStatus,
   type AsaasOrderStatusResult,
   type CancelOrderResult,
   type CreateAsaasChargeResult,
@@ -1683,11 +1685,10 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                   const activePixQrCode = cachedCharge?.pixQrCode;
                   const statusInfo = formatAsaasStatusLabel(activeChargeStatus);
                   const isOrderPaidConfirmed =
-                    isAsaasChargePaid(activeChargeStatus) || statusInfo.tone === 'confirmed';
-                  const isOrderConfirmed =
-                    order.status !== 'pending_inquiry' &&
-                    order.status !== 'checking_stock' &&
-                    order.status !== 'cancelled';
+                    isOrderPaid(order) ||
+                    isAsaasChargePaid(activeChargeStatus) ||
+                    statusInfo.tone === 'confirmed';
+                  const isOrderConfirmed = isOrderStockConfirmedStatus(order);
                   const canPayOrder =
                     isOrderConfirmed &&
                     !isOrderPaidConfirmed &&

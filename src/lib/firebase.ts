@@ -3950,6 +3950,7 @@ function parseSubOrderDocSnap(docSnap: {
 export interface OrdersPaginationMeta {
   hasMore: boolean;
   oldestMs: number | null;
+  isLiveServerSync: boolean;
 }
 
 export function subscribeOrdersAndSubOrders(
@@ -3969,7 +3970,47 @@ export function subscribeOrdersAndSubOrders(
   let s2: SubOrder[] = [];
   let s3: SubOrder[] = [];
 
+  const readyState = {
+    o1: false,
+    s1: false,
+    o2: !includeReseller,
+    s2: !includeReseller,
+    o3: !includeManufacturer,
+    s3: !includeManufacturer,
+  };
+  const fromCacheState = {
+    o1: true,
+    s1: true,
+    o2: false,
+    s2: false,
+    o3: false,
+    s3: false,
+  };
+  if (includeReseller) {
+    fromCacheState.o2 = true;
+    fromCacheState.s2 = true;
+  }
+  if (includeManufacturer) {
+    fromCacheState.o3 = true;
+    fromCacheState.s3 = true;
+  }
+
   const emit = () => {
+    const allReady =
+      readyState.o1 &&
+      readyState.s1 &&
+      readyState.o2 &&
+      readyState.s2 &&
+      readyState.o3 &&
+      readyState.s3;
+    if (!allReady) return;
+
+    const anyFromCache =
+      fromCacheState.o1 ||
+      fromCacheState.s1 ||
+      (includeReseller && (fromCacheState.o2 || fromCacheState.s2)) ||
+      (includeManufacturer && (fromCacheState.o3 || fromCacheState.s3));
+
     const subMap = new Map<string, SubOrder>();
     for (const s of [...s1, ...s2, ...s3]) {
       subMap.set(s.id, s);
@@ -3992,7 +4033,11 @@ export function subscribeOrdersAndSubOrders(
       o1.length >= pageSize ||
       (includeReseller && o2.length >= pageSize) ||
       (includeManufacturer && o3.length >= pageSize);
-    callback(sortedOrders, { hasMore, oldestMs });
+    callback(sortedOrders, {
+      hasMore,
+      oldestMs,
+      isLiveServerSync: !anyFromCache,
+    });
   };
 
   const unsubs: Array<() => void> = [
@@ -4008,9 +4053,16 @@ export function subscribeOrdersAndSubOrders(
         o1 = s.docs.map((ds) =>
           parseOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
         );
+        readyState.o1 = true;
+        fromCacheState.o1 = Boolean(s.metadata?.fromCache);
         emit();
       },
-      (e) => handleFirestoreError(e, OperationType.LIST, 'orders')
+      (e) => {
+        readyState.o1 = true;
+        fromCacheState.o1 = false;
+        handleFirestoreError(e, OperationType.LIST, 'orders');
+        emit();
+      }
     ),
     subscribeWithIndexFallback(
       query(
@@ -4024,9 +4076,16 @@ export function subscribeOrdersAndSubOrders(
         s1 = s.docs.map((ds) =>
           parseSubOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
         );
+        readyState.s1 = true;
+        fromCacheState.s1 = Boolean(s.metadata?.fromCache);
         emit();
       },
-      (e) => handleFirestoreError(e, OperationType.LIST, 'sub_orders')
+      (e) => {
+        readyState.s1 = true;
+        fromCacheState.s1 = false;
+        handleFirestoreError(e, OperationType.LIST, 'sub_orders');
+        emit();
+      }
     ),
   ];
 
@@ -4044,9 +4103,16 @@ export function subscribeOrdersAndSubOrders(
           o2 = s.docs.map((ds) =>
             parseOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
           );
+          readyState.o2 = true;
+          fromCacheState.o2 = Boolean(s.metadata?.fromCache);
           emit();
         },
-        (e) => handleFirestoreError(e, OperationType.LIST, 'orders')
+        (e) => {
+          readyState.o2 = true;
+          fromCacheState.o2 = false;
+          handleFirestoreError(e, OperationType.LIST, 'orders');
+          emit();
+        }
       ),
       subscribeWithIndexFallback(
         query(
@@ -4060,9 +4126,16 @@ export function subscribeOrdersAndSubOrders(
           s2 = s.docs.map((ds) =>
             parseSubOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
           );
+          readyState.s2 = true;
+          fromCacheState.s2 = Boolean(s.metadata?.fromCache);
           emit();
         },
-        (e) => handleFirestoreError(e, OperationType.LIST, 'sub_orders')
+        (e) => {
+          readyState.s2 = true;
+          fromCacheState.s2 = false;
+          handleFirestoreError(e, OperationType.LIST, 'sub_orders');
+          emit();
+        }
       )
     );
   }
@@ -4085,9 +4158,16 @@ export function subscribeOrdersAndSubOrders(
           o3 = s.docs.map((ds) =>
             parseOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
           );
+          readyState.o3 = true;
+          fromCacheState.o3 = Boolean(s.metadata?.fromCache);
           emit();
         },
-        (e) => handleFirestoreError(e, OperationType.LIST, 'orders')
+        (e) => {
+          readyState.o3 = true;
+          fromCacheState.o3 = false;
+          handleFirestoreError(e, OperationType.LIST, 'orders');
+          emit();
+        }
       ),
       subscribeWithIndexFallback(
         query(
@@ -4101,14 +4181,85 @@ export function subscribeOrdersAndSubOrders(
           s3 = s.docs.map((ds) =>
             parseSubOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
           );
+          readyState.s3 = true;
+          fromCacheState.s3 = Boolean(s.metadata?.fromCache);
           emit();
         },
-        (e) => handleFirestoreError(e, OperationType.LIST, 'sub_orders')
+        (e) => {
+          readyState.s3 = true;
+          fromCacheState.s3 = false;
+          handleFirestoreError(e, OperationType.LIST, 'sub_orders');
+          emit();
+        }
       )
     );
   }
 
   return () => unsubs.forEach((u) => u());
+}
+
+export async function fetchOrderByIdOnce(
+  orderId: string,
+  uid: string
+): Promise<MixedOrder | null> {
+  const cleanOrderId = orderId.trim();
+  if (!cleanOrderId || !uid) return null;
+  try {
+    const orderRef = doc(db, 'orders', cleanOrderId);
+    let snap;
+    try {
+      snap = await getDocFromServer(orderRef);
+    } catch (serverErr) {
+      const code =
+        typeof serverErr === 'object' && serverErr !== null && 'code' in serverErr
+          ? String((serverErr as { code?: unknown }).code || '').toLowerCase()
+          : '';
+      if (code.includes('permission-denied') || code.includes('not-found')) {
+        return null;
+      }
+      snap = await getDoc(orderRef);
+    }
+    if (!snap.exists()) return null;
+    const baseOrder = parseOrderDocSnap({
+      id: snap.id,
+      data: () => snap.data() as Record<string, unknown>,
+    });
+
+    const roleField: 'buyerId' | 'resellerId' | 'factoryId' | null =
+      baseOrder.buyerId === uid
+        ? 'buyerId'
+        : baseOrder.resellerId === uid
+          ? 'resellerId'
+          : baseOrder.factoryIds.includes(uid)
+            ? 'factoryId'
+            : null;
+
+    if (!roleField) return baseOrder;
+
+    const subQ = query(
+      collection(db, 'sub_orders'),
+      where('parentOrderId', '==', cleanOrderId),
+      where(roleField, '==', uid),
+      limit(20)
+    );
+    let subSnap: QuerySnapshot<DocumentData> | null = null;
+    try {
+      subSnap = await getDocsFromServer(subQ);
+    } catch {
+      subSnap = await getDocs(subQ).catch(() => null);
+    }
+    const subOrders = subSnap
+      ? subSnap.docs.map((ds) =>
+          parseSubOrderDocSnap({ id: ds.id, data: () => ds.data() as Record<string, unknown> })
+        )
+      : [];
+    return {
+      ...baseOrder,
+      subOrders,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function fetchOlderOrdersPage(params: {
