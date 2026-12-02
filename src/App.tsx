@@ -364,6 +364,7 @@ import {
   toAsaasChargeModalData,
   type AsaasChargeModalData,
 } from './components/AsaasChargeModal';
+import { OrderDetailsModal } from './components/OrderDetailsModal';
 import {
   ChatThreadView,
   type ActiveChatPeer,
@@ -538,6 +539,7 @@ export default function App() {
   const [products, setProducts] = useState<Product[]>([]);
   const [connections, setConnections] = useState<FactoryConnection[]>([]);
   const [orders, setOrders] = useState<MixedOrder[]>([]);
+  const [inspectedOrderId, setInspectedOrderId] = useState<string | null>(null);
   const [chatOrderModalCharge, setChatOrderModalCharge] =
     useState<AsaasChargeModalData | null>(null);
   const [localCancelledOrders, setLocalCancelledOrders] = useState<
@@ -8530,7 +8532,14 @@ export default function App() {
                       showToast('Chamadas estão disponíveis nas conversas individuais.')
                     }
                     onOpenStorefront={() => {}}
-                    onInspectOrder={() => {}}
+                    onInspectOrder={(orderId) => {
+                      if (orderId && ordersById.has(orderId)) {
+                        setInspectedOrderId(orderId);
+                      } else {
+                        showToast('Não foi possível localizar os detalhes deste pedido.');
+                      }
+                    }}
+                    ordersById={ordersById}
                     isChatMuted={chatPrefs.mutedChatIds.includes(activeGroup.groupId)}
                     isChatFavorite={chatPrefs.favoriteChatIds.includes(activeGroup.groupId)}
                     isChatLocked={chatPrefs.lockedChatIds.includes(activeGroup.groupId)}
@@ -9052,17 +9061,11 @@ export default function App() {
                     }}
                     onStartCall={(type) => void handleStartCall(selectedPeer, type)}
                     onOpenStorefront={() => void openStorefrontByUid(selectedPeer.uid)}
-                    onInspectOrder={() => {
-                      if (profile.commercialMode !== 'buyer') {
-                        setActiveTab('commercial');
-                      } else if (
-                        hasLiveStorefront(
-                          selectedPeer.uid,
-                          selectedPeer.hasStorefront,
-                          directoryByUid.get(selectedPeer.uid)?.commercialBanned
-                        )
-                      ) {
-                        void openStorefrontByUid(selectedPeer.uid, 'orders');
+                    onInspectOrder={(orderId) => {
+                      if (orderId && ordersById.has(orderId)) {
+                        setInspectedOrderId(orderId);
+                      } else {
+                        showToast('Não foi possível localizar os detalhes deste pedido.');
                       }
                     }}
                     ordersById={ordersById}
@@ -10836,6 +10839,14 @@ export default function App() {
           </div>
         </div>
       )}
+      <OrderDetailsModal
+        order={inspectedOrderId ? ordersById.get(inspectedOrderId) ?? null : null}
+        myUid={profile?.uid || ''}
+        onClose={() => setInspectedOrderId(null)}
+        onPayOrder={(order) => handlePayOrderInChat(order)}
+        onRefreshPaymentStatus={handleRefreshOrderPaymentInChat}
+        onConfirmDelivered={handleConfirmOrderDeliveredInChat}
+      />
       <AsaasChargeModal
         isOpen={Boolean(chatOrderModalCharge)}
         data={chatOrderModalCharge}
