@@ -9557,6 +9557,7 @@ export default function App() {
         myAvatarColor={profile.avatarBg}
         contacts={contacts}
         directoryUsers={effectiveDirectoryUsers}
+        blockedUids={chatPrefs.blockedUids}
         onGroupCreated={(groupId, inviteCount) => {
           openGroupDirect(groupId);
           showToast(
@@ -9599,6 +9600,7 @@ export default function App() {
         }}
         contacts={contacts}
         directoryUsers={effectiveDirectoryUsers}
+        blockedUids={chatPrefs.blockedUids}
         onLeftGroup={(groupId) => {
           if (selectedGroupId === groupId) setSelectedGroupId(null);
         }}

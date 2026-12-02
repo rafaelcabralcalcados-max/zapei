@@ -53,6 +53,7 @@ export interface InvitableUserOption {
   name: string;
   subtitle?: string;
   avatarColor?: string;
+  avatarUrl?: string;
 }
 
 function buildInvitableOptions(
@@ -61,28 +62,27 @@ function buildInvitableOptions(
   directoryUsers: PublicDirectoryUser[],
   excludeUids: Set<string> = new Set()
 ): InvitableUserOption[] {
+  const dirByUid = new Map<string, PublicDirectoryUser>();
+  directoryUsers.forEach((u) => {
+    if (u.uid) dirByUid.set(u.uid, u);
+  });
+
+  // Privacidade: exibir APENAS contatos da agenda do próprio usuário que usam o ChatFi
+  // Nunca listar usuários desconhecidos do diretório global do ChatFi ao criar ou convidar para grupos.
   const map = new Map<string, InvitableUserOption>();
   contacts.forEach((c) => {
     if (c.onZapei && c.matchedUid && c.matchedUid !== myUid && !excludeUids.has(c.matchedUid)) {
+      const dir = dirByUid.get(c.matchedUid);
       map.set(c.matchedUid, {
         uid: c.matchedUid,
         name: c.name,
-        subtitle: c.storefrontName || c.phone || 'Contato salvo',
-        avatarColor: c.avatarBg,
+        subtitle: c.phone || c.storefrontName || dir?.virtualLine || 'Contato da sua agenda',
+        avatarColor: c.avatarBg || dir?.avatarColor,
+        avatarUrl: dir?.avatarUrl,
       });
     }
   });
-  directoryUsers.forEach((u) => {
-    if (u.uid && u.uid !== myUid && !excludeUids.has(u.uid) && !map.has(u.uid)) {
-      map.set(u.uid, {
-        uid: u.uid,
-        name: u.displayName,
-        subtitle: u.storefrontName || u.virtualLine || 'Usuário ChatFi',
-        avatarColor: u.avatarColor,
-      });
-    }
-  });
-  return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+  return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
 }
 
 interface CreateGroupModalProps {
@@ -93,6 +93,7 @@ interface CreateGroupModalProps {
   myAvatarColor?: string;
   contacts: Contact[];
   directoryUsers: PublicDirectoryUser[];
+  blockedUids?: string[];
   onGroupCreated: (groupId: string, inviteCount: number) => void;
   onNotify?: (msg: string) => void;
 }
@@ -105,6 +106,7 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
   myAvatarColor,
   contacts,
   directoryUsers,
+  blockedUids = [],
   onGroupCreated,
   onNotify,
 }) => {
@@ -116,9 +118,11 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
+  const blockedUidSet = useMemo(() => new Set(blockedUids), [blockedUids]);
+
   const options = useMemo(
-    () => buildInvitableOptions(myUid, contacts, directoryUsers),
-    [myUid, contacts, directoryUsers]
+    () => buildInvitableOptions(myUid, contacts, directoryUsers, blockedUidSet),
+    [myUid, contacts, directoryUsers, blockedUidSet]
   );
 
   const filteredOptions = useMemo(() => {
@@ -256,7 +260,8 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
           <div>
             <div className="flex items-center justify-between">
               <label className="text-xs font-bold text-slate-700">
-                Convidar pessoas ({selectedUids.length} selecionadas)
+                Convidar da sua agenda ({selectedUids.length}{' '}
+                {selectedUids.length === 1 ? 'selecionado' : 'selecionados'})
               </label>
             </div>
             <div className="relative mt-1.5">
@@ -265,15 +270,17 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
                 type="text"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Buscar contato ou usuário..."
+                placeholder="Buscar na sua agenda de contatos..."
                 className="w-full rounded-xl border border-slate-200 py-2 pl-9 pr-3 text-sm text-slate-900 outline-none focus:border-[#0E7A34]"
               />
             </div>
 
             <div className="mt-2 max-h-48 space-y-1 overflow-y-auto rounded-xl border border-slate-100 p-1.5">
               {filteredOptions.length === 0 ? (
-                <p className="py-4 text-center text-xs text-slate-500">
-                  Nenhum contato disponível encontrado.
+                <p className="px-2 py-4 text-center text-xs text-slate-500">
+                  {searchTerm.trim()
+                    ? 'Nenhum contato da sua agenda corresponde à busca.'
+                    : 'Nenhum contato da sua agenda no ChatFi encontrado. Sincronize a agenda do telefone na aba Contatos para convidar pessoas.'}
                 </p>
               ) : (
                 filteredOptions.map((opt) => {
@@ -288,12 +295,20 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
                       }`}
                     >
                       <div className="flex min-w-0 items-center gap-2.5">
-                        <div
-                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
-                          style={{ backgroundColor: opt.avatarColor || '#0E7A34' }}
-                        >
-                          {getInitials(opt.name)}
-                        </div>
+                        {opt.avatarUrl ? (
+                          <img
+                            src={opt.avatarUrl}
+                            alt={opt.name}
+                            className="h-9 w-9 shrink-0 rounded-full object-cover"
+                          />
+                        ) : (
+                          <div
+                            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
+                            style={{ backgroundColor: opt.avatarColor || '#0E7A34' }}
+                          >
+                            {getInitials(opt.name)}
+                          </div>
+                        )}
                         <div className="min-w-0">
                           <p className="truncate text-sm font-semibold text-slate-900">{opt.name}</p>
                           {opt.subtitle && (
@@ -593,6 +608,7 @@ interface GroupInfoModalProps {
   onToggleMute: () => void;
   contacts: Contact[];
   directoryUsers: PublicDirectoryUser[];
+  blockedUids?: string[];
   onLeftGroup: (groupId: string) => void;
   onDeletedGroup?: (groupId: string) => void;
   onNotify?: (msg: string) => void;
@@ -609,6 +625,7 @@ export const GroupInfoModal: React.FC<GroupInfoModalProps> = ({
   onToggleMute,
   contacts,
   directoryUsers,
+  blockedUids = [],
   onLeftGroup,
   onDeletedGroup,
   onNotify,
@@ -636,14 +653,14 @@ export const GroupInfoModal: React.FC<GroupInfoModalProps> = ({
     setShowInvitePicker(false);
   }, [open, group?.groupId]);
 
-  const memberUidSet = useMemo(
-    () => new Set(group?.memberIds || []),
-    [group?.memberIds]
+  const excludedInviteUidSet = useMemo(
+    () => new Set([...(group?.memberIds || []), ...blockedUids]),
+    [group?.memberIds, blockedUids]
   );
 
   const invitableOptions = useMemo(
-    () => buildInvitableOptions(myUid, contacts, directoryUsers, memberUidSet),
-    [myUid, contacts, directoryUsers, memberUidSet]
+    () => buildInvitableOptions(myUid, contacts, directoryUsers, excludedInviteUidSet),
+    [myUid, contacts, directoryUsers, excludedInviteUidSet]
   );
 
   const filteredInvitable = useMemo(() => {
@@ -1026,19 +1043,21 @@ export const GroupInfoModal: React.FC<GroupInfoModalProps> = ({
             {isAdmin && showInvitePicker && (
               <div className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-3 space-y-2">
                 <p className="text-[11px] font-medium text-emerald-900">
-                  Quem você escolher receberá um convite pendente e só entra após aceitar.
+                  Apenas contatos da sua agenda que usam o ChatFi aparecem aqui. Quem você escolher receberá um convite pendente e só entra após aceitar.
                 </p>
                 <input
                   type="text"
                   value={inviteSearch}
                   onChange={(e) => setInviteSearch(e.target.value)}
-                  placeholder="Buscar contato..."
+                  placeholder="Buscar na sua agenda de contatos..."
                   className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#0E7A34]"
                 />
                 <div className="max-h-40 space-y-1 overflow-y-auto">
                   {filteredInvitable.length === 0 ? (
-                    <p className="py-3 text-center text-xs text-slate-500">
-                      Todos os contatos disponíveis já participam ou não foram encontrados.
+                    <p className="px-2 py-3 text-center text-xs text-slate-500">
+                      {inviteSearch.trim()
+                        ? 'Nenhum contato da sua agenda corresponde à busca.'
+                        : 'Nenhum outro contato da sua agenda no ChatFi disponível para convidar.'}
                     </p>
                   ) : (
                     filteredInvitable.map((opt) => {
@@ -1054,15 +1073,31 @@ export const GroupInfoModal: React.FC<GroupInfoModalProps> = ({
                                 : [...prev, opt.uid]
                             )
                           }
-                          className={`flex min-h-[40px] w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left ${
+                          className={`flex min-h-[40px] w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left ${
                             selected ? 'bg-emerald-100/70' : 'bg-white hover:bg-slate-50'
                           }`}
                         >
-                          <div className="min-w-0">
-                            <p className="truncate text-xs font-bold text-slate-900">{opt.name}</p>
-                            {opt.subtitle && (
-                              <p className="truncate text-[10px] text-slate-500">{opt.subtitle}</p>
+                          <div className="flex min-w-0 items-center gap-2">
+                            {opt.avatarUrl ? (
+                              <img
+                                src={opt.avatarUrl}
+                                alt={opt.name}
+                                className="h-7 w-7 shrink-0 rounded-full object-cover"
+                              />
+                            ) : (
+                              <div
+                                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-white"
+                                style={{ backgroundColor: opt.avatarColor || '#0E7A34' }}
+                              >
+                                {getInitials(opt.name)}
+                              </div>
                             )}
+                            <div className="min-w-0">
+                              <p className="truncate text-xs font-bold text-slate-900">{opt.name}</p>
+                              {opt.subtitle && (
+                                <p className="truncate text-[10px] text-slate-500">{opt.subtitle}</p>
+                              )}
+                            </div>
                           </div>
                           {selected && <Check className="h-4 w-4 shrink-0 text-[#0E7A34]" />}
                         </button>
