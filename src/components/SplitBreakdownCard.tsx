@@ -186,13 +186,9 @@ export const SplitBreakdownCard: React.FC<SplitBreakdownCardProps> = ({
         <div className="py-2">
           <div className="flex items-center justify-between gap-2">
             <span className="font-medium text-slate-700">
-              Taxa da plataforma ChatFi (
-              {breakdown.minimumRuleApplied
-                ? breakdown.paymentMethod === 'pix'
-                  ? 'piso bruto R$ 6,99'
-                  : 'mínimo R$ 5,00'
-                : '5%'}
-              )
+              {breakdown.paymentMethod === 'pix'
+                ? 'Taxa ChatFi (5%) + Tarifa Pix Asaas'
+                : 'Taxa da plataforma ChatFi (5%)'}
             </span>
             <span className="font-mono font-bold text-slate-900 tabular-nums">
               +{formatBRL(breakdown.platformGrossFee)}
@@ -200,8 +196,8 @@ export const SplitBreakdownCard: React.FC<SplitBreakdownCardProps> = ({
           </div>
           <p className="mt-0.5 text-[10px] text-slate-500">
             {breakdown.paymentMethod === 'pix'
-              ? `Acrescida ao comprador · Líquido ChatFi: ${formatBRL(breakdown.platformNetFee)} + Tarifa Pix Asaas: ${formatBRL(breakdown.gatewayFee)}`
-              : `Acrescida ao comprador · Líquido ChatFi preservado: ${formatBRL(breakdown.platformNetFee)} (${breakdown.effectivePlatformRatePct.toFixed(2)}% sobre base)`}
+              ? `Já embutido no preço exibido na vitrine · Líquido ChatFi (5%): ${formatBRL(breakdown.platformNetFee)} + Pix Asaas: ${formatBRL(breakdown.gatewayFee)}`
+              : `Líquido ChatFi (5%): ${formatBRL(breakdown.platformNetFee)} (${breakdown.effectivePlatformRatePct.toFixed(2)}% sobre base)`}
           </p>
         </div>
 

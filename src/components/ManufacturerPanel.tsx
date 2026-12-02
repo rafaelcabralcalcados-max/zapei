@@ -2543,28 +2543,13 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                             isDirectManufacturerSale: true,
                           });
                           return (
-                            <div
-                              className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-mono tabular-nums ${
-                                pixPreview.belowPixMinThreshold
-                                  ? 'border-amber-200 bg-amber-50 text-amber-900'
-                                  : 'border-slate-200 bg-slate-50 text-slate-600'
-                              }`}
-                            >
-                              {pixPreview.belowPixMinThreshold ? (
-                                <>
-                                  Você recebe: <strong>{formatBRL(pixPreview.factoryNetTotal)}</strong>{' '}
-                                  · Total Pix comprador:{' '}
-                                  <strong>{formatBRL(pixPreview.buyerChargedTotal)}</strong> (+taxa
-                                  mínima {formatBRL(pixPreview.platformGrossFee)})
-                                </>
-                              ) : (
-                                <>
-                                  Você recebe (venda direta Pix):{' '}
-                                  <strong>{formatBRL(pixPreview.factoryNetTotal)}</strong> · Total Pix
-                                  comprador: <strong>{formatBRL(pixPreview.buyerChargedTotal)}</strong>{' '}
-                                  (+taxa ChatFi {formatBRL(pixPreview.platformGrossFee)})
-                                </>
-                              )}
+                            <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-mono text-slate-600 tabular-nums">
+                              Você recebe: <strong>{formatBRL(pixPreview.factoryNetTotal)}</strong>{' '}
+                              · Preço na vitrine (Pix):{' '}
+                              <strong className="text-[#0E7A34]">
+                                {formatBRL(pixPreview.buyerChargedTotal)}
+                              </strong>{' '}
+                              (5% ChatFi + R$ 1,99 Asaas já inclusos)
                             </div>
                           );
                         })()}

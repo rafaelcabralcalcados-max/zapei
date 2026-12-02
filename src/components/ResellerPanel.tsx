@@ -89,7 +89,10 @@ import {
   resolveProductUnitType,
   updateConnectionCategoryMargin,
 } from '../lib/categories';
-import { calculateOrderSplit } from '../lib/splitCalculator';
+import {
+  calculateOrderSplit,
+  computeBuyerDisplayPrice,
+} from '../lib/splitCalculator';
 import {
   AsaasChargeModal,
   toAsaasChargeModalData,
@@ -444,10 +447,11 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
         const margin =
           resolveMarginForProduct(conn.margins, product.category) ??
           ({ mode: 'percent', value: 0 } as CategoryMargin);
+        const sellerBase = computeResellerPrice(product.factoryPrice, margin);
         items.push({
           product,
           connection: conn,
-          resellerPrice: computeResellerPrice(product.factoryPrice, margin),
+          resellerPrice: computeBuyerDisplayPrice(sellerBase),
         });
       }
     }
@@ -1387,7 +1391,8 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
                 const margin =
                   resolveMarginForProduct(connection.margins, product.category) ??
                   getCategoryDefinition(product.category).defaultMargin;
-                const publicPrice = computeResellerPrice(product.factoryPrice, margin);
+                const sellerBasePrice = computeResellerPrice(product.factoryPrice, margin);
+                const publicPrice = computeBuyerDisplayPrice(sellerBasePrice);
                 const qty = resolveProductQuantityPerPack(product);
                 const unitType = resolveProductUnitType(product);
                 const unitSuffix = formatUnitSuffix(unitType);

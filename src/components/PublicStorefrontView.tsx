@@ -86,7 +86,11 @@ import {
   formatBRL,
   getTotalPairsFromGrade,
 } from '../lib/gradeParser';
-import { calculateOrderSplit } from '../lib/splitCalculator';
+import {
+  calculateOrderSplit,
+  computeBuyerDisplayPrice,
+  roundBRL,
+} from '../lib/splitCalculator';
 import {
   AsaasChargeModal,
   toAsaasChargeModalData,
@@ -131,6 +135,7 @@ export interface PublicStorefrontOwner {
 export interface CatalogListing {
   product: Product;
   publicPrice: number;
+  buyerDisplayPrice: number;
   factoryPrice: number;
   lotGroupKey: string;
   lotLabel: string;
@@ -392,6 +397,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         result.push({
           product: p,
           publicPrice: p.factoryPrice,
+          buyerDisplayPrice: computeBuyerDisplayPrice(p.factoryPrice),
           factoryPrice: p.factoryPrice,
           lotGroupKey: owner.uid,
           lotLabel: ownLotLabel,
@@ -430,9 +436,11 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         const margin =
           resolveMarginForProduct(conn.margins, p.category) ??
           getCategoryDefinition(p.category).defaultMargin;
+        const sellerBasePrice = computeResellerPrice(p.factoryPrice, margin);
         result.push({
           product: p,
-          publicPrice: computeResellerPrice(p.factoryPrice, margin),
+          publicPrice: sellerBasePrice,
+          buyerDisplayPrice: computeBuyerDisplayPrice(sellerBasePrice),
           factoryPrice: p.factoryPrice,
           lotGroupKey: conn.factoryId,
           lotLabel,
@@ -582,6 +590,21 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   const totalCartBoxes = cart.reduce((acc, i) => acc + i.boxes, 0);
   const grandTotalBuyer = groupedCart.reduce((acc, g) => acc + g.buyerSubtotal, 0);
   const grandTotalFactory = groupedCart.reduce((acc, g) => acc + g.factoryCost, 0);
+  const grandTotalCatalogDisplay = useMemo(
+    () =>
+      roundBRL(
+        groupedCart.reduce(
+          (acc, g) =>
+            acc +
+            g.items.reduce(
+              (sum, { listing, boxes }) => sum + listing.buyerDisplayPrice * boxes,
+              0
+            ),
+          0
+        )
+      ),
+    [groupedCart]
+  );
 
   const isCartDirectManufacturerOnly = useMemo(
     () =>
@@ -921,7 +944,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                     const unitType = resolveProductUnitType(listing.product);
                     const unitSuffix = formatUnitSuffix(unitType);
                     const unitPublicPrice = computeUnitPriceFromTotal(
-                      listing.publicPrice,
+                      listing.buyerDisplayPrice,
                       qty
                     );
                     const unitOriginalPrice = computeAnchoredOriginalPrice(
@@ -929,7 +952,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                       anchorDiscountPct
                     );
                     const packOriginalPrice = computeAnchoredOriginalPrice(
-                      listing.publicPrice,
+                      listing.buyerDisplayPrice,
                       anchorDiscountPct
                     );
                     const packLabel = resolveProductPackLabel(listing.product);
@@ -1039,12 +1062,12 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                                             {formatBRL(packOriginalPrice)}
                                           </span>
                                           <strong className="text-slate-700">
-                                            {formatBRL(listing.publicPrice)}
+                                            {formatBRL(listing.buyerDisplayPrice)}
                                           </strong>
                                         </>
                                       ) : (
                                         <strong className="text-slate-700">
-                                          {formatBRL(listing.publicPrice)}
+                                          {formatBRL(listing.buyerDisplayPrice)}
                                         </strong>
                                       )}
                                     </div>
@@ -1062,12 +1085,12 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                                           </span>
                                         </div>
                                         <span className="font-mono text-base font-bold text-[#0E7A34] tabular-nums">
-                                          Por {formatBRL(listing.publicPrice)}
+                                          Por {formatBRL(listing.buyerDisplayPrice)}
                                         </span>
                                       </>
                                     ) : (
                                       <span className="font-mono text-base font-bold text-[#0E7A34] tabular-nums">
-                                        {formatBRL(listing.publicPrice)}
+                                        {formatBRL(listing.buyerDisplayPrice)}
                                       </span>
                                     )}
                                     {!singleAsset && unitType === 'par' && (
@@ -1310,7 +1333,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                           const unitType = resolveProductUnitType(listing.product);
                           const unitSuffix = formatUnitSuffix(unitType);
                           const unitPublicPrice = computeUnitPriceFromTotal(
-                            listing.publicPrice,
+                            listing.buyerDisplayPrice,
                             qty
                           );
                           const packSummary = formatPackSummaryLabel({
@@ -1336,7 +1359,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                                   <p className="font-mono text-xs text-slate-600 tabular-nums">
                                     {boxes} × {qty > 1 ? packSummary : '1 unid.'} ·{' '}
                                     <strong className="text-[#0E7A34]">
-                                      {formatBRL(listing.publicPrice)}
+                                      {formatBRL(listing.buyerDisplayPrice)}
                                     </strong>
                                     {qty > 1 && (
                                       <span className="text-slate-400">
@@ -1624,35 +1647,53 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                   <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-2">
                     <div className="flex items-center justify-between text-xs text-slate-500">
                       <span>
-                        Subtotal dos produtos ({totalCartBoxes}{' '}
-                        {totalCartBoxes === 1 ? 'item' : 'itens'})
+                        Produtos na vitrine ({totalCartBoxes}{' '}
+                        {totalCartBoxes === 1 ? 'item · taxas Pix já inclusas' : 'itens'})
                       </span>
                       <span className="font-mono font-semibold text-slate-700 tabular-nums">
-                        {formatBRL(grandTotalBuyer)}
+                        {formatBRL(grandTotalCatalogDisplay)}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between text-xs text-slate-500">
-                      <span>
-                        Taxa da plataforma ChatFi (
-                        {cartBreakdown.minimumRuleApplied
-                          ? paymentMethod === 'pix'
-                            ? 'mínima Pix'
-                            : 'mínima'
-                          : '5%'}
-                        )
-                      </span>
-                      <span className="font-mono font-semibold text-slate-700 tabular-nums">
-                        +{formatBRL(cartBreakdown.platformGrossFee)}
-                      </span>
-                    </div>
-                    {paymentMethod === 'credit_card' && cartBreakdown.cardFeePassedToBuyer > 0 && (
-                      <div className="flex items-center justify-between text-xs text-slate-500">
-                        <span>Taxas e parcelamento do cartão</span>
-                        <span className="font-mono font-semibold text-[#F97316] tabular-nums">
-                          +{formatBRL(cartBreakdown.cardFeePassedToBuyer)}
-                        </span>
-                      </div>
-                    )}
+                    {paymentMethod === 'pix' &&
+                      roundBRL(grandTotalCatalogDisplay - cartBreakdown.buyerChargedTotal) >= 0.01 && (
+                        <div className="flex items-center justify-between text-xs text-[#0E7A34]">
+                          <span>Economia na taxa Pix única (compra conjunta)</span>
+                          <span className="font-mono font-semibold tabular-nums">
+                            -
+                            {formatBRL(
+                              roundBRL(grandTotalCatalogDisplay - cartBreakdown.buyerChargedTotal)
+                            )}
+                          </span>
+                        </div>
+                      )}
+                    {paymentMethod === 'credit_card' &&
+                      Math.abs(
+                        roundBRL(cartBreakdown.buyerChargedTotal - grandTotalCatalogDisplay)
+                      ) >= 0.01 && (
+                        <div className="flex items-center justify-between text-xs text-slate-500">
+                          <span>
+                            {cartBreakdown.buyerChargedTotal > grandTotalCatalogDisplay
+                              ? 'Diferença de taxas/parcelamento no cartão'
+                              : 'Economia no pagamento com cartão'}
+                          </span>
+                          <span
+                            className={`font-mono font-semibold tabular-nums ${
+                              cartBreakdown.buyerChargedTotal > grandTotalCatalogDisplay
+                                ? 'text-[#F97316]'
+                                : 'text-[#0E7A34]'
+                            }`}
+                          >
+                            {cartBreakdown.buyerChargedTotal > grandTotalCatalogDisplay ? '+' : '-'}
+                            {formatBRL(
+                              Math.abs(
+                                roundBRL(
+                                  cartBreakdown.buyerChargedTotal - grandTotalCatalogDisplay
+                                )
+                              )
+                            )}
+                          </span>
+                        </div>
+                      )}
                     <div className="flex items-center justify-between border-t border-slate-100 pt-2">
                       <span className="text-sm font-bold text-slate-900">
                         Total Final a Pagar
@@ -2620,7 +2661,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         const detailUnitType = resolveProductUnitType(detailListing.product);
         const detailUnitSuffix = formatUnitSuffix(detailUnitType);
         const detailUnitPublic = computeUnitPriceFromTotal(
-          detailListing.publicPrice,
+          detailListing.buyerDisplayPrice,
           detailQty
         );
         const detailUnitOriginal = computeAnchoredOriginalPrice(
@@ -2628,7 +2669,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
           anchorDiscountPct
         );
         const detailPackOriginal = computeAnchoredOriginalPrice(
-          detailListing.publicPrice,
+          detailListing.buyerDisplayPrice,
           anchorDiscountPct
         );
         const detailPackLabel = resolveProductPackLabel(detailListing.product);
@@ -2830,12 +2871,12 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                                 {formatBRL(detailPackOriginal)}
                               </span>
                               <strong className="text-slate-800">
-                                {formatBRL(detailListing.publicPrice)}
+                                {formatBRL(detailListing.buyerDisplayPrice)}
                               </strong>
                             </>
                           ) : (
                             <strong className="text-slate-800">
-                              {formatBRL(detailListing.publicPrice)}
+                              {formatBRL(detailListing.buyerDisplayPrice)}
                             </strong>
                           )}
                         </div>
@@ -2853,12 +2894,12 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                               </span>
                             </div>
                             <span className="block font-mono text-2xl font-extrabold text-[#0E7A34] tabular-nums">
-                              Por {formatBRL(detailListing.publicPrice)}
+                              Por {formatBRL(detailListing.buyerDisplayPrice)}
                             </span>
                           </div>
                         ) : (
                           <span className="block font-mono text-2xl font-extrabold text-[#0E7A34] tabular-nums">
-                            {formatBRL(detailListing.publicPrice)}
+                            {formatBRL(detailListing.buyerDisplayPrice)}
                           </span>
                         )}
                         {!detailSingleAsset && detailUnitType === 'par' && (
@@ -2963,8 +3004,8 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                       className="h-12 w-full rounded-xl bg-[#0E7A34] text-sm font-semibold text-white transition hover:bg-[#0B5D27]"
                     >
                       {detailQty > 1
-                        ? `Adicionar ${detailPackLabel} ao Pedido · ${formatBRL(detailListing.publicPrice)}`
-                        : `Adicionar ao Pedido · ${formatBRL(detailListing.publicPrice)}`}
+                        ? `Adicionar ${detailPackLabel} ao Pedido · ${formatBRL(detailListing.buyerDisplayPrice)}`
+                        : `Adicionar ao Pedido · ${formatBRL(detailListing.buyerDisplayPrice)}`}
                     </button>
                   )}
                 </div>

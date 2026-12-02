@@ -1,4 +1,4 @@
-import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -1096,7 +1096,10 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   const activePrintCleanupRef = useRef<(() => void) | null>(null);
   const isNearBottomRef = useRef<boolean>(true);
   const programmaticScrollUntilRef = useRef<number>(0);
-  const lastPeerUidRef = useRef<string | null>(null);
+  const initialPinUntilRef = useRef<number>(0);
+  const userManuallyScrolledRef = useRef<boolean>(false);
+  const lastScrollTopRef = useRef<number>(0);
+  const lastChatKeyRef = useRef<string | null>(null);
   const prevMessageCountRef = useRef<number>(0);
   const prevLastMsgIdRef = useRef<string | null>(null);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
@@ -1266,77 +1269,159 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     return () => window.removeEventListener('focus', handleFocusBack);
   }, [nativeVideoCaptureActive]);
 
-  const scrollToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
+  const snapToBottomImmediate = useCallback(() => {
     const container = messagesContainerRef.current;
     isNearBottomRef.current = true;
-    programmaticScrollUntilRef.current = behavior === 'smooth' ? Date.now() + 650 : 0;
+    programmaticScrollUntilRef.current = Date.now() + 260;
     setShowScrollToBottom(false);
     setPendingNewMessagesCount(0);
     if (container) {
-      container.scrollTo({
-        top: container.scrollHeight,
-        behavior,
-      });
+      container.scrollTop = container.scrollHeight;
+      lastScrollTopRef.current = container.scrollTop;
     } else {
-      endRef.current?.scrollIntoView({ behavior });
+      endRef.current?.scrollIntoView({ behavior: 'auto' });
     }
   }, []);
+
+  const scrollToBottom = useCallback(
+    (behavior: ScrollBehavior = 'smooth') => {
+      userManuallyScrolledRef.current = false;
+      if (behavior === 'auto') {
+        snapToBottomImmediate();
+        return;
+      }
+      const container = messagesContainerRef.current;
+      isNearBottomRef.current = true;
+      programmaticScrollUntilRef.current = Date.now() + 650;
+      setShowScrollToBottom(false);
+      setPendingNewMessagesCount(0);
+      if (container) {
+        container.scrollTo({
+          top: container.scrollHeight,
+          behavior: 'smooth',
+        });
+      } else {
+        endRef.current?.scrollIntoView({ behavior: 'smooth' });
+      }
+    },
+    [snapToBottomImmediate]
+  );
 
   const handleMessagesScroll = useCallback(() => {
     const el = messagesContainerRef.current;
     if (!el) return;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const currentTop = el.scrollTop;
+    const prevTop = lastScrollTopRef.current;
+    lastScrollTopRef.current = currentTop;
+
+    const distanceFromBottom = el.scrollHeight - currentTop - el.clientHeight;
     const nearBottom = distanceFromBottom <= 100;
     if (nearBottom) {
       programmaticScrollUntilRef.current = 0;
       isNearBottomRef.current = true;
+      userManuallyScrolledRef.current = false;
       setShowScrollToBottom(false);
       setPendingNewMessagesCount(0);
       return;
     }
-    if (Date.now() < programmaticScrollUntilRef.current) {
+
+    const now = Date.now();
+    // During initial chat-open pin or programmatic scroll, ignore layout-growth scroll drift
+    // unless the user actively scrolled upward.
+    if (now < programmaticScrollUntilRef.current || now < initialPinUntilRef.current) {
+      if (currentTop < prevTop - 8) {
+        programmaticScrollUntilRef.current = 0;
+        initialPinUntilRef.current = 0;
+        userManuallyScrolledRef.current = true;
+        isNearBottomRef.current = false;
+        setShowScrollToBottom(true);
+        return;
+      }
+      el.scrollTop = el.scrollHeight;
+      lastScrollTopRef.current = el.scrollTop;
       return;
     }
+
+    // If scrollHeight grew (e.g., async media/messages) while user was already pinned at bottom
+    // without scrolling up, keep pinned to the newest message.
+    if (isNearBottomRef.current && !userManuallyScrolledRef.current && currentTop >= prevTop - 2) {
+      el.scrollTop = el.scrollHeight;
+      lastScrollTopRef.current = el.scrollTop;
+      return;
+    }
+
+    userManuallyScrolledRef.current = true;
     isNearBottomRef.current = false;
     setShowScrollToBottom(true);
   }, []);
 
   const cancelProgrammaticScroll = useCallback(() => {
     programmaticScrollUntilRef.current = 0;
+    initialPinUntilRef.current = 0;
   }, []);
 
-  // Keep bottom pinned when media/cards finish sizing while user is already at the bottom
+  // Keep bottom pinned when media/cards/viewport finish sizing while user is at the bottom
+  // or during the initial chat-open load window (before any manual scroll up).
   useEffect(() => {
     const contentEl = messagesContentRef.current;
-    if (!contentEl || typeof ResizeObserver === 'undefined') return undefined;
-    const observer = new ResizeObserver(() => {
-      if (!isNearBottomRef.current) return;
-      const container = messagesContainerRef.current;
-      if (!container) return;
-      container.scrollTop = container.scrollHeight;
-    });
-    observer.observe(contentEl);
-    return () => observer.disconnect();
-  }, [peer.uid]);
+    const containerEl = messagesContainerRef.current;
+    if (!contentEl || !containerEl) return undefined;
 
-  useEffect(() => {
+    const pinIfAllowed = () => {
+      if (userManuallyScrolledRef.current) return;
+      if (!isNearBottomRef.current && Date.now() >= initialPinUntilRef.current) return;
+      containerEl.scrollTop = containerEl.scrollHeight;
+      lastScrollTopRef.current = containerEl.scrollTop;
+    };
+
+    const observer =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(pinIfAllowed) : null;
+    observer?.observe(contentEl);
+    observer?.observe(containerEl);
+
+    contentEl.addEventListener('load', pinIfAllowed, true);
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    vv?.addEventListener('resize', pinIfAllowed);
+
+    return () => {
+      observer?.disconnect();
+      contentEl.removeEventListener('load', pinIfAllowed, true);
+      vv?.removeEventListener('resize', pinIfAllowed);
+    };
+  }, [activeChatId]);
+
+  useLayoutEffect(() => {
     const count = renderedMessages.length;
     const lastMsg = count > 0 ? renderedMessages[count - 1] : null;
     const lastMsgId = lastMsg ? lastMsg.id : null;
-    const peerChanged = lastPeerUidRef.current !== peer.uid;
+    const chatChanged = lastChatKeyRef.current !== activeChatId;
 
-    if (peerChanged) {
-      lastPeerUidRef.current = peer.uid;
+    if (chatChanged) {
+      lastChatKeyRef.current = activeChatId;
       prevMessageCountRef.current = count;
       prevLastMsgIdRef.current = lastMsgId;
+      userManuallyScrolledRef.current = false;
       isNearBottomRef.current = true;
-      programmaticScrollUntilRef.current = 0;
+      initialPinUntilRef.current = Date.now() + 1500;
       setShowScrollToBottom(false);
       setPendingNewMessagesCount(0);
+
+      // Snap synchronously before browser paint so the chat never opens at the top or middle
+      snapToBottomImmediate();
       const rafId = window.requestAnimationFrame(() => {
-        scrollToBottom('auto');
+        if (!userManuallyScrolledRef.current) {
+          snapToBottomImmediate();
+        }
       });
-      return () => window.cancelAnimationFrame(rafId);
+      const settleTimer = window.setTimeout(() => {
+        if (!userManuallyScrolledRef.current) {
+          snapToBottomImmediate();
+        }
+      }, 140);
+      return () => {
+        window.cancelAnimationFrame(rafId);
+        window.clearTimeout(settleTimer);
+      };
     }
 
     const prevCount = prevMessageCountRef.current;
@@ -1350,10 +1435,22 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
 
     const wasEmpty = prevCount === 0;
     const sentByMe = Boolean(lastMsg && lastMsg.senderId === myUid);
+    const inInitialOpenWindow =
+      !userManuallyScrolledRef.current && Date.now() < initialPinUntilRef.current;
 
-    if (wasEmpty || sentByMe || isNearBottomRef.current) {
+    if (wasEmpty || inInitialOpenWindow) {
+      snapToBottomImmediate();
       const rafId = window.requestAnimationFrame(() => {
-        scrollToBottom(wasEmpty ? 'auto' : 'smooth');
+        if (!userManuallyScrolledRef.current) {
+          snapToBottomImmediate();
+        }
+      });
+      return () => window.cancelAnimationFrame(rafId);
+    }
+
+    if (sentByMe || isNearBottomRef.current) {
+      const rafId = window.requestAnimationFrame(() => {
+        scrollToBottom('smooth');
       });
       return () => window.cancelAnimationFrame(rafId);
     }
@@ -1368,7 +1465,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     }
     setShowScrollToBottom(true);
     return undefined;
-  }, [renderedMessages, peer.uid, myUid, scrollToBottom]);
+  }, [renderedMessages, activeChatId, myUid, snapToBottomImmediate, scrollToBottom]);
 
   useEffect(() => {
     setReplyingTo(null);
@@ -2414,6 +2511,10 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       }
     }
     if (!matchedMsg) return;
+    initialPinUntilRef.current = 0;
+    programmaticScrollUntilRef.current = 0;
+    userManuallyScrolledRef.current = true;
+    isNearBottomRef.current = false;
     if (typeof document !== 'undefined') {
       const escaped =
         typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
@@ -4220,7 +4321,8 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
           onScroll={handleMessagesScroll}
           onWheel={cancelProgrammaticScroll}
           onTouchStart={cancelProgrammaticScroll}
-          className="chatfi-chat-wallpaper flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2.5 py-3.5 sm:px-5"
+          onPointerDown={cancelProgrammaticScroll}
+          className="chatfi-chat-wallpaper flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2.5 py-3.5 sm:px-5 [overflow-anchor:none]"
         >
           <div ref={messagesContentRef} className="space-y-2.5">
             {renderedMessages.length === 0 ? (

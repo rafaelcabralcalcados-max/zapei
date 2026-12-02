@@ -8,20 +8,19 @@ import type {
 /**
  * ChatFi Payment Split & Asaas Fee Constants
  *
- * 1) Platform commission: 5% over total order value.
- *    Minimum guaranteed net return for ChatFi: R$ 5.00.
- *    On Pix: automatically adds Asaas gateway fee (R$ 1.99),
- *    resulting in a gross floor of R$ 6.99 for orders below R$ 139.80.
- * 2) Credit Card (1x..12x): passes all card processing MDR + fixed fee + installment
- *    interest 100% through to the final buyer via gross-up, preserving the net
- *    amounts for Manufacturer, Reseller, and ChatFi's 5% (min R$ 5.00).
+ * 1) Platform commission: 5% over seller base total (anunciante + margem do revendedor).
+ *    On Pix: adds Asaas Pix gateway fee (R$ 1,99) — already embedded in the buyer's
+ *    storefront display price so the buyer sees the exact Pix total before checkout.
+ *    Example: R$ 5,00 (anunciante) + 5% revendedor = R$ 5,25 -> + 5% ChatFi (R$ 0,26) = R$ 5,51 -> + R$ 1,99 Asaas = R$ 7,50.
+ * 2) Credit Card (1x..12x): adds 5% ChatFi + card processing MDR + R$ 0,49 fixed fee + installment
+ *    interest so Manufacturer, Reseller, and ChatFi receive their net shares intact.
  */
 export const CHATFI_COMMISSION_RATE = 0.05;
-export const CHATFI_MIN_NET_BRL = 5.0;
+export const CHATFI_MIN_NET_BRL = 0;
 export const PIX_GATEWAY_FEE_BRL = 1.99;
-export const PIX_MIN_GROSS_BRL = 6.99;
-export const MINIMUM_FEE_THRESHOLD_BRL = 139.8;
-export const CARD_MIN_THRESHOLD_BRL = 100.0;
+export const PIX_MIN_GROSS_BRL = PIX_GATEWAY_FEE_BRL;
+export const MINIMUM_FEE_THRESHOLD_BRL = 0;
+export const CARD_MIN_THRESHOLD_BRL = 0;
 
 export const CARD_FIXED_FEE_BRL = 0.49;
 export const CARD_INSTALLMENT_MONTHLY_RATE = 0.0149;
@@ -29,6 +28,17 @@ export const CARD_INSTALLMENT_MONTHLY_RATE = 0.0149;
 export function roundBRL(value: number): number {
   if (!Number.isFinite(value)) return 0;
   return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+/**
+ * Final all-in Pix price displayed to the buyer directly on the storefront:
+ * sellerBasePrice + 5% ChatFi + R$ 1,99 Asaas Pix.
+ */
+export function computeBuyerDisplayPrice(sellerBasePrice: number): number {
+  const base = roundBRL(Math.max(0, sellerBasePrice));
+  if (base <= 0) return 0;
+  const chatfiFee = roundBRL(base * CHATFI_COMMISSION_RATE);
+  return roundBRL(base + chatfiFee + PIX_GATEWAY_FEE_BRL);
 }
 
 export function getAsaasCreditCardRates(rawInstallments: number): {
@@ -83,7 +93,7 @@ export function calculateOrderSplit(input: CalculateSplitInput): OrderSplitBreak
     (orderTotal > 0 && Math.abs(orderTotal - factoryCostTotal) < 0.01);
 
   const rawCommission85 = roundBRL(orderTotal * CHATFI_COMMISSION_RATE);
-  const belowPixMinThreshold = orderTotal > 0 && orderTotal < MINIMUM_FEE_THRESHOLD_BRL;
+  const belowPixMinThreshold = false;
 
   const factoryNetTotal = orderTotal > 0 ? factoryCostTotal : 0;
   const resellerNetTotal =
@@ -95,25 +105,21 @@ export function calculateOrderSplit(input: CalculateSplitInput): OrderSplitBreak
   let gatewayFee = 0;
   let platformGrossFee = 0;
   let platformNetFee = 0;
-  let minimumRuleApplied = false;
+  const minimumRuleApplied = false;
   let buyerChargedTotal = distributableToSellers;
   let cardFeePassedToBuyer = 0;
 
   if (orderTotal > 0) {
     if (paymentMethod === 'pix') {
       gatewayFee = PIX_GATEWAY_FEE_BRL;
-      minimumRuleApplied = belowPixMinThreshold;
-      platformGrossFee = minimumRuleApplied
-        ? PIX_MIN_GROSS_BRL
-        : roundBRL(Math.max(PIX_MIN_GROSS_BRL, rawCommission85));
-      platformNetFee = roundBRL(Math.max(0, platformGrossFee - gatewayFee));
+      platformNetFee = rawCommission85;
+      platformGrossFee = roundBRL(platformNetFee + gatewayFee);
       buyerChargedTotal = roundBRL(distributableToSellers + platformGrossFee);
       cardFeePassedToBuyer = 0;
     } else {
-      minimumRuleApplied = rawCommission85 < CHATFI_MIN_NET_BRL;
-      platformNetFee = roundBRL(Math.max(CHATFI_MIN_NET_BRL, rawCommission85));
+      platformNetFee = rawCommission85;
       platformGrossFee = platformNetFee;
-      // Gross-up over (sellers net + ChatFi fee) so after Asaas deducts MDR + installment
+      // Gross-up over (sellers net + 5% ChatFi fee) so after Asaas deducts MDR + installment
       // interest + fixed R$ 0.49, Manufacturer, Reseller, and ChatFi receive 100% intact.
       const netBeforeCard = roundBRL(distributableToSellers + platformGrossFee);
       buyerChargedTotal = roundBRL(
