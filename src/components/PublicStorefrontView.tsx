@@ -1694,7 +1694,9 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                     order.status !== 'cancelled' &&
                     order.status !== 'completed';
                   const canBuyerCancel =
-                    Boolean(onCancelOrder) && canCancelUnpaidOrder(order);
+                    Boolean(onCancelOrder) &&
+                    !isOrderPaidConfirmed &&
+                    canCancelUnpaidOrder(order);
                   const reservationDeadlineMs = getOrderReservationDeadlineMs(order);
                   const reservationStatus = formatReservationRemaining(
                     reservationDeadlineMs,

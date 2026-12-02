@@ -504,9 +504,27 @@ export async function cancelOrderAndReleaseStock(
 
   const data = (await res.json().catch(() => ({}))) as Partial<CancelOrderResult> & {
     error?: string;
+    alreadyPaid?: boolean;
+    chargeId?: string;
+    asaasStatus?: string;
+    errorCode?: string;
   };
   if (!res.ok) {
-    throw new Error(data.error || `Falha ao cancelar pedido (${res.status}).`);
+    const err = new Error(
+      data.error || `Falha ao cancelar pedido (${res.status}).`
+    ) as Error & {
+      status?: number;
+      alreadyPaid?: boolean;
+      chargeId?: string;
+      asaasStatus?: string;
+      errorCode?: string;
+    };
+    err.status = res.status;
+    err.alreadyPaid = Boolean(data.alreadyPaid);
+    err.chargeId = data.chargeId;
+    err.asaasStatus = data.asaasStatus;
+    err.errorCode = data.errorCode;
+    throw err;
   }
   return data as CancelOrderResult;
 }
@@ -527,10 +545,46 @@ export function isAsaasChargePaid(rawStatus?: string): boolean {
 }
 
 export function isOrderPaid(
-  order: { asaasChargeStatus?: string; status?: string },
+  order: {
+    asaasChargeStatus?: string;
+    status?: string;
+    resellerShareReleaseStatus?: string;
+    shippingReceiptUrl?: string;
+    factoryShippingReceiptUrl?: string;
+    subOrders?: Array<{ status?: string; shippingReceiptUrl?: string }>;
+  },
   payments?: Array<{ orderId: string; status: string; asaasChargeStatus?: string }>
 ): boolean {
   if (isAsaasChargePaid(order.asaasChargeStatus)) return true;
+  if (
+    order.status === 'logistics_sent' ||
+    order.status === 'dispatched' ||
+    order.status === 'completed'
+  ) {
+    return true;
+  }
+  if (
+    order.resellerShareReleaseStatus === 'held' ||
+    order.resellerShareReleaseStatus === 'released_on_receipt' ||
+    order.resellerShareReleaseStatus === 'released_on_delivery'
+  ) {
+    return true;
+  }
+  if (
+    Boolean(order.shippingReceiptUrl?.trim()) ||
+    Boolean(order.factoryShippingReceiptUrl?.trim()) ||
+    Boolean(
+      order.subOrders?.some(
+        (s) =>
+          s.status === 'logistics_sent' ||
+          s.status === 'dispatched' ||
+          s.status === 'completed' ||
+          Boolean(s.shippingReceiptUrl?.trim())
+      )
+    )
+  ) {
+    return true;
+  }
   if (payments && payments.length > 0) {
     return payments.some(
       (p) =>
@@ -542,11 +596,20 @@ export function isOrderPaid(
 }
 
 export function canCancelUnpaidOrder(
-  order: { id: string; status: string; asaasChargeStatus?: string },
+  order: {
+    id: string;
+    status: string;
+    asaasChargeStatus?: string;
+    resellerShareReleaseStatus?: string;
+    shippingReceiptUrl?: string;
+    factoryShippingReceiptUrl?: string;
+    subOrders?: Array<{ status?: string; shippingReceiptUrl?: string }>;
+  },
   orderPayments?: Array<{ orderId: string; status: string; asaasChargeStatus?: string }>
 ): boolean {
   if (
     order.status === 'cancelled' ||
+    order.status === 'logistics_sent' ||
     order.status === 'dispatched' ||
     order.status === 'completed'
   ) {

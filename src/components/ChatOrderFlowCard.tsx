@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import type { ChatMessage, MixedOrder } from '../types/zapei';
 import { formatBRL } from '../lib/gradeParser';
-import { isAsaasChargePaid } from '../lib/asaasService';
+import { isAsaasChargePaid, isOrderPaid } from '../lib/asaasService';
 import { compressImageFileToMaxBytes } from '../lib/phoneUtils';
 
 export interface ChatOrderFlowCardProps {
@@ -66,7 +66,7 @@ export function isOrderStockConfirmed(order?: MixedOrder | null): boolean {
 
 export function isOrderPaidStatus(order?: MixedOrder | null): boolean {
   if (!order) return false;
-  return isAsaasChargePaid(order.asaasChargeStatus);
+  return isOrderPaid(order);
 }
 
 function getOrderOverallBadge(

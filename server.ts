@@ -2800,6 +2800,7 @@ async function startServer(): Promise<void> {
     alreadyPaid: boolean;
     asaasCancelled: boolean;
     asaasStatus: string;
+    checkFailed?: boolean;
     errorMessage?: string;
   }> => {
     const cleanId = asaasPaymentId.trim();
@@ -2823,21 +2824,28 @@ async function startServer(): Promise<void> {
       if (checkRes.status === 404) {
         return { alreadyPaid: false, asaasCancelled: true, asaasStatus: 'DELETED' };
       }
-      if (checkRes.ok) {
-        const current = (await checkRes.json().catch(() => ({}))) as {
-          status?: string;
-          deleted?: boolean;
+      if (!checkRes.ok) {
+        return {
+          alreadyPaid: false,
+          asaasCancelled: false,
+          asaasStatus: 'PENDING',
+          checkFailed: true,
+          errorMessage: `Asaas HTTP ${checkRes.status} ao verificar cobrança`,
         };
-        if (current.deleted || String(current.status || '').toUpperCase() === 'DELETED') {
-          return { alreadyPaid: false, asaasCancelled: true, asaasStatus: 'DELETED' };
-        }
-        if (isAsaasPaidStatus(current.status)) {
-          return {
-            alreadyPaid: true,
-            asaasCancelled: false,
-            asaasStatus: String(current.status || 'CONFIRMED'),
-          };
-        }
+      }
+      const current = (await checkRes.json().catch(() => ({}))) as {
+        status?: string;
+        deleted?: boolean;
+      };
+      if (current.deleted || String(current.status || '').toUpperCase() === 'DELETED') {
+        return { alreadyPaid: false, asaasCancelled: true, asaasStatus: 'DELETED' };
+      }
+      if (isAsaasPaidStatus(current.status)) {
+        return {
+          alreadyPaid: true,
+          asaasCancelled: false,
+          asaasStatus: String(current.status || 'CONFIRMED'),
+        };
       }
 
       const delRes = await fetch(`${baseUrl}/payments/${encodeURIComponent(cleanId)}`, {
@@ -2866,6 +2874,7 @@ async function startServer(): Promise<void> {
         alreadyPaid: false,
         asaasCancelled: false,
         asaasStatus: 'CANCELLED',
+        checkFailed: true,
         errorMessage: errDesc || `Asaas HTTP ${delRes.status}`,
       };
     } catch (err) {
@@ -2873,6 +2882,7 @@ async function startServer(): Promise<void> {
         alreadyPaid: false,
         asaasCancelled: false,
         asaasStatus: 'CANCELLED',
+        checkFailed: true,
         errorMessage: err instanceof Error ? err.message : 'Falha de comunicação com Asaas',
       };
     }
@@ -4248,6 +4258,63 @@ async function startServer(): Promise<void> {
       }
 
       const currentStatus = String(orderData.status || 'pending_inquiry');
+      const ledgerRecord = asaasLedger.chargesByOrderId[orderId];
+      const resellerShareReleaseStatus = String(orderData.resellerShareReleaseStatus || '');
+      const hasOrderShippingProof = Boolean(
+        String(orderData.shippingReceiptUrl || '').trim() ||
+          String(orderData.factoryShippingReceiptUrl || '').trim()
+      );
+      const rbPaymentDoc = await firestoreRestGetDoc('payments', `pay_rb_${orderId}`, idToken).catch(
+        () => null
+      );
+      const rbPaymentPaid =
+        Boolean(rbPaymentDoc) &&
+        (String(rbPaymentDoc?.status || '') === 'Quitado' ||
+          isAsaasPaidStatus(String(rbPaymentDoc?.asaasChargeStatus || '')));
+
+      const paidChargeId = String(
+        orderData.asaasChargeId ||
+          ledgerRecord?.chargeId ||
+          rbPaymentDoc?.asaasChargeId ||
+          ''
+      ).trim();
+      const paidAsaasStatus = isAsaasPaidStatus(String(orderData.asaasChargeStatus || ''))
+        ? String(orderData.asaasChargeStatus)
+        : isAsaasPaidStatus(ledgerRecord?.asaasStatus)
+          ? String(ledgerRecord?.asaasStatus)
+          : isAsaasPaidStatus(String(rbPaymentDoc?.asaasChargeStatus || ''))
+            ? String(rbPaymentDoc?.asaasChargeStatus)
+            : 'CONFIRMED';
+
+      const alreadyPaidInRecords =
+        isAsaasPaidStatus(String(orderData.asaasChargeStatus || '')) ||
+        isAsaasPaidStatus(ledgerRecord?.asaasStatus) ||
+        ledgerRecord?.mappedPaymentStatus === 'Quitado' ||
+        rbPaymentPaid ||
+        resellerShareReleaseStatus === 'held' ||
+        resellerShareReleaseStatus === 'released_on_receipt' ||
+        resellerShareReleaseStatus === 'released_on_delivery' ||
+        currentStatus === 'logistics_sent' ||
+        currentStatus === 'dispatched' ||
+        currentStatus === 'completed' ||
+        hasOrderShippingProof;
+
+      if (alreadyPaidInRecords) {
+        if (asaasLedger.cancelledOrdersByOrderId[orderId]) {
+          delete asaasLedger.cancelledOrdersByOrderId[orderId];
+          saveAsaasLedger();
+        }
+        res.status(409).json({
+          error:
+            'Pedido já está pago e não pode expirar nem ser cancelado como não pago.',
+          errorCode: 'ASAAS_ORDER_ALREADY_PAID',
+          alreadyPaid: true,
+          chargeId: paidChargeId,
+          asaasStatus: paidAsaasStatus,
+        });
+        return;
+      }
+
       const existingCancelledRecord = asaasLedger.cancelledOrdersByOrderId[orderId];
       if (
         currentStatus === 'cancelled' ||
@@ -4264,25 +4331,6 @@ async function startServer(): Promise<void> {
           cancelledAtMs: existingCancelledRecord?.cancelledAtMs,
           asaasChargeStatus: existingCancelledRecord?.asaasChargeStatus || String(orderData.asaasChargeStatus || ''),
           restoredItems: [],
-        });
-        return;
-      }
-
-      if (currentStatus === 'dispatched' || currentStatus === 'completed') {
-        res.status(400).json({
-          error: 'Pedidos já despachados ou concluídos não podem ser cancelados.',
-        });
-        return;
-      }
-
-      const ledgerRecord = asaasLedger.chargesByOrderId[orderId];
-      if (
-        isAsaasPaidStatus(String(orderData.asaasChargeStatus || '')) ||
-        isAsaasPaidStatus(ledgerRecord?.asaasStatus) ||
-        ledgerRecord?.mappedPaymentStatus === 'Quitado'
-      ) {
-        res.status(409).json({
-          error: 'Pagamento já confirmado no Asaas. Não é possível cancelar como não pago.',
         });
         return;
       }
@@ -4309,16 +4357,96 @@ async function startServer(): Promise<void> {
         }
       }
 
-      const asaasPaymentId = String(
-        orderData.asaasChargeId || ledgerRecord?.chargeId || ''
+      let asaasPaymentId = String(
+        orderData.asaasChargeId || ledgerRecord?.chargeId || rbPaymentDoc?.asaasChargeId || ''
       ).trim();
+
+      const asaasApiKey = (process.env.ASAAS_API_KEY || '').trim();
+      if (cancelReason === 'expired_2h' && !asaasPaymentId && asaasApiKey) {
+        try {
+          const extRes = await fetch(
+            `${getAsaasBaseUrl()}/payments?externalReference=${encodeURIComponent(orderId)}&limit=10`,
+            {
+              headers: {
+                access_token: asaasApiKey,
+                'User-Agent': 'ChatFi/1.0',
+              },
+            }
+          );
+          if (!extRes.ok) {
+            res.status(503).json({
+              error: 'Não foi possível confirmar o status da cobrança antes da expiração.',
+            });
+            return;
+          }
+          const extJson = (await extRes.json().catch(() => ({}))) as {
+            data?: Array<{ id?: string; status?: string; deleted?: boolean }>;
+          };
+          const extPayments = Array.isArray(extJson.data) ? extJson.data : [];
+          const paidExt = extPayments.find(
+            (p) => !p.deleted && isAsaasPaidStatus(p.status)
+          );
+          if (paidExt) {
+            const foundChargeId = String(paidExt.id || '').trim();
+            const foundStatus = String(paidExt.status || 'CONFIRMED');
+            if (foundChargeId && ledgerRecord) {
+              ledgerRecord.chargeId = foundChargeId;
+              ledgerRecord.asaasStatus = foundStatus;
+              ledgerRecord.mappedPaymentStatus = 'Quitado';
+              ledgerRecord.confirmedAtMs = ledgerRecord.confirmedAtMs || Date.now();
+              ledgerRecord.updatedAtMs = Date.now();
+              asaasLedger.orderIdByChargeId[foundChargeId] = orderId;
+              saveAsaasLedger();
+            }
+            res.status(409).json({
+              error: 'Pagamento já confirmado no Asaas. Pedido pago não pode expirar.',
+              errorCode: 'ASAAS_ORDER_ALREADY_PAID',
+              alreadyPaid: true,
+              chargeId: foundChargeId,
+              asaasStatus: foundStatus,
+            });
+            return;
+          }
+          const pendingExt = extPayments.find(
+            (p) => !p.deleted && String(p.status || '').toUpperCase() !== 'DELETED' && p.id
+          );
+          if (pendingExt?.id) {
+            asaasPaymentId = String(pendingExt.id).trim();
+          }
+        } catch {
+          res.status(503).json({
+            error: 'Não foi possível confirmar o status da cobrança antes da expiração.',
+          });
+          return;
+        }
+      }
 
       const asaasCancelRes = await cancelAsaasPaymentIfPresent(asaasPaymentId);
       if (asaasCancelRes.alreadyPaid) {
+        if (ledgerRecord) {
+          ledgerRecord.asaasStatus = asaasCancelRes.asaasStatus || 'CONFIRMED';
+          ledgerRecord.mappedPaymentStatus = 'Quitado';
+          ledgerRecord.confirmedAtMs = ledgerRecord.confirmedAtMs || Date.now();
+          ledgerRecord.updatedAtMs = Date.now();
+          saveAsaasLedger();
+        }
         res.status(409).json({
           error:
             asaasCancelRes.errorMessage ||
-            'A cobrança já foi paga no Asaas e não pode ser cancelada.',
+            'A cobrança já foi paga no Asaas e não pode expirar ou ser cancelada.',
+          errorCode: 'ASAAS_ORDER_ALREADY_PAID',
+          alreadyPaid: true,
+          chargeId: asaasPaymentId,
+          asaasStatus: asaasCancelRes.asaasStatus || 'CONFIRMED',
+        });
+        return;
+      }
+
+      if (cancelReason === 'expired_2h' && asaasCancelRes.checkFailed) {
+        res.status(503).json({
+          error:
+            asaasCancelRes.errorMessage ||
+            'Não foi possível confirmar o status da cobrança no Asaas antes da expiração.',
         });
         return;
       }
@@ -4648,9 +4776,17 @@ async function startServer(): Promise<void> {
     requireFirebaseAuth,
     (req: AuthenticatedRequest, res: Response) => {
       const actorUid = req.verifiedUid!;
-      const overrides = Object.values(asaasLedger.cancelledOrdersByOrderId).filter((rec) =>
-        rec.participantUids.includes(actorUid)
-      );
+      const overrides = Object.values(asaasLedger.cancelledOrdersByOrderId).filter((rec) => {
+        if (!rec.participantUids.includes(actorUid)) return false;
+        const chargeRec = asaasLedger.chargesByOrderId[rec.orderId];
+        if (
+          chargeRec &&
+          (chargeRec.mappedPaymentStatus === 'Quitado' || isAsaasPaidStatus(chargeRec.asaasStatus))
+        ) {
+          return false;
+        }
+        return true;
+      });
       res.json({ ok: true, overrides });
     }
   );

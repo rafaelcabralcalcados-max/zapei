@@ -609,6 +609,7 @@ export default function App() {
   const [localPaidOrders, setLocalPaidOrders] = useState<
     Record<string, PaidOrderOverride>
   >({});
+  const [paidOverridesReadyUid, setPaidOverridesReadyUid] = useState<string | null>(null);
   const syncedPaidFirestoreIdsRef = useRef<Set<string>>(new Set());
   const [localDeliveryOrders, setLocalDeliveryOrders] = useState<
     Record<string, DeliveryOrderOverride>
@@ -1445,21 +1446,27 @@ export default function App() {
     } catch {
       // ignore invalid cache
     }
-    void fetchPaidOrderOverrides().then((paidOverrides) => {
-      if (paidOverrides.length === 0) return;
-      setLocalPaidOrders((prev) => {
-        const next = { ...prev };
-        for (const ov of paidOverrides) {
-          next[ov.orderId] = ov;
-        }
-        try {
-          localStorage.setItem(paidStorageKey, JSON.stringify(next));
-        } catch {
-          // ignore storage quota
-        }
-        return next;
+    setPaidOverridesReadyUid(null);
+    void fetchPaidOrderOverrides()
+      .then((paidOverrides) => {
+        if (paidOverrides.length === 0) return;
+        setLocalPaidOrders((prev) => {
+          const next = { ...prev };
+          for (const ov of paidOverrides) {
+            next[ov.orderId] = ov;
+          }
+          try {
+            localStorage.setItem(paidStorageKey, JSON.stringify(next));
+          } catch {
+            // ignore storage quota
+          }
+          return next;
+        });
+      })
+      .catch(() => {})
+      .finally(() => {
+        setPaidOverridesReadyUid(uid);
       });
-    });
 
     const deliveryStorageKey = `chatfi_delivery_orders_v1_${uid}`;
     try {
@@ -2674,7 +2681,22 @@ export default function App() {
     if (!hasCancelled && !hasPaid && !hasDelivery && !uid) return combinedOrders;
     return combinedOrders.map((o) => {
       const ov = localCancelledOrders[o.id];
-      if (ov && !(o.status === 'cancelled' && o.stockRestored)) {
+      const paidOv = localPaidOrders[o.id];
+      const isOrderPaidKnown =
+        Boolean(paidOv) ||
+        isAsaasChargePaid(o.asaasChargeStatus) ||
+        o.resellerShareReleaseStatus === 'held' ||
+        o.resellerShareReleaseStatus === 'released_on_receipt' ||
+        o.resellerShareReleaseStatus === 'released_on_delivery' ||
+        o.status === 'logistics_sent' ||
+        o.status === 'dispatched' ||
+        o.status === 'completed';
+
+      if (
+        ov &&
+        !(o.status === 'cancelled' && o.stockRestored) &&
+        !(ov.cancelReason === 'expired_2h' && isOrderPaidKnown)
+      ) {
         return {
           ...o,
           status: 'cancelled' as const,
@@ -2686,7 +2708,6 @@ export default function App() {
         };
       }
       let nextOrder = o;
-      const paidOv = localPaidOrders[o.id];
       if (paidOv && o.status !== 'cancelled' && !isAsaasChargePaid(o.asaasChargeStatus)) {
         nextOrder = {
           ...nextOrder,
@@ -7471,38 +7492,59 @@ export default function App() {
 
   const handleCancelOrderAndReleaseStock = useCallback(
     async (orderId: string, reason: OrderCancelReason): Promise<CancelOrderResult> => {
-      const res = await cancelOrderAndReleaseStock(orderId, reason);
-      recordLocalCancelledOrder({
-        orderId,
-        status: 'cancelled',
-        stockRestored: true,
-        cancelledAtMs: res.cancelledAtMs || Date.now(),
-        cancelReason: res.cancelReason || reason,
-        asaasChargeStatus: res.asaasChargeStatus,
-      });
-      if (res.alreadyCancelled) {
-        showToast('Este pedido já havia sido cancelado e seu estoque liberado.');
-      } else {
-        const totalReturned = (res.restoredItems || []).reduce(
-          (acc, it) => acc + it.boxesRestored,
-          0
-        );
-        showToast(
-          totalReturned > 0
-            ? `Pedido cancelado! ${totalReturned} caixa(s)/unid. devolvida(s) ao estoque${res.asaasCancelled ? ' e cobrança Asaas cancelada' : ''}.`
-            : `Pedido cancelado${res.asaasCancelled ? ' e cobrança Asaas cancelada' : ''}.`
-        );
+      try {
+        const res = await cancelOrderAndReleaseStock(orderId, reason);
+        recordLocalCancelledOrder({
+          orderId,
+          status: 'cancelled',
+          stockRestored: true,
+          cancelledAtMs: res.cancelledAtMs || Date.now(),
+          cancelReason: res.cancelReason || reason,
+          asaasChargeStatus: res.asaasChargeStatus,
+        });
+        if (res.alreadyCancelled) {
+          showToast('Este pedido já havia sido cancelado e seu estoque liberado.');
+        } else {
+          const totalReturned = (res.restoredItems || []).reduce(
+            (acc, it) => acc + it.boxesRestored,
+            0
+          );
+          showToast(
+            totalReturned > 0
+              ? `Pedido cancelado! ${totalReturned} caixa(s)/unid. devolvida(s) ao estoque${res.asaasCancelled ? ' e cobrança Asaas cancelada' : ''}.`
+              : `Pedido cancelado${res.asaasCancelled ? ' e cobrança Asaas cancelada' : ''}.`
+          );
+        }
+        return res;
+      } catch (err) {
+        const typedErr = err as Error & {
+          alreadyPaid?: boolean;
+          chargeId?: string;
+          asaasStatus?: string;
+        };
+        if (typedErr?.alreadyPaid) {
+          recordLocalPaidOrder({
+            orderId,
+            chargeId: typedErr.chargeId,
+            asaasStatus: typedErr.asaasStatus || 'CONFIRMED',
+            mappedPaymentStatus: 'Quitado',
+            confirmedAtMs: Date.now(),
+          });
+        }
+        throw err;
       }
-      return res;
     },
-    [recordLocalCancelledOrder, showToast]
+    [recordLocalCancelledOrder, recordLocalPaidOrder, showToast]
   );
 
-  // Automatic 2-hour reservation expiration watcher for unpaid active orders
+  // Automatic 2-hour reservation expiration watcher for unpaid active orders only
   useEffect(() => {
-    if (!authUid || effectiveOrders.length === 0) return;
+    if (!authUid || paidOverridesReadyUid !== authUid || effectiveOrders.length === 0) {
+      return undefined;
+    }
 
     const expirableOrders = effectiveOrders.filter((order) => {
+      if (localPaidOrders[order.id]) return false;
       const isParticipant =
         order.buyerId === authUid ||
         order.resellerId === authUid ||
@@ -7517,6 +7559,10 @@ export default function App() {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       const now = Date.now();
       for (const order of expirableOrders) {
+        if (localPaidOrders[order.id]) continue;
+        const orderPayments = effectivePayments.filter((p) => p.orderId === order.id);
+        if (!canCancelUnpaidOrder(order, orderPayments)) continue;
+
         const deadlineMs = getOrderReservationDeadlineMs(order);
         if (!deadlineMs || now < deadlineMs) continue;
 
@@ -7542,8 +7588,32 @@ export default function App() {
               );
             }
           })
-          .catch(() => {
-            // Allow retry after 60s cooldown if transient failure occurred
+          .catch((err: unknown) => {
+            const typedErr = err as Error & {
+              alreadyPaid?: boolean;
+              chargeId?: string;
+              asaasStatus?: string;
+            };
+            if (
+              typedErr?.alreadyPaid ||
+              /já está pago|já foi paga|já confirmado/i.test(typedErr?.message || '')
+            ) {
+              expiringOrderAttemptRef.current.set(order.id, Number.MAX_SAFE_INTEGER);
+              recordLocalPaidOrder({
+                orderId: order.id,
+                orderCode: order.orderCode,
+                chargeId: typedErr?.chargeId || order.asaasChargeId,
+                asaasStatus: typedErr?.asaasStatus || 'CONFIRMED',
+                mappedPaymentStatus: 'Quitado',
+                confirmedAtMs: Date.now(),
+              });
+              if (authUid === order.buyerId || authUid === order.resellerId) {
+                void updateRealOrder(order.id, {
+                  ...(typedErr?.chargeId ? { asaasChargeId: typedErr.chargeId } : {}),
+                  asaasChargeStatus: typedErr?.asaasStatus || 'CONFIRMED',
+                }).catch(() => {});
+              }
+            }
           });
       }
     };
@@ -7558,7 +7628,16 @@ export default function App() {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [authUid, effectiveOrders, effectivePayments, recordLocalCancelledOrder, showToast]);
+  }, [
+    authUid,
+    paidOverridesReadyUid,
+    effectiveOrders,
+    effectivePayments,
+    localPaidOrders,
+    recordLocalCancelledOrder,
+    recordLocalPaidOrder,
+    showToast,
+  ]);
 
   const handleConnectFactoryByPhone = useCallback(
     async (rawPhone: string): Promise<{ ok: boolean; message: string }> => {
