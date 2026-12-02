@@ -2060,6 +2060,149 @@ export async function sendRealChatMessage(params: {
 }
 
 /**
+ * Idempotently mirrors an order card into the Reseller <-> Advertiser chat at most ONCE.
+ * Uses a deterministic message ID (`mirror_order_<orderId>`) enforced by Firestore rules
+ * (`allow create` only; overwrites are rejected) plus an upfront existence check so neither
+ * reloads nor concurrent reseller/advertiser sessions can ever send duplicate mirrored cards.
+ */
+export async function sendMirroredOrderCardOnce(params: {
+  myUid: string;
+  myName: string;
+  otherUid: string;
+  otherName: string;
+  orderId: string;
+  orderCode: string;
+  text: string;
+  orderSummary: string;
+  orderTotal: number;
+  orderStatusLabel: string;
+}): Promise<{ chatId: string; sent: boolean; alreadyExists: boolean }> {
+  const [userA, userB] = [params.myUid, params.otherUid].sort();
+  const chatId = `${userA}__${userB}`;
+  const safeOrderKey = params.orderId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
+  const deterministicMsgId = `mirror_order_${safeOrderKey}`;
+
+  // 1. Check if the deterministic mirrored card already exists in this chat
+  try {
+    const existingMsgSnap = await getDoc(
+      doc(db, 'chats', chatId, 'messages', deterministicMsgId)
+    );
+    if (existingMsgSnap.exists()) {
+      return { chatId, sent: false, alreadyExists: true };
+    }
+  } catch {
+    // Chat may not exist yet (rules check get(chats/chatId)); continue to chat check below
+  }
+
+  // 2. Check chat header to avoid re-sending if an older (pre-fix) mirrored card was already the latest message
+  try {
+    const chatSnap = await getDoc(doc(db, 'chats', chatId));
+    if (chatSnap.exists()) {
+      const chatData = chatSnap.data() as { lastMessage?: string };
+      const lastMsg = String(chatData?.lastMessage || '');
+      if (
+        lastMsg &&
+        params.orderCode &&
+        lastMsg.includes(params.orderCode) &&
+        lastMsg.toLowerCase().includes('pedido espelhado')
+      ) {
+        return { chatId, sent: false, alreadyExists: true };
+      }
+    }
+  } catch {
+    // Non-fatal: proceed to deterministic create
+  }
+
+  try {
+    await sendRealChatMessage({
+      myUid: params.myUid,
+      myName: params.myName,
+      otherUid: params.otherUid,
+      otherName: params.otherName,
+      type: 'order_card',
+      text: params.text,
+      orderId: params.orderId,
+      orderCode: params.orderCode,
+      orderSummary: params.orderSummary,
+      orderTotal: params.orderTotal,
+      orderStatusLabel: params.orderStatusLabel,
+      customMessageId: deterministicMsgId,
+    });
+    return { chatId, sent: true, alreadyExists: false };
+  } catch {
+    // If another device won the race and created `mirror_order_<orderId>` milliseconds earlier,
+    // Firestore rejects overwrite via security rules — treat as already mirrored to prevent retries.
+    return { chatId, sent: false, alreadyExists: true };
+  }
+}
+
+export type OrderChatMilestone =
+  | 'stock_confirmed'
+  | 'payment_confirmed'
+  | 'delivery_submitted'
+  | 'shipping_dispatched'
+  | 'order_completed';
+
+/**
+ * Idempotently re-surfaces an order card at the bottom of a conversation when a real
+ * order milestone changes (e.g., stock confirmed, payment confirmed, address submitted,
+ * shipping proof attached, or delivery completed).
+ * Uses a deterministic message ID (`order_upd_<orderId>_<milestone>`) so each real update
+ * can be written at most ONCE per chat — guaranteed by Firestore rules (no loops/duplicates).
+ */
+export async function sendOrderUpdateCardOnce(params: {
+  myUid: string;
+  myName: string;
+  otherUid: string;
+  otherName: string;
+  orderId: string;
+  orderCode: string;
+  milestone: OrderChatMilestone;
+  text: string;
+  orderSummary: string;
+  orderTotal: number;
+  orderStatusLabel: string;
+}): Promise<{ chatId: string; sent: boolean; alreadyExists: boolean }> {
+  const [userA, userB] = [params.myUid, params.otherUid].sort();
+  const chatId = `${userA}__${userB}`;
+  const safeOrderKey = params.orderId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+  const safeMilestone = params.milestone.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 24);
+  const deterministicMsgId = `order_upd_${safeOrderKey}_${safeMilestone}`;
+
+  try {
+    const existingMsgSnap = await getDoc(
+      doc(db, 'chats', chatId, 'messages', deterministicMsgId)
+    );
+    if (existingMsgSnap.exists()) {
+      return { chatId, sent: false, alreadyExists: true };
+    }
+  } catch {
+    // Chat may not exist yet; proceed to deterministic create
+  }
+
+  try {
+    await sendRealChatMessage({
+      myUid: params.myUid,
+      myName: params.myName,
+      otherUid: params.otherUid,
+      otherName: params.otherName,
+      type: 'order_card',
+      text: params.text,
+      orderId: params.orderId,
+      orderCode: params.orderCode,
+      orderSummary: params.orderSummary,
+      orderTotal: params.orderTotal,
+      orderStatusLabel: params.orderStatusLabel,
+      customMessageId: deterministicMsgId,
+    });
+    return { chatId, sent: true, alreadyExists: false };
+  } catch {
+    // Another participant already created this exact milestone card — treat as done
+    return { chatId, sent: false, alreadyExists: true };
+  }
+}
+
+/**
  * Called by the recipient immediately after persisting incoming media into local IndexedDB.
  * Marks the message as mediaDelivered: true (blue double checks for sender) and clears
  * any temporary inline URL from Firestore.

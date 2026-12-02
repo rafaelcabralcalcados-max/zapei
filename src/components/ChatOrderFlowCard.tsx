@@ -400,6 +400,13 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
             </span>
           </div>
         )}
+
+        {msg.id.startsWith('order_upd_') && msg.orderStatusLabel && (
+          <div className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-sky-200/80 bg-sky-50/80 px-2 py-1 text-[10px] font-semibold text-sky-900">
+            <CheckCircle2 className="h-3 w-3 shrink-0 text-sky-600" />
+            <span>Nova atualização: {msg.orderStatusLabel}</span>
+          </div>
+        )}
       </div>
 
       {/* 3 Strict Ordered Visual Stage Boxes ("Quadros") */}

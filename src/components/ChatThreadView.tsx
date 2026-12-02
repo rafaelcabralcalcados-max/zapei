@@ -1215,8 +1215,24 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   }, [optimisticAudios.length, unmatchedOptimisticAudios]);
 
   const renderedMessages = useMemo(() => {
-    if (unmatchedOptimisticAudios.length === 0) return messages;
-    return [...messages, ...unmatchedOptimisticAudios];
+    const combined =
+      unmatchedOptimisticAudios.length === 0
+        ? messages
+        : [...messages, ...unmatchedOptimisticAudios];
+    // Keep the LATEST card for each orderId so whenever a real milestone update arrives,
+    // the live order card reappears cleanly at the bottom without duplicating older copies.
+    const latestOrderCardMsgIdByOrderId = new Map<string, string>();
+    for (const msg of combined) {
+      if (msg.type === 'order_card' && msg.orderId && !msg.deletedForAll) {
+        latestOrderCardMsgIdByOrderId.set(msg.orderId, msg.id);
+      }
+    }
+    return combined.filter((msg) => {
+      if (msg.type === 'order_card' && msg.orderId && !msg.deletedForAll) {
+        return latestOrderCardMsgIdByOrderId.get(msg.orderId) === msg.id;
+      }
+      return true;
+    });
   }, [messages, unmatchedOptimisticAudios]);
 
   const notify = (text: string) => {

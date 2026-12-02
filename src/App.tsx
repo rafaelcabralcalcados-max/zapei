@@ -83,7 +83,10 @@ import {
   resolveSupportTicket,
   saveRealContactToPhonebook,
   sendDeviceTakeoverSmsCode,
+  sendMirroredOrderCardOnce,
+  sendOrderUpdateCardOnce,
   sendRealChatMessage,
+  type OrderChatMilestone,
   sendRecoveryEmailForSignedInCpfUser,
   signOutFirebase,
   submitCommercialReview,
@@ -4710,15 +4713,60 @@ export default function App() {
   );
 
   const mirroredOrderFactoryRef = useRef<Set<string>>(new Set());
+  const mirroredStorageUidRef = useRef<string | null>(null);
 
-  // Automatic Reseller -> Advertiser order mirroring (zero extra API cost, synced across all 3 chats)
+  const getMirroredStorageKey = (uid: string) => `chatfi_mirrored_orders_v1_${uid}`;
+
+  const markMirroredOrderLocal = (uid: string, dedupKey: string) => {
+    mirroredOrderFactoryRef.current.add(dedupKey);
+    try {
+      const storageKey = getMirroredStorageKey(uid);
+      const raw = window.localStorage.getItem(storageKey);
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      const arr = Array.isArray(parsed)
+        ? parsed.filter((v): v is string => typeof v === 'string')
+        : [];
+      if (!arr.includes(dedupKey)) {
+        const next = [...arr, dedupKey].slice(-500);
+        window.localStorage.setItem(storageKey, JSON.stringify(next));
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  // Automatic Reseller -> Advertiser order mirroring (idempotent, zero extra API cost, synced across all 3 chats)
   useEffect(() => {
     if (!profile || !isOnline || effectiveOrders.length === 0) return;
+
+    // Hydrate persisted mirrored keys once per authenticated user so app reloads never re-send
+    if (mirroredStorageUidRef.current !== profile.uid) {
+      mirroredStorageUidRef.current = profile.uid;
+      mirroredOrderFactoryRef.current = new Set();
+      try {
+        const raw = window.localStorage.getItem(getMirroredStorageKey(profile.uid));
+        const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+        if (Array.isArray(parsed)) {
+          for (const key of parsed) {
+            if (typeof key === 'string') mirroredOrderFactoryRef.current.add(key);
+          }
+        }
+      } catch {
+        // Ignore malformed local cache
+      }
+    }
 
     const timers: number[] = [];
 
     for (const order of effectiveOrders) {
-      if (order.status === 'cancelled' || order.status === 'completed') continue;
+      // Never auto-mirror already dispatched, completed, or cancelled orders
+      if (
+        order.status === 'cancelled' ||
+        order.status === 'completed' ||
+        order.status === 'dispatched'
+      ) {
+        continue;
+      }
       const alreadyMirrored = order.mirroredToFactoryIds || [];
 
       // Case 1: Current user is the Reseller -> automatically mirror partner-advertiser items into Reseller <-> Advertiser chat
@@ -4727,10 +4775,27 @@ export default function App() {
           new Set(order.factoryIds.filter((fid) => fid && fid !== profile.uid))
         );
         for (const factoryId of partnerFactoryIds) {
-          if (alreadyMirrored.includes(factoryId)) continue;
           const dedupKey = `${order.id}__${factoryId}`;
+          if (alreadyMirrored.includes(factoryId)) {
+            markMirroredOrderLocal(profile.uid, dedupKey);
+            continue;
+          }
           if (mirroredOrderFactoryRef.current.has(dedupKey)) continue;
-          mirroredOrderFactoryRef.current.add(dedupKey);
+
+          // If the chat thread already shows this mirrored order as lastMessage, don't re-send
+          const targetChatId = getDeterministicChatId(profile.uid, factoryId);
+          const existingChat = chats.find((c) => c.id === targetChatId);
+          if (
+            existingChat?.lastMessage &&
+            existingChat.lastMessage.includes(order.orderCode) &&
+            existingChat.lastMessage.toLowerCase().includes('pedido espelhado')
+          ) {
+            markMirroredOrderLocal(profile.uid, dedupKey);
+            continue;
+          }
+
+          // Lock immediately in memory AND localStorage before async work to prevent any loop
+          markMirroredOrderLocal(profile.uid, dedupKey);
 
           const factorySubs = order.subOrders.filter((s) => s.factoryId === factoryId);
           const totalBoxes = factorySubs.reduce(
@@ -4750,15 +4815,14 @@ export default function App() {
 
           void (async () => {
             try {
-              await sendRealChatMessage({
+              await sendMirroredOrderCardOnce({
                 myUid: profile.uid,
                 myName: profile.storefrontName || profile.name,
                 otherUid: factoryId,
                 otherName: factoryName,
-                type: 'order_card',
-                text: `Pedido espelhado ${order.orderCode} (${totalBoxes} caixa(s) · aguardando confirmação de estoque)`,
                 orderId: order.id,
                 orderCode: order.orderCode,
+                text: `Pedido espelhado ${order.orderCode} (${totalBoxes} caixa(s) · aguardando confirmação de estoque)`,
                 orderSummary: `${totalBoxes} caixa(s) · Repasse anunciante ${formatBRL(
                   factoryCost || order.factoryCostTotal
                 )} (valores separados)`.slice(0, 235),
@@ -4770,7 +4834,7 @@ export default function App() {
                 mirroredToFactoryIds: mergedMirrored,
               }).catch(() => {});
             } catch {
-              mirroredOrderFactoryRef.current.delete(dedupKey);
+              // Keep dedupKey locked so transient errors never trigger an infinite send loop
             }
           })();
         }
@@ -4778,14 +4842,29 @@ export default function App() {
       // Case 2: Current user is the Partner Advertiser and Reseller hasn't mirrored yet (e.g., Reseller offline)
       else if (
         order.factoryIds.includes(profile.uid) &&
-        order.resellerId !== profile.uid &&
-        !alreadyMirrored.includes(profile.uid)
+        order.resellerId !== profile.uid
       ) {
         const dedupKey = `${order.id}__${profile.uid}`;
+        if (alreadyMirrored.includes(profile.uid)) {
+          markMirroredOrderLocal(profile.uid, dedupKey);
+          continue;
+        }
         if (mirroredOrderFactoryRef.current.has(dedupKey)) continue;
+
+        const targetChatId = getDeterministicChatId(profile.uid, order.resellerId);
+        const existingChat = chats.find((c) => c.id === targetChatId);
+        if (
+          existingChat?.lastMessage &&
+          existingChat.lastMessage.includes(order.orderCode) &&
+          existingChat.lastMessage.toLowerCase().includes('pedido espelhado')
+        ) {
+          markMirroredOrderLocal(profile.uid, dedupKey);
+          continue;
+        }
+
         const timerId = window.setTimeout(() => {
           if (mirroredOrderFactoryRef.current.has(dedupKey)) return;
-          mirroredOrderFactoryRef.current.add(dedupKey);
+          markMirroredOrderLocal(profile.uid, dedupKey);
 
           const factorySubs = order.subOrders.filter((s) => s.factoryId === profile.uid);
           const totalBoxes = factorySubs.reduce(
@@ -4802,15 +4881,14 @@ export default function App() {
 
           void (async () => {
             try {
-              await sendRealChatMessage({
+              await sendMirroredOrderCardOnce({
                 myUid: profile.uid,
                 myName: profile.factoryName || profile.name,
                 otherUid: order.resellerId,
                 otherName: resellerLabel,
-                type: 'order_card',
-                text: `Pedido espelhado ${order.orderCode} (${totalBoxes} caixa(s) · aguardando confirmação de estoque)`,
                 orderId: order.id,
                 orderCode: order.orderCode,
+                text: `Pedido espelhado ${order.orderCode} (${totalBoxes} caixa(s) · aguardando confirmação de estoque)`,
                 orderSummary: `${totalBoxes} caixa(s) · Repasse anunciante ${formatBRL(
                   factoryCost || order.factoryCostTotal
                 )} (valores separados)`.slice(0, 235),
@@ -4822,10 +4900,10 @@ export default function App() {
                 mirroredToFactoryIds: mergedMirrored,
               }).catch(() => {});
             } catch {
-              mirroredOrderFactoryRef.current.delete(dedupKey);
+              // Keep dedupKey locked so transient errors never trigger an infinite send loop
             }
           })();
-        }, 1500);
+        }, 2500);
         timers.push(timerId);
       }
     }
@@ -4833,7 +4911,212 @@ export default function App() {
     return () => {
       timers.forEach((t) => window.clearTimeout(t));
     };
-  }, [effectiveOrders, profile, isOnline, directoryByUid]);
+  }, [effectiveOrders, profile, isOnline, directoryByUid, chats]);
+
+  const sentOrderMilestonesRef = useRef<Set<string>>(new Set());
+  const sentOrderMilestonesUidRef = useRef<string | null>(null);
+  const prevOrderMilestonesRef = useRef<
+    Map<
+      string,
+      {
+        stockConfirmed: boolean;
+        paid: boolean;
+        deliverySubmitted: boolean;
+        dispatched: boolean;
+        completed: boolean;
+      }
+    >
+  >(new Map());
+
+  const notifyOrderMilestoneInChats = useCallback(
+    async (order: MixedOrder, milestone: OrderChatMilestone) => {
+      if (!profile || !isOnline) return;
+      if (order.status === 'cancelled') return;
+
+      const storageKey = `chatfi_order_milestones_v1_${profile.uid}`;
+      if (sentOrderMilestonesUidRef.current !== profile.uid) {
+        sentOrderMilestonesUidRef.current = profile.uid;
+        sentOrderMilestonesRef.current = new Set();
+        try {
+          const raw = window.localStorage.getItem(storageKey);
+          const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+          if (Array.isArray(parsed)) {
+            for (const k of parsed) {
+              if (typeof k === 'string') sentOrderMilestonesRef.current.add(k);
+            }
+          }
+        } catch {
+          // Ignore storage errors
+        }
+      }
+
+      const milestoneMeta: Record<
+        OrderChatMilestone,
+        { label: string; textPrefix: string }
+      > = {
+        stock_confirmed: {
+          label: 'Estoque confirmado · pagamento liberado',
+          textPrefix: 'Estoque confirmado',
+        },
+        payment_confirmed: {
+          label: 'Pago · Pagamento Confirmado',
+          textPrefix: 'Pagamento confirmado',
+        },
+        delivery_submitted: {
+          label: 'Endereço e identificação nos volumes enviados',
+          textPrefix: 'Endereço e volumes enviados',
+        },
+        shipping_dispatched: {
+          label: 'Enviado · comprovante de postagem anexado',
+          textPrefix: 'Comprovante de envio anexado',
+        },
+        order_completed: {
+          label: 'Concluído · recebimento confirmado',
+          textPrefix: 'Recebimento confirmado',
+        },
+      };
+
+      const meta = milestoneMeta[milestone];
+      const targets: Array<{ uid: string; name: string; isPartnerFactoryChat: boolean }> = [];
+
+      if (profile.uid === order.buyerId && order.resellerId && order.resellerId !== profile.uid) {
+        const resDir = directoryByUid.get(order.resellerId);
+        targets.push({
+          uid: order.resellerId,
+          name: order.storefrontName || resDir?.displayName || 'Revendedor',
+          isPartnerFactoryChat: false,
+        });
+      }
+      if (profile.uid === order.resellerId) {
+        if (order.buyerId && order.buyerId !== profile.uid) {
+          const buyerDir = directoryByUid.get(order.buyerId);
+          targets.push({
+            uid: order.buyerId,
+            name: order.buyerName || buyerDir?.displayName || 'Cliente',
+            isPartnerFactoryChat: false,
+          });
+        }
+        const partnerFactoryIds = Array.from(
+          new Set(order.factoryIds.filter((fid) => fid && fid !== profile.uid))
+        );
+        for (const fid of partnerFactoryIds) {
+          const factorySub = order.subOrders.find((s) => s.factoryId === fid);
+          const factoryDir = directoryByUid.get(fid);
+          targets.push({
+            uid: fid,
+            name:
+              factorySub?.factoryName ||
+              factoryDir?.storefrontName ||
+              factoryDir?.displayName ||
+              'Anunciante',
+            isPartnerFactoryChat: true,
+          });
+        }
+      } else if (
+        order.factoryIds.includes(profile.uid) &&
+        order.resellerId &&
+        order.resellerId !== profile.uid
+      ) {
+        const resDir = directoryByUid.get(order.resellerId);
+        targets.push({
+          uid: order.resellerId,
+          name: order.storefrontName || resDir?.displayName || 'Revendedor',
+          isPartnerFactoryChat: true,
+        });
+      }
+
+      const myDisplayName =
+        profile.uid === order.resellerId
+          ? profile.storefrontName || profile.name
+          : profile.uid !== order.buyerId
+            ? profile.factoryName || profile.name
+            : profile.name;
+
+      for (const target of targets) {
+        const dedupKey = `${order.id}__${milestone}__${target.uid}`;
+        if (sentOrderMilestonesRef.current.has(dedupKey)) continue;
+        sentOrderMilestonesRef.current.add(dedupKey);
+        try {
+          const raw = window.localStorage.getItem(storageKey);
+          const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+          const arr = Array.isArray(parsed)
+            ? parsed.filter((v): v is string => typeof v === 'string')
+            : [];
+          if (!arr.includes(dedupKey)) {
+            window.localStorage.setItem(storageKey, JSON.stringify([...arr, dedupKey].slice(-600)));
+          }
+        } catch {
+          // Ignore storage quota errors
+        }
+
+        const total = target.isPartnerFactoryChat
+          ? order.factoryCostTotal
+          : order.buyerChargedTotal ?? order.buyerFinalTotal;
+
+        void sendOrderUpdateCardOnce({
+          myUid: profile.uid,
+          myName: myDisplayName,
+          otherUid: target.uid,
+          otherName: target.name,
+          orderId: order.id,
+          orderCode: order.orderCode,
+          milestone,
+          text: `Atualização pedido ${order.orderCode}: ${meta.textPrefix}`,
+          orderSummary: `${meta.label} · ${formatBRL(total)}`.slice(0, 235),
+          orderTotal: total,
+          orderStatusLabel: meta.label,
+        });
+      }
+    },
+    [profile, isOnline, directoryByUid]
+  );
+
+  // Watch live order milestone transitions (never triggers on initial load of historical orders!)
+  // so updates made by another party (e.g., Asaas payment confirmation, advertiser dispatch, buyer address)
+  // automatically re-surface the order card cleanly at the bottom of the relevant conversations.
+  useEffect(() => {
+    if (!profile?.uid) {
+      prevOrderMilestonesRef.current.clear();
+      return;
+    }
+    const prevMap = prevOrderMilestonesRef.current;
+    for (const order of effectiveOrders) {
+      const currentSnap = {
+        stockConfirmed:
+          order.status !== 'pending_inquiry' &&
+          order.status !== 'checking_stock' &&
+          order.status !== 'cancelled',
+        paid: isAsaasChargePaid(order.asaasChargeStatus),
+        deliverySubmitted: Boolean(
+          order.deliveryAddress &&
+            order.deliveryAddress.trim().length >= 8 &&
+            order.volumeMarkingNote &&
+            order.volumeMarkingNote.trim().length >= 2
+        ),
+        dispatched: order.status === 'dispatched' || order.status === 'completed',
+        completed: order.status === 'completed',
+      };
+      const prevSnap = prevMap.get(order.id);
+      prevMap.set(order.id, currentSnap);
+      if (!prevSnap || order.status === 'cancelled') continue;
+
+      if (!prevSnap.stockConfirmed && currentSnap.stockConfirmed) {
+        void notifyOrderMilestoneInChats(order, 'stock_confirmed');
+      }
+      if (!prevSnap.paid && currentSnap.paid) {
+        void notifyOrderMilestoneInChats(order, 'payment_confirmed');
+      }
+      if (!prevSnap.deliverySubmitted && currentSnap.deliverySubmitted) {
+        void notifyOrderMilestoneInChats(order, 'delivery_submitted');
+      }
+      if (!prevSnap.dispatched && currentSnap.dispatched) {
+        void notifyOrderMilestoneInChats(order, 'shipping_dispatched');
+      }
+      if (!prevSnap.completed && currentSnap.completed) {
+        void notifyOrderMilestoneInChats(order, 'order_completed');
+      }
+    }
+  }, [effectiveOrders, profile?.uid, notifyOrderMilestoneInChats]);
 
   const handleConfirmOrderInChat = useCallback(
     async (order: MixedOrder) => {
@@ -4852,6 +5135,7 @@ export default function App() {
           );
         if (allSubsConfirmed) {
           await updateRealOrder(order.id, { status: 'confirmed' });
+          void notifyOrderMilestoneInChats({ ...order, status: 'confirmed' }, 'stock_confirmed');
           showToast(
             `Estoque do pedido ${order.orderCode} confirmado! Pagamento liberado para o cliente.`
           );
@@ -4866,7 +5150,7 @@ export default function App() {
         );
       }
     },
-    [profile, showToast]
+    [profile, showToast, notifyOrderMilestoneInChats]
   );
 
   const handlePayOrderInChat = useCallback(
@@ -5041,6 +5325,10 @@ export default function App() {
           st === 'PAYMENT_RECEIVED' ||
           res.mappedPaymentStatus === 'Quitado'
         ) {
+          void notifyOrderMilestoneInChats(
+            { ...order, asaasChargeStatus: res.asaasStatus || 'CONFIRMED' },
+            'payment_confirmed'
+          );
           showToast(`Pagamento realizado no pedido ${order.orderCode}!`);
         } else {
           showToast(`Status do pagamento atualizado (${order.orderCode}).`);
@@ -5053,7 +5341,7 @@ export default function App() {
         );
       }
     },
-    [handleSyncAsaasOrderStatus, showToast]
+    [handleSyncAsaasOrderStatus, showToast, notifyOrderMilestoneInChats]
   );
 
   const handleSubmitOrderDeliveryInChat = useCallback(
@@ -5078,6 +5366,14 @@ export default function App() {
           volumeMarkingNote: cleanVolumeNote,
           deliveryAddressSubmittedAtMs: Date.now(),
         });
+        void notifyOrderMilestoneInChats(
+          {
+            ...order,
+            deliveryAddress: cleanAddress,
+            volumeMarkingNote: cleanVolumeNote,
+          },
+          'delivery_submitted'
+        );
         showToast(
           `Endereço de entrega e observação dos volumes enviados no pedido ${order.orderCode}!`
         );
@@ -5090,7 +5386,7 @@ export default function App() {
         );
       }
     },
-    [profile, showToast]
+    [profile, showToast, notifyOrderMilestoneInChats]
   );
 
   const handleSubmitOrderReceiptInChat = useCallback(
@@ -5136,6 +5432,15 @@ export default function App() {
             }).catch(() => {});
           }
         }
+        void notifyOrderMilestoneInChats(
+          {
+            ...order,
+            status: 'dispatched',
+            shippingReceiptNote: cleanNote,
+            shippingReceiptUrl: payload.receiptUrl,
+          },
+          'shipping_dispatched'
+        );
         showToast(
           `Comprovante de envio registrado! Pedido ${order.orderCode} atualizado para Enviado.`
         );
@@ -5148,7 +5453,7 @@ export default function App() {
         );
       }
     },
-    [profile, showToast]
+    [profile, showToast, notifyOrderMilestoneInChats]
   );
 
   const handleConfirmOrderDeliveredInChat = useCallback(
@@ -5159,6 +5464,7 @@ export default function App() {
           orderId: order.id,
           actorName: profile.name,
         });
+        void notifyOrderMilestoneInChats({ ...order, status: 'completed' }, 'order_completed');
         showToast(`Recebimento do pedido ${order.orderCode} confirmado!`);
       } catch (err) {
         showToast(
@@ -5166,7 +5472,7 @@ export default function App() {
         );
       }
     },
-    [profile, showToast]
+    [profile, showToast, notifyOrderMilestoneInChats]
   );
 
   const handleUpdateOrderReleasePreference = useCallback(
