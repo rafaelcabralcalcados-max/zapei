@@ -110,23 +110,27 @@ export function calculateOrderSplit(input: CalculateSplitInput): OrderSplitBreak
   let cardFeePassedToBuyer = 0;
 
   if (orderTotal > 0) {
+    const pixTotal = roundBRL(distributableToSellers + rawCommission85 + PIX_GATEWAY_FEE_BRL);
     if (paymentMethod === 'pix') {
       gatewayFee = PIX_GATEWAY_FEE_BRL;
       platformNetFee = rawCommission85;
       platformGrossFee = roundBRL(platformNetFee + gatewayFee);
-      buyerChargedTotal = roundBRL(distributableToSellers + platformGrossFee);
+      buyerChargedTotal = pixTotal;
       cardFeePassedToBuyer = 0;
     } else {
-      platformNetFee = rawCommission85;
-      platformGrossFee = platformNetFee;
-      // Gross-up over (sellers net + 5% ChatFi fee) so after Asaas deducts MDR + installment
-      // interest + fixed R$ 0.49, Manufacturer, Reseller, and ChatFi receive 100% intact.
-      const netBeforeCard = roundBRL(distributableToSellers + platformGrossFee);
+      // Credit card ALWAYS starts from the storefront cash/Pix baseline (pixTotal) so paying
+      // by card (1x or installments) is never cheaper than paying via Pix/cash.
+      // Gross-up covers Asaas card MDR + installment interest + R$ 0,49 fixed fee while keeping
+      // Manufacturer, Reseller, and ChatFi net shares 100% intact.
       buyerChargedTotal = roundBRL(
-        (netBeforeCard + cardRates.fixedFee) / (1 - cardRates.totalPercentRate)
+        (pixTotal + cardRates.fixedFee) / (1 - cardRates.totalPercentRate)
       );
-      cardFeePassedToBuyer = roundBRL(Math.max(0, buyerChargedTotal - netBeforeCard));
-      gatewayFee = cardFeePassedToBuyer;
+      cardFeePassedToBuyer = roundBRL(Math.max(0, buyerChargedTotal - pixTotal));
+      gatewayFee = roundBRL(buyerChargedTotal * cardRates.totalPercentRate + cardRates.fixedFee);
+      platformNetFee = roundBRL(
+        Math.max(rawCommission85, buyerChargedTotal - distributableToSellers - gatewayFee)
+      );
+      platformGrossFee = roundBRL(Math.max(rawCommission85, buyerChargedTotal - distributableToSellers));
     }
   }
 

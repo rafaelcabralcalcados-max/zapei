@@ -1479,41 +1479,31 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                         {formatBRL(grandTotalCatalogDisplay)}
                       </span>
                     </div>
-                    {paymentMethod === 'pix' &&
-                      roundBRL(grandTotalCatalogDisplay - cartBreakdown.buyerChargedTotal) >= 0.01 && (
-                        <div className="flex items-center justify-between text-xs text-[#0E7A34]">
-                          <span>Economia na taxa Pix única (compra conjunta)</span>
-                          <span className="font-mono font-semibold tabular-nums">
-                            -
-                            {formatBRL(
-                              roundBRL(grandTotalCatalogDisplay - cartBreakdown.buyerChargedTotal)
-                            )}
-                          </span>
-                        </div>
-                      )}
+                    {roundBRL(grandTotalCatalogDisplay - pixCartBreakdown.buyerChargedTotal) >= 0.01 && (
+                      <div className="flex items-center justify-between text-xs text-[#0E7A34]">
+                        <span>Economia na compra conjunta (taxa única)</span>
+                        <span className="font-mono font-semibold tabular-nums">
+                          -
+                          {formatBRL(
+                            roundBRL(grandTotalCatalogDisplay - pixCartBreakdown.buyerChargedTotal)
+                          )}
+                        </span>
+                      </div>
+                    )}
                     {paymentMethod === 'credit_card' &&
-                      Math.abs(
-                        roundBRL(cartBreakdown.buyerChargedTotal - grandTotalCatalogDisplay)
-                      ) >= 0.01 && (
+                      roundBRL(cartBreakdown.buyerChargedTotal - pixCartBreakdown.buyerChargedTotal) >=
+                        0.01 && (
                         <div className="flex items-center justify-between text-xs text-slate-500">
                           <span>
-                            {cartBreakdown.buyerChargedTotal > grandTotalCatalogDisplay
-                              ? 'Diferença de taxas/parcelamento no cartão'
-                              : 'Economia no pagamento com cartão'}
+                            {installments === 1
+                              ? 'Taxa do cartão de crédito (1x à vista)'
+                              : `Taxa e parcelamento no cartão (${installments}x)`}
                           </span>
-                          <span
-                            className={`font-mono font-semibold tabular-nums ${
-                              cartBreakdown.buyerChargedTotal > grandTotalCatalogDisplay
-                                ? 'text-[#F97316]'
-                                : 'text-[#0E7A34]'
-                            }`}
-                          >
-                            {cartBreakdown.buyerChargedTotal > grandTotalCatalogDisplay ? '+' : '-'}
+                          <span className="font-mono font-semibold text-[#F97316] tabular-nums">
+                            +
                             {formatBRL(
-                              Math.abs(
-                                roundBRL(
-                                  cartBreakdown.buyerChargedTotal - grandTotalCatalogDisplay
-                                )
+                              roundBRL(
+                                cartBreakdown.buyerChargedTotal - pixCartBreakdown.buyerChargedTotal
                               )
                             )}
                           </span>
