@@ -434,12 +434,10 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
     const map = new Map<string, Product[]>();
     for (const user of directoryUsers) {
       if (!user.hasStorefront || user.commercialBanned || user.uid === currentUserUid) continue;
-      if (user.role === 'manufacturer' || user.role === 'reseller') {
-        map.set(
-          user.uid,
-          getVisibleCombinedStorefrontProducts(user.uid, products, connections)
-        );
-      }
+      map.set(
+        user.uid,
+        getVisibleCombinedStorefrontProducts(user.uid, products, connections)
+      );
     }
     return map;
   }, [directoryUsers, products, connections, currentUserUid]);
@@ -1161,7 +1159,9 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
 
           {filteredDirectoryStorefronts.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-6 text-center text-xs text-slate-500">
-              Nenhuma vitrine ativa encontrada com produtos nesta categoria ou busca.
+              {directoryLoading
+                ? 'Carregando vitrines...'
+                : 'Nenhuma vitrine ativa encontrada com produtos nesta categoria ou busca.'}
             </div>
           ) : (
             <div className="divide-y divide-slate-100 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">

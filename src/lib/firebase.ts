@@ -1702,12 +1702,13 @@ export async function searchPublicDirectory(params: {
   let lastNameLower: string | null = null;
 
   try {
-    // 1. Virtual line exact lookup (CFI-XXXX-XXXX)
+    // 1. Virtual line exact lookup (CFI-XXXX-XXXX) — includes isDiscoverable == true to satisfy Firestore list rules
     const upper = rawQuery.toUpperCase();
     if (upper.startsWith('CFI-') && upper.length >= 6) {
       const snapVl = await getDocs(
         query(
           collection(db, 'public_directory'),
+          where('isDiscoverable', '==', true),
           where('virtualLine', '==', upper),
           limit(10)
         )
@@ -1720,22 +1721,37 @@ export async function searchPublicDirectory(params: {
       }
     }
 
-    // 2. Prefix search by displayNameLower (uses single-field auto-index)
+    // 2. Prefix search by displayNameLower (strictly filtered by isDiscoverable == true for Firestore rules)
     if (rawQuery.length >= 2) {
       const qLower = rawQuery.toLowerCase();
-      const qPrefix = query(
+      const qPrefixPrimary = query(
         collection(db, 'public_directory'),
+        where('isDiscoverable', '==', true),
         orderBy('displayNameLower'),
         where('displayNameLower', '>=', qLower),
         where('displayNameLower', '<=', `${qLower}\uf8ff`),
         limit(limitCount)
       );
-      const snapPrefix = await getDocs(qPrefix);
+      const qPrefixFallback = query(
+        collection(db, 'public_directory'),
+        where('isDiscoverable', '==', true),
+        limit(80)
+      );
+      const snapPrefix = await getDocsWithIndexFallback(qPrefixPrimary, qPrefixFallback);
       if (snapPrefix.docs.length >= limitCount) gotFullPage = true;
+      const qNormPrefix = rawQuery
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
       for (const ds of snapPrefix.docs) {
         const parsed = parseDirectoryDocSnap(ds.id, ds.data() as Record<string, unknown>);
         if (!parsed.displayName || parsed.uid === params.myUid) continue;
         if (storefrontsOnly && (!parsed.hasStorefront || parsed.commercialBanned)) continue;
+        const hay = `${parsed.displayName} ${parsed.storefrontName || ''} ${parsed.virtualLine || ''}`
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase();
+        if (!hay.includes(qNormPrefix)) continue;
         byUid.set(parsed.uid, parsed);
         lastNameLower = parsed.displayName.toLowerCase();
       }
@@ -1759,12 +1775,17 @@ export async function searchPublicDirectory(params: {
             orderBy('displayNameLower'),
             limit(limitCount)
           );
+      // Equality-only fallback keeps isDiscoverable == true so Firestore list rules ALWAYS allow it
       const fallbackStoreQ = query(
         collection(db, 'public_directory'),
         where('hasStorefront', '==', true),
+        where('isDiscoverable', '==', true),
         limit(limitCount)
       );
-      const snapStores = await getDocsWithIndexFallback(primaryStoreQ, fallbackStoreQ);
+      let snapStores = await getDocsWithIndexFallback(primaryStoreQ, fallbackStoreQ);
+      if (snapStores.empty && !params.cursorNameLower) {
+        snapStores = await getDocs(fallbackStoreQ);
+      }
       if (snapStores.docs.length >= limitCount) gotFullPage = true;
       const qNorm = rawQuery
         .normalize('NFD')
@@ -1815,8 +1836,8 @@ export async function searchPublicDirectory(params: {
   if (list.length > 0) {
     rememberDirectoryUsersInMemory(list);
     void writeCachedDirectoryPeers(list);
+    setCachedDirectorySearch(cacheKey, list);
   }
-  setCachedDirectorySearch(cacheKey, list);
   return {
     users: list,
     hasMore: gotFullPage,
@@ -3133,28 +3154,70 @@ export function subscribeScopedProducts(
     const qPartners = query(
       collection(db, 'products'),
       where('factoryId', 'in', chunk),
+      where('moderationStatus', '==', 'approved'),
       limit(100)
     );
-    unsubs.push(
-      onSnapshot(
-        qPartners,
-        (snap) => {
-          partnerBuckets.set(
-            chunkIdx,
-            snap.docs
-              .map((ds) =>
-                parseProductDocSnap({
-                  id: ds.id,
-                  data: () => ds.data() as Record<string, unknown>,
-                })
-              )
-              .filter((p) => p.moderationStatus === 'approved')
+    let fallbackUnsubs: Array<() => void> = [];
+    const primaryUnsub = onSnapshot(
+      qPartners,
+      (snap) => {
+        partnerBuckets.set(
+          chunkIdx,
+          snap.docs
+            .map((ds) =>
+              parseProductDocSnap({
+                id: ds.id,
+                data: () => ds.data() as Record<string, unknown>,
+              })
+            )
+            .filter((p) => p.moderationStatus === 'approved')
+        );
+        emit();
+      },
+      (error) => {
+        if (isMissingIndexError(error)) {
+          // Pure equality-only fallback per factory never requires a composite index
+          const perFactoryMap = new Map<string, Product[]>();
+          const emitFallbackChunk = () => {
+            const combined: Product[] = [];
+            perFactoryMap.forEach((arr) => combined.push(...arr));
+            partnerBuckets.set(chunkIdx, combined);
+            emit();
+          };
+          fallbackUnsubs = chunk.map((fid) =>
+            onSnapshot(
+              query(
+                collection(db, 'products'),
+                where('factoryId', '==', fid),
+                where('moderationStatus', '==', 'approved'),
+                limit(60)
+              ),
+              (fSnap) => {
+                perFactoryMap.set(
+                  fid,
+                  fSnap.docs
+                    .map((ds) =>
+                      parseProductDocSnap({
+                        id: ds.id,
+                        data: () => ds.data() as Record<string, unknown>,
+                      })
+                    )
+                    .filter((p) => p.moderationStatus === 'approved')
+                );
+                emitFallbackChunk();
+              },
+              (fErr) => handleFirestoreError(fErr, OperationType.LIST, 'products')
+            )
           );
-          emit();
-        },
-        (error) => handleFirestoreError(error, OperationType.LIST, 'products')
-      )
+          return;
+        }
+        handleFirestoreError(error, OperationType.LIST, 'products');
+      }
     );
+    unsubs.push(() => {
+      primaryUnsub();
+      fallbackUnsubs.forEach((u) => u());
+    });
   }
 
   return () => unsubs.forEach((u) => u());
@@ -3188,18 +3251,27 @@ export async function fetchStorefrontCatalogBundle(
 
   const productMap = new Map<string, Product>();
   const connMap = new Map<string, FactoryConnection>();
+  let hadError = false;
 
   try {
+    // Include moderationStatus == 'approved' and approvalStatus == 'approved' so Firestore list rules
+    // allow EVERY signed-in user to load any commercial storefront without PERMISSION_DENIED.
     const [ownProdSnap, connSnap] = await Promise.all([
-      getDocs(query(collection(db, 'products'), where('factoryId', '==', ownerUid), limit(80))),
-      getDocsWithIndexFallback(
+      getDocs(
+        query(
+          collection(db, 'products'),
+          where('factoryId', '==', ownerUid),
+          where('moderationStatus', '==', 'approved'),
+          limit(80)
+        )
+      ),
+      getDocs(
         query(
           collection(db, 'connections'),
           where('resellerId', '==', ownerUid),
           where('approvalStatus', '==', 'approved'),
           limit(30)
-        ),
-        query(collection(db, 'connections'), where('resellerId', '==', ownerUid), limit(30))
+        )
       ),
     ]);
 
@@ -3230,20 +3302,55 @@ export async function fetchStorefrontCatalogBundle(
     const uniqueFactories = Array.from(new Set(approvedFactoryIds)).slice(0, 30);
     for (let i = 0; i < uniqueFactories.length; i += 10) {
       const chunk = uniqueFactories.slice(i, i + 10);
-      const partnerProdSnap = await getDocs(
-        query(collection(db, 'products'), where('factoryId', 'in', chunk), limit(100))
-      );
-      for (const ds of partnerProdSnap.docs) {
-        const p = parseProductDocSnap({
+      let chunkDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
+      try {
+        const partnerProdSnap = await getDocs(
+          query(
+            collection(db, 'products'),
+            where('factoryId', 'in', chunk),
+            where('moderationStatus', '==', 'approved'),
+            limit(100)
+          )
+        );
+        chunkDocs = partnerProdSnap.docs.map((ds) => ({
           id: ds.id,
           data: () => ds.data() as Record<string, unknown>,
-        });
+        }));
+      } catch (chunkErr) {
+        if (isMissingIndexError(chunkErr)) {
+          const perFactorySnaps = await Promise.all(
+            chunk.map((fid) =>
+              getDocs(
+                query(
+                  collection(db, 'products'),
+                  where('factoryId', '==', fid),
+                  where('moderationStatus', '==', 'approved'),
+                  limit(60)
+                )
+              )
+            )
+          );
+          for (const fSnap of perFactorySnaps) {
+            for (const ds of fSnap.docs) {
+              chunkDocs.push({
+                id: ds.id,
+                data: () => ds.data() as Record<string, unknown>,
+              });
+            }
+          }
+        } else {
+          throw chunkErr;
+        }
+      }
+      for (const ds of chunkDocs) {
+        const p = parseProductDocSnap(ds);
         if (p.moderationStatus === 'approved') {
           productMap.set(p.id, p);
         }
       }
     }
   } catch (error) {
+    hadError = true;
     console.warn(`[storefront] Failed loading bundle for ${ownerUid}:`, error);
   }
 
@@ -3253,7 +3360,9 @@ export async function fetchStorefrontCatalogBundle(
     connections: Array.from(connMap.values()),
     fetchedAtMs: Date.now(),
   };
-  setCachedStorefrontBundle(bundle);
+  if (!hadError) {
+    setCachedStorefrontBundle(bundle);
+  }
   return bundle;
 }
 
@@ -3281,7 +3390,7 @@ export async function searchStorefrontCatalogOnDemand(params: {
       myUid: params.myUid,
       queryText: params.queryText,
       storefrontsOnly: true,
-      limitCount: 20,
+      limitCount: 25,
     });
     for (const u of dirRes.users) userMap.set(u.uid, u);
 
@@ -3294,7 +3403,11 @@ export async function searchStorefrontCatalogOnDemand(params: {
           where('category', '==', params.category),
           limit(limitCount)
         ),
-        query(collection(db, 'products'), where('category', '==', params.category), limit(limitCount))
+        query(
+          collection(db, 'products'),
+          where('moderationStatus', '==', 'approved'),
+          limit(80)
+        )
       );
       const factoryIds: string[] = [];
       for (const ds of catSnap.docs) {
@@ -3316,7 +3429,7 @@ export async function searchStorefrontCatalogOnDemand(params: {
     // 3. Hydrate bundles for the top discovered storefront owners (cached 2 min in memory)
     const storefrontUids = Array.from(userMap.values())
       .filter((u) => u.hasStorefront && !u.commercialBanned && u.uid !== params.myUid)
-      .slice(0, 12)
+      .slice(0, 20)
       .map((u) => u.uid);
 
     const bundles = await Promise.all(

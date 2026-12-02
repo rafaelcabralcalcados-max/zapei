@@ -573,6 +573,8 @@ export default function App() {
   } | null>(null);
   const hydratedDirectoryUidsRef = useRef<Set<string>>(new Set());
   const hydratedStorefrontBundleUidsRef = useRef<Set<string>>(new Set());
+  const inFlightStorefrontBundleUidsRef = useRef<Set<string>>(new Set());
+  const contactsStorefrontsLoadedUidRef = useRef<string | null>(null);
   const [chats, setChats] = useState<ChatThreadSummary[]>([]);
   const [calls, setCalls] = useState<CallSessionRecord[]>([]);
   const [incomingRingingCalls, setIncomingRingingCalls] = useState<CallSessionRecord[]>([]);
@@ -918,6 +920,8 @@ export default function App() {
         directorySearchCursorRef.current = null;
         hydratedDirectoryUidsRef.current.clear();
         hydratedStorefrontBundleUidsRef.current.clear();
+        inFlightStorefrontBundleUidsRef.current.clear();
+        contactsStorefrontsLoadedUidRef.current = null;
         setLocalCancelledOrders({});
         setPayments([]);
         setSupportTickets([]);
@@ -2037,16 +2041,25 @@ export default function App() {
             (u) =>
               u.hasStorefront &&
               !u.commercialBanned &&
-              !hydratedStorefrontBundleUidsRef.current.has(u.uid)
+              !hydratedStorefrontBundleUidsRef.current.has(u.uid) &&
+              !inFlightStorefrontBundleUidsRef.current.has(u.uid)
           )
-          .slice(0, 12)
+          .slice(0, 16)
           .map((u) => u.uid);
         if (storefrontUids.length > 0) {
-          for (const u of storefrontUids) hydratedStorefrontBundleUidsRef.current.add(u);
-          void Promise.all(storefrontUids.map((uid) => fetchStorefrontCatalogBundle(uid))).then(
-            (bundles) => {
-              for (const b of bundles) mergeCatalogBundleIntoState(b);
-            }
+          for (const u of storefrontUids) inFlightStorefrontBundleUidsRef.current.add(u);
+          void Promise.all(
+            storefrontUids.map((uid) =>
+              fetchStorefrontCatalogBundle(uid)
+                .then((b) => {
+                  hydratedStorefrontBundleUidsRef.current.add(uid);
+                  mergeCatalogBundleIntoState(b);
+                })
+                .catch(() => {})
+                .finally(() => {
+                  inFlightStorefrontBundleUidsRef.current.delete(uid);
+                })
+            )
           );
         }
       }
@@ -2060,7 +2073,7 @@ export default function App() {
     }
   }, [authUid, directoryLoading, mergeDirectoryUsers, mergeCatalogBundleIntoState]);
 
-  // Lazy contacts/storefront directory hydration ONLY when opening the Contacts tab
+  // Lazy contacts/storefront directory discovery when opening the Contacts tab (once per session, regardless of cached chat peers)
   useEffect(() => {
     if (
       !authUid ||
@@ -2070,74 +2083,123 @@ export default function App() {
     ) {
       return;
     }
-    let cancelled = false;
-    if (directoryUsers.length < 5) {
-      setDirectoryLoading(true);
-      void searchPublicDirectory({
-        myUid: authUid,
-        storefrontsOnly: true,
-        limitCount: 20,
-      })
-        .then((res) => {
-          if (cancelled) return;
-          if (res.users.length > 0) mergeDirectoryUsers(res.users);
-          setDirectoryHasMore(res.hasMore);
-          directorySearchCursorRef.current = {
-            queryText: '',
-            category: null,
-            storefrontsOnly: true,
-            nextCursorNameLower: res.nextCursorNameLower,
-          };
-        })
-        .finally(() => {
-          if (!cancelled) setDirectoryLoading(false);
-        });
+    if (contactsStorefrontsLoadedUidRef.current === authUid) {
+      return;
     }
+    contactsStorefrontsLoadedUidRef.current = authUid;
+    const requestedUid = authUid;
+    setDirectoryLoading(true);
+    void searchPublicDirectory({
+      myUid: requestedUid,
+      storefrontsOnly: true,
+      limitCount: 25,
+    })
+      .then((res) => {
+        if (authUserRef.current?.uid !== requestedUid) return;
+        if (res.users.length > 0) mergeDirectoryUsers(res.users);
+        setDirectoryHasMore(res.hasMore);
+        directorySearchCursorRef.current = {
+          queryText: '',
+          category: null,
+          storefrontsOnly: true,
+          nextCursorNameLower: res.nextCursorNameLower,
+        };
+      })
+      .catch(() => {
+        if (contactsStorefrontsLoadedUidRef.current === requestedUid) {
+          contactsStorefrontsLoadedUidRef.current = null;
+        }
+      })
+      .finally(() => {
+        if (authUserRef.current?.uid === requestedUid) {
+          setDirectoryLoading(false);
+        }
+      });
+  }, [authUid, profileUid, deviceAuthState, activeTab, mergeDirectoryUsers]);
+
+  // Bounded storefront catalog hydration for visible chat peers, saved contacts, and discovered storefronts
+  useEffect(() => {
+    if (!authUid || !profileUid || deviceAuthState !== 'authorized') {
+      return;
+    }
+    const dirMap = new Map<string, PublicDirectoryUser>();
+    for (const u of directoryUsers) dirMap.set(u.uid, u);
+
     const candidateStorefrontUids = new Set<string>();
+    // 1. Active chat peers with storefront flag (so Vitrine badges show immediately on Chats tab & headers)
+    for (const c of chats) {
+      if (!c.otherUid || c.otherUid === authUid) continue;
+      const dir = dirMap.get(c.otherUid);
+      if (dir?.hasStorefront && !dir.commercialBanned) {
+        candidateStorefrontUids.add(c.otherUid);
+      }
+    }
+    // 2. Saved ChatFi contacts with storefront flag
     for (const ct of contacts) {
-      if (
-        ct.onZapei &&
-        ct.matchedUid &&
-        ct.matchedUid !== authUid &&
-        ct.hasStorefront
-      ) {
+      if (!ct.onZapei || !ct.matchedUid || ct.matchedUid === authUid) continue;
+      const dir = dirMap.get(ct.matchedUid);
+      if ((ct.hasStorefront || dir?.hasStorefront) && !dir?.commercialBanned) {
         candidateStorefrontUids.add(ct.matchedUid);
       }
     }
-    for (const u of directoryUsers) {
-      if (u.uid !== authUid && u.hasStorefront && !u.commercialBanned) {
-        candidateStorefrontUids.add(u.uid);
+    // 3. Discovered directory storefronts when viewing Contacts tab
+    if (activeTab === 'contacts') {
+      for (const u of directoryUsers) {
+        if (u.uid !== authUid && u.hasStorefront && !u.commercialBanned) {
+          candidateStorefrontUids.add(u.uid);
+        }
       }
     }
+    // 4. Own reseller storefront bundle if not currently subscribed to partner factories
+    if (
+      isResellerRole &&
+      !profile?.commercialBanned &&
+      profile?.hasStorefront &&
+      activeTab !== 'commercial' &&
+      activeTab !== 'settings'
+    ) {
+      candidateStorefrontUids.add(authUid);
+    }
+
     const pendingBundles: string[] = [];
     candidateStorefrontUids.forEach((uid) => {
       if (
-        pendingBundles.length < 12 &&
-        !hydratedStorefrontBundleUidsRef.current.has(uid)
+        pendingBundles.length < 20 &&
+        !hydratedStorefrontBundleUidsRef.current.has(uid) &&
+        !inFlightStorefrontBundleUidsRef.current.has(uid)
       ) {
-        hydratedStorefrontBundleUidsRef.current.add(uid);
+        inFlightStorefrontBundleUidsRef.current.add(uid);
         pendingBundles.push(uid);
       }
     });
-    if (pendingBundles.length > 0) {
-      void Promise.all(pendingBundles.map((uid) => fetchStorefrontCatalogBundle(uid))).then(
-        (bundles) => {
-          if (cancelled) return;
-          for (const b of bundles) mergeCatalogBundleIntoState(b);
-        }
-      );
-    }
-    return () => {
-      cancelled = true;
-    };
+    if (pendingBundles.length === 0) return;
+
+    const requestedUid = authUid;
+    void Promise.all(
+      pendingBundles.map((uid) =>
+        fetchStorefrontCatalogBundle(uid)
+          .then((bundle) => {
+            if (authUserRef.current?.uid !== requestedUid) return;
+            hydratedStorefrontBundleUidsRef.current.add(uid);
+            mergeCatalogBundleIntoState(bundle);
+          })
+          .catch(() => {})
+          .finally(() => {
+            inFlightStorefrontBundleUidsRef.current.delete(uid);
+          })
+      )
+    );
   }, [
     authUid,
     profileUid,
     deviceAuthState,
     activeTab,
+    chats,
     contacts,
     directoryUsers,
-    mergeDirectoryUsers,
+    isResellerRole,
+    profile?.commercialBanned,
+    profile?.hasStorefront,
     mergeCatalogBundleIntoState,
   ]);
 
@@ -4386,12 +4448,19 @@ export default function App() {
           live.subscriptionStatus !== 'expired' &&
           !live.commercialBanned) ||
           (!live && peer.hasStorefront)) &&
-        !hydratedStorefrontBundleUidsRef.current.has(peer.uid)
+        !hydratedStorefrontBundleUidsRef.current.has(peer.uid) &&
+        !inFlightStorefrontBundleUidsRef.current.has(peer.uid)
       ) {
-        hydratedStorefrontBundleUidsRef.current.add(peer.uid);
+        inFlightStorefrontBundleUidsRef.current.add(peer.uid);
         void fetchStorefrontCatalogBundle(peer.uid)
-          .then(mergeCatalogBundleIntoState)
-          .catch(() => {});
+          .then((bundle) => {
+            hydratedStorefrontBundleUidsRef.current.add(peer.uid);
+            mergeCatalogBundleIntoState(bundle);
+          })
+          .catch(() => {})
+          .finally(() => {
+            inFlightStorefrontBundleUidsRef.current.delete(peer.uid);
+          });
       }
       // For authenticated admins, hydrate real phone from session-cached users/{uid}/private/info
       if (isSupportAdmin && (!resolvedPhone || isVirtualLinePrefix(resolvedPhone))) {
@@ -4509,14 +4578,34 @@ export default function App() {
   }, [effectiveDirectoryUsers]);
 
   const storefrontItemCountByUid = useMemo(() => {
+    const seen = new Set<string>();
     const users: Array<{
       uid: string;
       role?: 'normal' | 'reseller' | 'manufacturer';
       commercialMode?: 'buyer' | 'reseller' | 'manufacturer';
-    }> = effectiveDirectoryUsers.map((u) => ({
-      uid: u.uid,
-      role: u.role,
-    }));
+    }> = [];
+    for (const u of effectiveDirectoryUsers) {
+      seen.add(u.uid);
+      users.push({
+        uid: u.uid,
+        role:
+          u.role === 'normal' && u.hasStorefront && !u.commercialBanned
+            ? 'manufacturer'
+            : u.role,
+      });
+    }
+    for (const ct of contacts) {
+      if (ct.matchedUid && !seen.has(ct.matchedUid)) {
+        seen.add(ct.matchedUid);
+        users.push({
+          uid: ct.matchedUid,
+          role:
+            ct.role === 'normal' && ct.hasStorefront
+              ? 'manufacturer'
+              : ct.role,
+        });
+      }
+    }
     if (profile) {
       users.push({
         uid: profile.uid,
@@ -4528,7 +4617,7 @@ export default function App() {
       connections,
       users,
     });
-  }, [effectiveDirectoryUsers, profile, products, connections]);
+  }, [effectiveDirectoryUsers, contacts, profile, products, connections]);
 
   const ownStorefrontItemCount = useMemo(
     () => (profile ? storefrontItemCountByUid.get(profile.uid) ?? 0 : 0),
@@ -5572,8 +5661,8 @@ export default function App() {
       initialTab: 'catalog' | 'cart' | 'orders' = 'catalog'
     ) => {
       const [owner, bundle] = await Promise.all([
-        fetchPublicUserStorefront(uid),
-        fetchStorefrontCatalogBundle(uid),
+        fetchPublicUserStorefront(uid, { forceRefresh: true }),
+        fetchStorefrontCatalogBundle(uid, { forceRefresh: true }),
       ]);
       if (bundle) {
         hydratedStorefrontBundleUidsRef.current.add(uid);
