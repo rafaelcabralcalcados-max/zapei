@@ -11852,7 +11852,7 @@ export default function App() {
           {activeTab === 'admin' && isSupportAdmin && (
             <Suspense
               fallback={
-                <div className="flex h-full w-full items-center justify-center bg-[#F4F7F6] text-xs font-semibold text-slate-500">
+                <div className="chatfi-app-bg flex h-full w-full items-center justify-center text-xs font-semibold text-slate-500">
                   <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#0E7A34]" />
                   Carregando Central de Controle...
                 </div>

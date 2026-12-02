@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ChevronDown,
   CreditCard,
+  Download,
   Eye,
   EyeOff,
   ExternalLink,
@@ -18,6 +19,7 @@ import {
   RefreshCw,
   Shield,
   ShieldCheck,
+  Smartphone,
   User as UserIcon,
   X,
 } from 'lucide-react';
@@ -50,6 +52,7 @@ import {
   formatPhoneDisplay,
 } from '../lib/phoneUtils';
 import { DEFAULT_STATUS_MESSAGE, sanitizeStatusMessage } from '../lib/presenceUtils';
+import { usePWAInstall } from '../hooks/usePWAInstall';
 import { ChatFiLogo } from './ChatFiLogo';
 
 interface CountryOption {
@@ -287,6 +290,8 @@ export const PhoneOnboardingModal: React.FC<PhoneOnboardingModalProps> = ({
     initialPhone ? formatLocalNumberInput('55', initialPhone) : ''
   );
   const [showConfirmDialog, setShowConfirmDialog] = useState(false);
+  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const [showInstallGuide, setShowInstallGuide] = useState(false);
 
   // OTP 6-digit state
   const [confirmationResult, setConfirmationResult] =
@@ -981,27 +986,42 @@ export const PhoneOnboardingModal: React.FC<PhoneOnboardingModalProps> = ({
                       </li>
                     ))
                   : [
+                      ...(step === 'welcome' && !isInstalled
+                        ? [
+                            {
+                              num: '1',
+                              title: 'Adicione à Tela de Início primeiro',
+                              desc: 'Instale o app antes de entrar para não precisar fazer login duas vezes ao abrir pela tela inicial.',
+                              done: false,
+                              active: true,
+                            },
+                          ]
+                        : []),
                       {
-                        num: '1',
+                        num: step === 'welcome' && !isInstalled ? '2' : '1',
                         title: 'Escolha Telefone (SMS) ou CPF',
                         desc: 'Entre com seu celular (+55) ou crie sua Linha Virtual exclusiva com CPF.',
                         done: stepIndex > 1,
-                        active: stepIndex <= 1,
+                        active: step === 'welcome' ? isInstalled : stepIndex <= 1,
                       },
                       {
-                        num: '2',
+                        num: step === 'welcome' && !isInstalled ? '3' : '2',
                         title: 'Confirme sua identidade',
                         desc: 'Valide o código SMS de 6 dígitos ou sua senha vinculada ao CPF.',
                         done: stepIndex > 2,
                         active: stepIndex === 2,
                       },
-                      {
-                        num: '3',
-                        title: 'Acesso direto no 1º aparelho',
-                        desc: 'Contas novas entram imediatamente neste aparelho como Aparelho Principal, sem QR Code.',
-                        done: false,
-                        active: stepIndex === 3,
-                      },
+                      ...(step === 'welcome' && !isInstalled
+                        ? []
+                        : [
+                            {
+                              num: '3',
+                              title: 'Acesso direto no 1º aparelho',
+                              desc: 'Contas novas entram imediatamente neste aparelho como Aparelho Principal, sem QR Code.',
+                              done: false,
+                              active: stepIndex === 3,
+                            },
+                          ]),
                     ].map((item) => (
                       <li key={item.num} className="flex items-start gap-3.5">
                         <span
@@ -1035,13 +1055,13 @@ export const PhoneOnboardingModal: React.FC<PhoneOnboardingModalProps> = ({
             {/* STEP 1: WELCOME */}
             {step === 'welcome' && (
               <>
-                <div className="flex flex-1 flex-col items-center justify-center text-center">
-                  <ChatFiLogo className="h-24 w-24 rounded-3xl border border-slate-200/80 shadow-sm" />
+                <div className="flex flex-1 flex-col items-center justify-center text-center py-4 md:py-0">
+                  <ChatFiLogo className="h-20 w-20 sm:h-24 sm:w-24 rounded-3xl border border-slate-200/80 shadow-sm" />
 
-                  <h1 className="mt-7 text-2xl font-bold tracking-tight text-slate-900">
+                  <h1 className="mt-5 sm:mt-7 text-2xl font-bold tracking-tight text-slate-900">
                     Boas-vindas ao ChatFi
                   </h1>
-                  <p className="mt-3 max-w-sm text-sm leading-relaxed text-slate-500">
+                  <p className="mt-2.5 max-w-sm text-sm leading-relaxed text-slate-500">
                     Ao prosseguir, você concorda com a nossa{' '}
                     <span className="font-medium text-[#0E7A34]">
                       Política de Privacidade
@@ -1052,16 +1072,92 @@ export const PhoneOnboardingModal: React.FC<PhoneOnboardingModalProps> = ({
                     </span>
                     .
                   </p>
+
+                  {!isInstalled && (
+                    <div className="mt-5 w-full max-w-sm rounded-2xl border border-emerald-200 bg-emerald-50/80 p-4 text-left shadow-xs dark:border-emerald-500/30">
+                      <div className="flex items-start gap-3">
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#0E7A34] text-white shadow-xs">
+                          <Smartphone className="h-4 w-4" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-extrabold uppercase tracking-wide text-[#0E7A34]">
+                            1º passo · Adicione à Tela de Início
+                          </p>
+                          <p className="mt-1 text-xs leading-relaxed text-slate-700">
+                            Adicione o ChatFi à tela inicial <strong>antes</strong> de entrar para evitar fazer login duas vezes ao abrir o app instalado.
+                          </p>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isInstallable) {
+                            void install();
+                          } else {
+                            setShowInstallGuide((prev) => !prev);
+                          }
+                        }}
+                        className="mt-3 flex h-11 w-full items-center justify-center gap-2 rounded-full bg-[#0E7A34] px-4 text-xs font-bold tracking-wide text-white uppercase shadow-sm transition hover:bg-[#0B5D27] active:scale-[0.99]"
+                      >
+                        {isInstallable ? (
+                          <Download className="h-4 w-4 shrink-0" />
+                        ) : (
+                          <Smartphone className="h-4 w-4 shrink-0" />
+                        )}
+                        <span>Adicionar à Tela de Início</span>
+                      </button>
+
+                      {!isInstallable && showInstallGuide && (
+                        <div className="mt-3 rounded-xl border border-emerald-200/80 bg-white/95 p-3 text-[11px] leading-relaxed text-slate-700 space-y-1">
+                          {isIOS ? (
+                            <>
+                              <p>
+                                1. Toque no botão <strong>Compartilhar</strong> na barra do Safari.
+                              </p>
+                              <p>
+                                2. Selecione <strong>Adicionar à Tela de Início</strong>.
+                              </p>
+                              <p>
+                                3. Abra o <strong>ChatFi</strong> pelo ícone criado na tela inicial e faça seu login lá.
+                              </p>
+                            </>
+                          ) : (
+                            <>
+                              <p>
+                                1. Abra o menu do navegador (<strong>⋮</strong> ou ícone na barra de endereço).
+                              </p>
+                              <p>
+                                2. Toque em <strong>Adicionar à tela inicial</strong> ou <strong>Instalar aplicativo</strong>.
+                              </p>
+                              <p>
+                                3. Abra o <strong>ChatFi</strong> pelo ícone na tela inicial e faça seu login lá.
+                              </p>
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
-                <div className="mt-8 w-full max-w-sm mx-auto space-y-2.5">
+                <div className="mt-6 w-full max-w-sm mx-auto space-y-2.5">
+                  {!isInstalled && (
+                    <p className="text-center text-[11px] font-semibold text-slate-500">
+                      Já abriu pela Tela de Início ou prefere entrar direto pelo navegador?
+                    </p>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
                       setErrorInfo(null);
                       setStep('phone');
                     }}
-                    className="h-12 w-full rounded-full bg-[#0E7A34] text-sm font-bold tracking-wide text-white uppercase shadow-sm transition hover:bg-[#0B5D27] active:scale-[0.99]"
+                    className={
+                      isInstalled
+                        ? 'h-12 w-full rounded-full bg-[#0E7A34] text-sm font-bold tracking-wide text-white uppercase shadow-sm transition hover:bg-[#0B5D27] active:scale-[0.99]'
+                        : 'h-11 w-full rounded-full bg-[#0D2B3E] text-xs font-bold tracking-wide text-white uppercase shadow-sm transition hover:bg-[#091f2d] active:scale-[0.99] dark:border dark:border-white/15 dark:bg-slate-800 dark:hover:bg-slate-700'
+                    }
                   >
                     Concordar e entrar por Telefone
                   </button>

@@ -1016,7 +1016,7 @@ export function AdminControlCenterView({
   };
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden bg-[#F4F7F6]">
+    <div className="chatfi-app-bg chatfi-admin-surface flex h-full w-full flex-col overflow-hidden">
       {/* Clean Administrative Top Bar */}
       <header className="shrink-0 border-b border-emerald-950/10 bg-white px-4 py-3.5 sm:px-6">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3">
@@ -1334,7 +1334,7 @@ export function AdminControlCenterView({
                               <img
                                 src={u.avatarUrl}
                                 alt={u.name}
-                                className="h-11 w-11 shrink-0 rounded-full object-cover ring-1 ring-slate-200"
+                                className="h-11 w-11 shrink-0 rounded-full object-cover ring-1 ring-slate-200 dark:ring-white/10"
                               />
                             ) : (
                               <div

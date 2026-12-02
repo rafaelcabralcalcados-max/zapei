@@ -193,8 +193,13 @@ html[data-custom-wallpaper="1"] .chatfi-chat-wallpaper {
 html.dark .bg-white,
 html.dark .bg-white\/95,
 html.dark .bg-white\/92,
-html.dark .bg-white\/90 {
+html.dark .bg-white\/90,
+html.dark .bg-white\/80 {
   background-color: #111B21 !important;
+}
+
+html.dark .bg-\[\#F4F7F6\] {
+  background-color: #0B141A !important;
 }
 
 html.dark .bg-slate-50,
@@ -306,9 +311,97 @@ html.dark select {
   color: #E9EDEF;
 }
 
+html.dark select option {
+  background-color: #111B21;
+  color: #E9EDEF;
+}
+
 html.dark input::placeholder,
 html.dark textarea::placeholder {
   color: #8696A0;
+}
+
+/* Central de Controle dark surface parity with Contacts */
+html.dark .chatfi-admin-surface .bg-rose-50,
+html.dark .chatfi-admin-surface .bg-rose-50\/70 {
+  background-color: rgba(244, 63, 94, 0.15) !important;
+}
+
+html.dark .chatfi-admin-surface .bg-rose-50\/20 {
+  background-color: rgba(127, 29, 29, 0.18) !important;
+}
+
+html.dark .chatfi-admin-surface .bg-rose-100,
+html.dark .chatfi-admin-surface .hover\:bg-rose-50:hover,
+html.dark .chatfi-admin-surface .hover\:bg-rose-100:hover {
+  background-color: rgba(244, 63, 94, 0.24) !important;
+}
+
+html.dark .chatfi-admin-surface .bg-blue-50 {
+  background-color: rgba(59, 130, 246, 0.16) !important;
+}
+
+html.dark .chatfi-admin-surface .hover\:bg-blue-100:hover {
+  background-color: rgba(59, 130, 246, 0.24) !important;
+}
+
+html.dark .chatfi-admin-surface .bg-amber-100,
+html.dark .chatfi-admin-surface .hover\:bg-amber-100:hover {
+  background-color: rgba(217, 119, 6, 0.24) !important;
+}
+
+html.dark .chatfi-admin-surface .bg-emerald-100,
+html.dark .chatfi-admin-surface .hover\:bg-emerald-100:hover {
+  background-color: rgba(22, 163, 74, 0.24) !important;
+}
+
+html.dark .chatfi-admin-surface .border-emerald-200 {
+  border-color: rgba(52, 211, 153, 0.28) !important;
+}
+
+html.dark .chatfi-admin-surface .border-amber-200,
+html.dark .chatfi-admin-surface .border-amber-300 {
+  border-color: rgba(251, 191, 36, 0.3) !important;
+}
+
+html.dark .chatfi-admin-surface .border-rose-200,
+html.dark .chatfi-admin-surface .border-rose-200\/80,
+html.dark .chatfi-admin-surface .border-rose-300 {
+  border-color: rgba(251, 113, 133, 0.3) !important;
+}
+
+html.dark .chatfi-admin-surface .border-blue-200 {
+  border-color: rgba(96, 165, 250, 0.3) !important;
+}
+
+html.dark .chatfi-admin-surface .text-emerald-700,
+html.dark .chatfi-admin-surface .text-emerald-800,
+html.dark .chatfi-admin-surface .text-\[\#0E7A34\] {
+  color: #6EE7B7 !important;
+}
+
+html.dark .chatfi-admin-surface .text-emerald-900\/90,
+html.dark .chatfi-admin-surface .text-emerald-950 {
+  color: #D1FAE5 !important;
+}
+
+html.dark .chatfi-admin-surface .text-amber-700 {
+  color: #FCD34D !important;
+}
+
+html.dark .chatfi-admin-surface .text-rose-600,
+html.dark .chatfi-admin-surface .text-rose-700,
+html.dark .chatfi-admin-surface .text-rose-800,
+html.dark .chatfi-admin-surface .text-rose-900 {
+  color: #FDA4AF !important;
+}
+
+html.dark .chatfi-admin-surface .text-blue-800 {
+  color: #93C5FD !important;
+}
+
+html.dark .chatfi-admin-surface .text-white {
+  color: #FFFFFF !important;
 }
 
 /* Keep white buttons with green text inside outgoing emerald bubbles legible in dark mode */

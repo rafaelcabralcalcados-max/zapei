@@ -352,17 +352,23 @@ export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
                 <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
                 <div className="min-w-0 space-y-1">
                   <p className="text-xs font-bold text-amber-950">
-                    {isSplitDisabledError
+                    {isSplitDisabledError && !data.hideSplitExtract
                       ? 'Split de pagamento desabilitado no Asaas'
                       : 'Não foi possível gerar a cobrança automaticamente'}
                   </p>
                   {isSplitDisabledError ? (
                     <p className="text-xs leading-relaxed text-amber-900">
-                      O ChatFi mantém a <strong>separação automática de valores</strong>{' '}
-                      (anunciante, revendedor e plataforma) para não sobrecarregar o faturamento
-                      do revendedor. Para que o sistema não gere erros,{' '}
-                      <strong>todas as contas Asaas envolvidas precisam estar habilitadas</strong>{' '}
-                      para Split.
+                      {data.hideSplitExtract ? (
+                        'Não foi possível concluir a cobrança neste momento. Avise o vendedor para verificar a conta de recebimento.'
+                      ) : (
+                        <>
+                          O ChatFi mantém a <strong>separação automática de valores</strong>{' '}
+                          (anunciante, revendedor e plataforma) para não sobrecarregar o faturamento
+                          do revendedor. Para que o sistema não gere erros,{' '}
+                          <strong>todas as contas Asaas envolvidas precisam estar habilitadas</strong>{' '}
+                          para Split.
+                        </>
+                      )}
                     </p>
                   ) : (
                     <p className="text-xs leading-relaxed text-amber-900">
@@ -372,7 +378,7 @@ export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
                 </div>
               </div>
 
-              {isSplitDisabledError && (
+              {isSplitDisabledError && !data.hideSplitExtract && (
                 <SplitStepsGuide
                   title="Passo a passo para ativar e usar o Split"
                   collapsible={false}
@@ -645,17 +651,6 @@ export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
             </div>
           )}
 
-          {/* Collapsible 3-step visual Split guide (non-blocking during normal checkout) */}
-          {!isPaidConfirmed && !isGenerating && !isSplitDisabledError && (
-            <SplitStepsGuide
-              title="Como usar o Split de pagamento"
-              collapsible
-              defaultOpen={false}
-              compact
-              showAllAccountsNote={!data.hideSplitExtract}
-              showAsaasLink={!data.hideSplitExtract}
-            />
-          )}
         </div>
       </div>
     </div>
