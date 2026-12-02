@@ -1735,8 +1735,11 @@ export function subscribeUserChats(
 
   let listA: ChatThreadSummary[] = [];
   let listB: ChatThreadSummary[] = [];
+  let readyA = false;
+  let readyB = false;
 
   const mergeAndEmit = () => {
+    if (!readyA || !readyB) return;
     const map = new Map<string, ChatThreadSummary>();
     for (const item of [...listA, ...listB]) {
       map.set(item.id, item);
@@ -1771,18 +1774,26 @@ export function subscribeUserChats(
     qA,
     (snap) => {
       listA = snap.docs.map((ds) => mapDoc({ id: ds.id, data: () => ds.data() }));
+      readyA = true;
       mergeAndEmit();
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'chats')
+    (error) => {
+      readyA = true;
+      handleFirestoreError(error, OperationType.LIST, 'chats');
+    }
   );
 
   const unsubB = onSnapshot(
     qB,
     (snap) => {
       listB = snap.docs.map((ds) => mapDoc({ id: ds.id, data: () => ds.data() }));
+      readyB = true;
       mergeAndEmit();
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'chats')
+    (error) => {
+      readyB = true;
+      handleFirestoreError(error, OperationType.LIST, 'chats');
+    }
   );
 
   return () => {

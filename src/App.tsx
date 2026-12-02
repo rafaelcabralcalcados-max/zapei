@@ -680,6 +680,7 @@ export default function App() {
   const seenChatSigRef = useRef<Map<string, string>>(new Map());
   const chatsSubStartedAtRef = useRef<number>(0);
   const chatsHydratedRef = useRef(false);
+  const chatsLiveSnapshotReceivedRef = useRef(false);
   const seenGroupSigRef = useRef<Map<string, string>>(new Map());
   const groupsHydratedRef = useRef(false);
   const seenActiveMsgIdsRef = useRef<Set<string>>(new Set());
@@ -1227,15 +1228,64 @@ export default function App() {
     const uid = authUid;
     chatsSubStartedAtRef.current = Date.now();
     chatsHydratedRef.current = false;
+    chatsLiveSnapshotReceivedRef.current = false;
     seenChatSigRef.current.clear();
     groupsHydratedRef.current = false;
     seenGroupSigRef.current.clear();
     setDismissedCallIds(getDismissedCallIds(uid));
     setLocalContacts(readLocalPhonebookContacts(uid));
+
+    // Hydrate last-known full chat list & peer avatars immediately so the conversation list
+    // opens complete on the very first frame (no brief flash of only 2 local threads).
+    const chatsCacheKey = `chatfi_chats_cache_v1_${uid}`;
+    const dirCacheKey = `chatfi_dir_cache_v1_${uid}`;
+    try {
+      const rawChats = localStorage.getItem(chatsCacheKey);
+      if (rawChats) {
+        const parsedChats = JSON.parse(rawChats) as ChatThreadSummary[];
+        if (Array.isArray(parsedChats) && parsedChats.length > 0) {
+          setChats(parsedChats);
+        }
+      }
+    } catch {
+      // ignore invalid cache
+    }
+    try {
+      const rawDir = localStorage.getItem(dirCacheKey);
+      if (rawDir) {
+        const parsedDir = JSON.parse(rawDir) as PublicDirectoryUser[];
+        if (Array.isArray(parsedDir) && parsedDir.length > 0) {
+          setDirectoryUsers(parsedDir);
+        }
+      }
+    } catch {
+      // ignore invalid cache
+    }
+
     const unsubs = [
       subscribeUserContacts(uid, setRemoteContacts),
-      subscribePublicDirectory(uid, setDirectoryUsers),
-      subscribeUserChats(uid, setChats),
+      subscribePublicDirectory(uid, (nextDir) => {
+        setDirectoryUsers(nextDir);
+        try {
+          const compactDir = nextDir.slice(0, 120).map((u) => ({
+            ...u,
+            avatarUrl:
+              u.avatarUrl && u.avatarUrl.length <= 65000 ? u.avatarUrl : undefined,
+          }));
+          localStorage.setItem(dirCacheKey, JSON.stringify(compactDir));
+        } catch {
+          // ignore quota exceeded
+        }
+      }),
+      subscribeUserChats(uid, (nextChats) => {
+        chatsLiveSnapshotReceivedRef.current = true;
+        setChats(nextChats);
+        try {
+          localStorage.setItem(chatsCacheKey, JSON.stringify(nextChats.slice(0, 100)));
+        } catch {
+          // ignore quota exceeded
+        }
+      }),
       subscribeLocalChatThreads(uid, setLocalThreads),
       subscribeMyGroups(uid, setGroups),
       subscribeMyPendingGroupInvites(uid, setPendingGroupInvites),
@@ -2149,7 +2199,7 @@ export default function App() {
       for (const c of chats) {
         seenChatSigRef.current.set(c.id, `${c.lastSenderId || ''}|${c.lastMessage || ''}`);
       }
-      if (chats.length > 0 || !isBootWindow) {
+      if (chatsLiveSnapshotReceivedRef.current && (chats.length > 0 || !isBootWindow)) {
         chatsHydratedRef.current = true;
       }
       return;
