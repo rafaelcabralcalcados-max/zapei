@@ -1118,8 +1118,12 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   const isNearBottomRef = useRef<boolean>(true);
   const programmaticScrollUntilRef = useRef<number>(0);
   const initialPinUntilRef = useRef<number>(0);
+  const hasHydratedInitialMessagesRef = useRef<boolean>(false);
   const userManuallyScrolledRef = useRef<boolean>(false);
+  const lastUserUpIntentAtRef = useRef<number>(0);
+  const touchStartYRef = useRef<number | null>(null);
   const lastScrollTopRef = useRef<number>(0);
+  const lastScrollHeightRef = useRef<number>(0);
   const lastChatKeyRef = useRef<string | null>(null);
   const prevMessageCountRef = useRef<number>(0);
   const prevLastMsgIdRef = useRef<string | null>(null);
@@ -1293,14 +1297,16 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   const snapToBottomImmediate = useCallback(() => {
     const container = messagesContainerRef.current;
     isNearBottomRef.current = true;
-    programmaticScrollUntilRef.current = Date.now() + 260;
+    programmaticScrollUntilRef.current = Date.now() + 320;
     setShowScrollToBottom(false);
     setPendingNewMessagesCount(0);
     if (container) {
+      const targetTop = Math.max(0, container.scrollHeight - container.clientHeight);
       container.scrollTop = container.scrollHeight;
-      lastScrollTopRef.current = container.scrollTop;
+      lastScrollTopRef.current = Math.max(container.scrollTop, targetTop);
+      lastScrollHeightRef.current = container.scrollHeight;
     } else {
-      endRef.current?.scrollIntoView({ behavior: 'auto' });
+      endRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
     }
   }, []);
 
@@ -1313,30 +1319,65 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       }
       const container = messagesContainerRef.current;
       isNearBottomRef.current = true;
-      programmaticScrollUntilRef.current = Date.now() + 650;
+      programmaticScrollUntilRef.current = Date.now() + 900;
       setShowScrollToBottom(false);
       setPendingNewMessagesCount(0);
       if (container) {
+        lastScrollHeightRef.current = container.scrollHeight;
         container.scrollTo({
           top: container.scrollHeight,
           behavior: 'smooth',
         });
       } else {
-        endRef.current?.scrollIntoView({ behavior: 'smooth' });
+        endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
       }
     },
     [snapToBottomImmediate]
   );
+
+  const handleMessagesWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
+    // Only an upward wheel gesture cancels bottom-pinning.
+    if (e.deltaY < 0) {
+      lastUserUpIntentAtRef.current = Date.now();
+      programmaticScrollUntilRef.current = 0;
+      initialPinUntilRef.current = 0;
+    }
+  }, []);
+
+  const handleMessagesTouchStart = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
+    // Do NOT cancel bottom-pinning on a simple tap; wait for an actual upward scroll swipe.
+    if (e.touches.length > 0) {
+      touchStartYRef.current = e.touches[0].clientY;
+    }
+  }, []);
+
+  const handleMessagesTouchMove = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
+    if (touchStartYRef.current === null || e.touches.length === 0) return;
+    const currentY = e.touches[0].clientY;
+    // Dragging finger downward scrolls the chat upward to read older messages.
+    if (currentY - touchStartYRef.current > 10) {
+      lastUserUpIntentAtRef.current = Date.now();
+      programmaticScrollUntilRef.current = 0;
+      initialPinUntilRef.current = 0;
+    }
+  }, []);
+
+  const handleMessagesTouchEnd = useCallback(() => {
+    touchStartYRef.current = null;
+  }, []);
 
   const handleMessagesScroll = useCallback(() => {
     const el = messagesContainerRef.current;
     if (!el) return;
     const currentTop = el.scrollTop;
     const prevTop = lastScrollTopRef.current;
+    const currentHeight = el.scrollHeight;
+    const prevHeight = lastScrollHeightRef.current;
     lastScrollTopRef.current = currentTop;
+    lastScrollHeightRef.current = currentHeight;
 
-    const distanceFromBottom = el.scrollHeight - currentTop - el.clientHeight;
-    const nearBottom = distanceFromBottom <= 100;
+    const distanceFromBottom = currentHeight - currentTop - el.clientHeight;
+    const nearBottom = distanceFromBottom <= 80;
     if (nearBottom) {
       programmaticScrollUntilRef.current = 0;
       isNearBottomRef.current = true;
@@ -1347,10 +1388,23 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     }
 
     const now = Date.now();
-    // During initial chat-open pin or programmatic scroll, ignore layout-growth scroll drift
-    // unless the user actively scrolled upward.
+    const scrolledUp = currentTop < prevTop - 6;
+    const recentUpIntent = now - lastUserUpIntentAtRef.current < 1200;
+    const heightGrew = currentHeight > prevHeight + 2;
+
+    // If the user hasn't explicitly scrolled upward and scrollHeight simply grew
+    // (Firestore hydration, images/stickers/PDFs/order cards decoding), stay pinned at the bottom!
+    if (!userManuallyScrolledRef.current && !scrolledUp && (heightGrew || isNearBottomRef.current)) {
+      el.scrollTop = el.scrollHeight;
+      lastScrollTopRef.current = el.scrollTop;
+      lastScrollHeightRef.current = el.scrollHeight;
+      return;
+    }
+
+    // During initial chat-open hydration or an active programmatic scroll, ignore layout drift
+    // unless the user genuinely scrolled upward.
     if (now < programmaticScrollUntilRef.current || now < initialPinUntilRef.current) {
-      if (currentTop < prevTop - 8) {
+      if (scrolledUp && recentUpIntent) {
         programmaticScrollUntilRef.current = 0;
         initialPinUntilRef.current = 0;
         userManuallyScrolledRef.current = true;
@@ -1358,16 +1412,27 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
         setShowScrollToBottom(true);
         return;
       }
-      el.scrollTop = el.scrollHeight;
-      lastScrollTopRef.current = el.scrollTop;
+      if (!scrolledUp) {
+        el.scrollTop = el.scrollHeight;
+        lastScrollTopRef.current = el.scrollTop;
+        lastScrollHeightRef.current = el.scrollHeight;
+        return;
+      }
+    }
+
+    // Genuine upward scroll by user (including scrollbar drag or keyboard navigation)
+    if (scrolledUp || userManuallyScrolledRef.current) {
+      userManuallyScrolledRef.current = true;
+      isNearBottomRef.current = false;
+      setShowScrollToBottom(true);
       return;
     }
 
-    // If scrollHeight grew (e.g., async media/messages) while user was already pinned at bottom
-    // without scrolling up, keep pinned to the newest message.
-    if (isNearBottomRef.current && !userManuallyScrolledRef.current && currentTop >= prevTop - 2) {
+    // Fallback when still pinned at bottom without upward movement
+    if (isNearBottomRef.current) {
       el.scrollTop = el.scrollHeight;
       lastScrollTopRef.current = el.scrollTop;
+      lastScrollHeightRef.current = el.scrollHeight;
       return;
     }
 
@@ -1376,13 +1441,8 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     setShowScrollToBottom(true);
   }, []);
 
-  const cancelProgrammaticScroll = useCallback(() => {
-    programmaticScrollUntilRef.current = 0;
-    initialPinUntilRef.current = 0;
-  }, []);
-
-  // Keep bottom pinned when media/cards/viewport finish sizing while user is at the bottom
-  // or during the initial chat-open load window (before any manual scroll up).
+  // Keep bottom pinned when media, order cards, fonts, or viewport finish sizing
+  // whenever the user hasn't manually scrolled upward.
   useEffect(() => {
     const contentEl = messagesContentRef.current;
     const containerEl = messagesContainerRef.current;
@@ -1393,6 +1453,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       if (!isNearBottomRef.current && Date.now() >= initialPinUntilRef.current) return;
       containerEl.scrollTop = containerEl.scrollHeight;
       lastScrollTopRef.current = containerEl.scrollTop;
+      lastScrollHeightRef.current = containerEl.scrollHeight;
     };
 
     const observer =
@@ -1401,12 +1462,14 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     observer?.observe(containerEl);
 
     contentEl.addEventListener('load', pinIfAllowed, true);
+    contentEl.addEventListener('loadedmetadata', pinIfAllowed, true);
     const vv = typeof window !== 'undefined' ? window.visualViewport : null;
     vv?.addEventListener('resize', pinIfAllowed);
 
     return () => {
       observer?.disconnect();
       contentEl.removeEventListener('load', pinIfAllowed, true);
+      contentEl.removeEventListener('loadedmetadata', pinIfAllowed, true);
       vv?.removeEventListener('resize', pinIfAllowed);
     };
   }, [activeChatId]);
@@ -1417,32 +1480,45 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     const lastMsgId = lastMsg ? lastMsg.id : null;
     const chatChanged = lastChatKeyRef.current !== activeChatId;
 
-    if (chatChanged) {
-      lastChatKeyRef.current = activeChatId;
-      prevMessageCountRef.current = count;
-      prevLastMsgIdRef.current = lastMsgId;
-      userManuallyScrolledRef.current = false;
-      isNearBottomRef.current = true;
-      initialPinUntilRef.current = Date.now() + 1500;
-      setShowScrollToBottom(false);
-      setPendingNewMessagesCount(0);
-
-      // Snap synchronously before browser paint so the chat never opens at the top or middle
+    const scheduleBottomSettle = () => {
       snapToBottomImmediate();
-      const rafId = window.requestAnimationFrame(() => {
+      let raf2 = 0;
+      const raf1 = window.requestAnimationFrame(() => {
         if (!userManuallyScrolledRef.current) {
           snapToBottomImmediate();
         }
+        raf2 = window.requestAnimationFrame(() => {
+          if (!userManuallyScrolledRef.current) {
+            snapToBottomImmediate();
+          }
+        });
       });
       const settleTimer = window.setTimeout(() => {
         if (!userManuallyScrolledRef.current) {
           snapToBottomImmediate();
         }
-      }, 140);
+      }, 180);
       return () => {
-        window.cancelAnimationFrame(rafId);
+        window.cancelAnimationFrame(raf1);
+        if (raf2) window.cancelAnimationFrame(raf2);
         window.clearTimeout(settleTimer);
       };
+    };
+
+    if (chatChanged) {
+      lastChatKeyRef.current = activeChatId;
+      prevMessageCountRef.current = count;
+      prevLastMsgIdRef.current = lastMsgId;
+      hasHydratedInitialMessagesRef.current = count > 0;
+      userManuallyScrolledRef.current = false;
+      isNearBottomRef.current = true;
+      lastUserUpIntentAtRef.current = 0;
+      initialPinUntilRef.current = Date.now() + 3500;
+      setShowScrollToBottom(false);
+      setPendingNewMessagesCount(0);
+
+      // Snap synchronously before browser paint so the chat always opens at the newest item
+      return scheduleBottomSettle();
     }
 
     const prevCount = prevMessageCountRef.current;
@@ -1452,24 +1528,40 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     prevMessageCountRef.current = count;
     prevLastMsgIdRef.current = lastMsgId;
 
-    if (!hasNewMessages) return undefined;
+    // First non-empty hydration (e.g., local cache or Firestore snapshot arriving after open)
+    if (!hasHydratedInitialMessagesRef.current && count > 0) {
+      hasHydratedInitialMessagesRef.current = true;
+      if (!userManuallyScrolledRef.current) {
+        initialPinUntilRef.current = Date.now() + 3500;
+        return scheduleBottomSettle();
+      }
+    }
 
-    const wasEmpty = prevCount === 0;
-    const sentByMe = Boolean(lastMsg && lastMsg.senderId === myUid);
-    const inInitialOpenWindow =
-      !userManuallyScrolledRef.current && Date.now() < initialPinUntilRef.current;
-
-    if (wasEmpty || inInitialOpenWindow) {
-      snapToBottomImmediate();
+    // While user is still pinned at the bottom (never scrolled up), keep every hydration wave
+    // (Firestore catching up after local cache, media URLs resolving, order cards updating)
+    // instantly pinned to the very bottom without visible jump or mid-scroll stalls.
+    if (!userManuallyScrolledRef.current && (isNearBottomRef.current || Date.now() < initialPinUntilRef.current)) {
+      if (!hasNewMessages) {
+        snapToBottomImmediate();
+        return undefined;
+      }
+      const inInitialOpenWindow = Date.now() < initialPinUntilRef.current || prevCount === 0;
+      if (inInitialOpenWindow) {
+        return scheduleBottomSettle();
+      }
+      // Chat is already open and settled: snap smoothly on incoming/outgoing live message
       const rafId = window.requestAnimationFrame(() => {
         if (!userManuallyScrolledRef.current) {
-          snapToBottomImmediate();
+          scrollToBottom('smooth');
         }
       });
       return () => window.cancelAnimationFrame(rafId);
     }
 
-    if (sentByMe || isNearBottomRef.current) {
+    if (!hasNewMessages) return undefined;
+
+    const sentByMe = Boolean(lastMsg && lastMsg.senderId === myUid);
+    if (sentByMe) {
       const rafId = window.requestAnimationFrame(() => {
         scrollToBottom('smooth');
       });
@@ -2557,7 +2649,9 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   const handleRowTouchStart = (msg: ChatMessage, e: React.TouchEvent<HTMLDivElement>) => {
     if (e.touches.length !== 1) return;
     const target = e.target as HTMLElement | null;
-    if (target?.closest('[role="slider"], input, textarea')) return;
+    if (target?.closest('[role="slider"], input, textarea, button, a, label, [data-order-card]')) {
+      return;
+    }
     const touch = e.touches[0];
     swipeStateRef.current = {
       msgId: msg.id,
@@ -4340,9 +4434,11 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
         <div
           ref={messagesContainerRef}
           onScroll={handleMessagesScroll}
-          onWheel={cancelProgrammaticScroll}
-          onTouchStart={cancelProgrammaticScroll}
-          onPointerDown={cancelProgrammaticScroll}
+          onWheel={handleMessagesWheel}
+          onTouchStart={handleMessagesTouchStart}
+          onTouchMove={handleMessagesTouchMove}
+          onTouchEnd={handleMessagesTouchEnd}
+          onTouchCancel={handleMessagesTouchEnd}
           className="chatfi-chat-wallpaper flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2.5 py-3.5 sm:px-5 [overflow-anchor:none]"
         >
           <div ref={messagesContentRef} className="space-y-2.5">

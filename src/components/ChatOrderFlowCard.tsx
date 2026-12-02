@@ -348,7 +348,10 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
   };
 
   return (
-    <div className="mr-4 w-full max-w-[336px] sm:max-w-[380px] rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-sm overflow-hidden">
+    <div
+      data-order-card="true"
+      className="mr-4 w-full max-w-[336px] sm:max-w-[380px] rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-sm overflow-hidden"
+    >
       {/* Header */}
       <div className="border-b border-slate-100 bg-slate-50/90 px-3 py-2.5">
         <div className="flex items-center justify-between gap-2">
@@ -577,7 +580,8 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
                     <button
                       type="button"
                       disabled={payingOrder}
-                      onClick={async () => {
+                      onClick={async (e) => {
+                        e.stopPropagation();
                         setPayingOrder(true);
                         try {
                           await onPayOrder(order);
@@ -585,14 +589,18 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
                           setPayingOrder(false);
                         }
                       }}
-                      className="inline-flex min-h-[34px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#0E7A34] px-2.5 text-[11px] font-bold text-white transition hover:bg-[#0B5D27] disabled:opacity-60"
+                      className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#0E7A34] px-3 text-xs font-bold text-white transition hover:bg-[#0B5D27] active:scale-[0.98] disabled:opacity-60"
                     >
                       {payingOrder ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       ) : (
                         <CreditCard className="h-3.5 w-3.5" />
                       )}
-                      {order.asaasChargeId ? 'Ver Pix / Pagar' : 'Pagar agora'}
+                      {payingOrder
+                        ? 'Abrindo pagamento...'
+                        : order.asaasChargeId
+                          ? 'Ver Pix / Pagar'
+                          : 'Pagar agora'}
                     </button>
                   )}
                   {order.asaasChargeId && onRefreshPaymentStatus && (

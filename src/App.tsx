@@ -1672,6 +1672,10 @@ export default function App() {
       return undefined;
     }
     const chatId = getDeterministicChatId(authUser.uid, selectedPeer.uid);
+    // Immediately clear previous conversation's messages so the new chat never renders
+    // stale bubbles or miscalculates initial bottom-pinning before Firestore/local cache load.
+    setActiveMessages([]);
+    setLocalActiveMessages([]);
     seenActiveMsgIdsRef.current.clear();
     activeChatHydratedRef.current = false;
     activeChatOpenedAtRef.current = Date.now();
@@ -1696,6 +1700,8 @@ export default function App() {
       setActiveGroupPollsById({});
       return undefined;
     }
+    setActiveGroupMessages([]);
+    setActiveGroupPollsById({});
     seenActiveMsgIdsRef.current.clear();
     activeChatHydratedRef.current = false;
     activeChatOpenedAtRef.current = Date.now();
@@ -4347,7 +4353,8 @@ export default function App() {
     async (
       order: MixedOrder,
       paymentMethod: SplitPaymentMethod,
-      installments: number
+      installments: number,
+      extraCustomerInfo?: { cpfCnpj?: string }
     ): Promise<CreateAsaasChargeResult> => {
       const chargeResult = await createAsaasSplitCharge({
         orderId: order.id,
@@ -4356,6 +4363,8 @@ export default function App() {
         customerInfo: {
           name: order.buyerName || profile?.name,
           email: profile?.email,
+          phone: profile?.phone,
+          ...(extraCustomerInfo?.cpfCnpj ? { cpfCnpj: extraCustomerInfo.cpfCnpj } : {}),
         },
       });
       const b = chargeResult.splitBreakdown;
@@ -4373,7 +4382,7 @@ export default function App() {
         asaasChargeStatus: chargeResult.status,
         ...(chargeResult.invoiceUrl ? { asaasInvoiceUrl: chargeResult.invoiceUrl } : {}),
         ...(chargeResult.pixCopyPaste ? { asaasPixPayload: chargeResult.pixCopyPaste } : {}),
-      });
+      }).catch(() => {});
       if (profile?.uid === order.resellerId) {
         await updateRealPayment(`pay_rb_${order.id}`, {
           method: b.paymentMethod === 'credit_card' ? 'Cartão' : 'À vista',
@@ -4398,7 +4407,7 @@ export default function App() {
       }
       return chargeResult;
     },
-    [profile?.uid, profile?.name, profile?.email]
+    [profile?.uid, profile?.name, profile?.email, profile?.phone]
   );
 
   const handleSyncAsaasOrderStatus = useCallback(
@@ -4620,7 +4629,15 @@ export default function App() {
   );
 
   const handlePayOrderInChat = useCallback(
-    async (order: MixedOrder) => {
+    async (
+      order: MixedOrder,
+      overrideOptions?: {
+        paymentMethod?: SplitPaymentMethod;
+        installments?: number;
+        cpfCnpj?: string;
+        forceRegenerate?: boolean;
+      }
+    ) => {
       if (!profile) return;
       if (
         order.status === 'pending_inquiry' ||
@@ -4634,45 +4651,82 @@ export default function App() {
       }
       const isDirectMfg =
         order.factoryIds.length === 1 && order.factoryIds[0] === order.resellerId;
-      const method: SplitPaymentMethod = order.paymentMethod || 'pix';
-      const installments = method === 'credit_card' ? order.installments || 1 : 1;
+      const method: SplitPaymentMethod =
+        overrideOptions?.paymentMethod || order.paymentMethod || 'pix';
+      const installments =
+        method === 'credit_card'
+          ? overrideOptions?.installments || order.installments || 1
+          : 1;
+      const breakdown = calculateOrderSplit({
+        orderTotal: order.buyerFinalTotal,
+        factoryCostTotal: order.factoryCostTotal,
+        paymentMethod: method,
+        installments,
+        isDirectManufacturerSale: isDirectMfg,
+      });
+
+      if (
+        !overrideOptions?.forceRegenerate &&
+        order.asaasChargeId &&
+        (order.asaasPixPayload || order.asaasInvoiceUrl)
+      ) {
+        setChatOrderModalCharge({
+          orderId: order.id,
+          orderCode: order.orderCode,
+          mode: order.asaasInvoiceUrl ? 'live' : 'preview',
+          chargeId: order.asaasChargeId,
+          asaasStatus: order.asaasChargeStatus || 'PENDING',
+          invoiceUrl: order.asaasInvoiceUrl,
+          pixCopyPaste: order.asaasPixPayload,
+          splitBreakdown: breakdown,
+          hideResellerShare: isDirectMfg,
+          hideSplitExtract: true,
+        });
+        return;
+      }
+
+      // Open the payment modal IMMEDIATELY in loading state so the user always sees
+      // instant feedback and never experiences a "nothing opened" tap.
+      setChatOrderModalCharge({
+        orderId: order.id,
+        orderCode: order.orderCode,
+        mode: 'live',
+        chargeId: order.asaasChargeId || '',
+        asaasStatus: order.asaasChargeStatus || 'PENDING',
+        isLoading: true,
+        splitBreakdown: breakdown,
+        hideResellerShare: isDirectMfg,
+        hideSplitExtract: true,
+      });
+
       try {
-        if (order.asaasChargeId && (order.asaasPixPayload || order.asaasInvoiceUrl)) {
-          const breakdown = calculateOrderSplit({
-            orderTotal: order.buyerFinalTotal,
-            factoryCostTotal: order.factoryCostTotal,
-            paymentMethod: method,
-            installments,
-            isDirectManufacturerSale: isDirectMfg,
-          });
-          setChatOrderModalCharge({
-            orderId: order.id,
-            orderCode: order.orderCode,
-            mode: order.asaasInvoiceUrl ? 'live' : 'preview',
-            chargeId: order.asaasChargeId,
-            asaasStatus: order.asaasChargeStatus || 'PENDING',
-            invoiceUrl: order.asaasInvoiceUrl,
-            pixCopyPaste: order.asaasPixPayload,
-            splitBreakdown: breakdown,
-            hideResellerShare: isDirectMfg,
-            hideSplitExtract: true,
-          });
-          return;
-        }
         const chargeRes = await handleGenerateAsaasChargeForOrder(
           order,
           method,
-          installments
+          installments,
+          overrideOptions?.cpfCnpj ? { cpfCnpj: overrideOptions.cpfCnpj } : undefined
         );
         setChatOrderModalCharge(
           toAsaasChargeModalData(chargeRes, order.orderCode, order.id, isDirectMfg, true)
         );
       } catch (err) {
-        showToast(
+        const message =
           err instanceof Error
             ? err.message
-            : 'Não foi possível abrir o pagamento deste pedido.'
-        );
+            : 'Não foi possível gerar a cobrança deste pedido agora.';
+        setChatOrderModalCharge({
+          orderId: order.id,
+          orderCode: order.orderCode,
+          mode: 'live',
+          chargeId: order.asaasChargeId || '',
+          asaasStatus: 'PENDING',
+          isLoading: false,
+          errorMessage: message,
+          splitBreakdown: breakdown,
+          hideResellerShare: isDirectMfg,
+          hideSplitExtract: true,
+        });
+        showToast(message);
       }
     },
     [profile, handleGenerateAsaasChargeForOrder, showToast]
@@ -6193,14 +6247,16 @@ export default function App() {
 
         {/* Toast Notification */}
         {toastMessage && (
-          <div className="fixed left-3 right-3 sm:left-auto sm:right-4 top-3 z-50 sm:max-w-sm rounded-xl border border-emerald-200 bg-[#0E7A34] px-4 py-2.5 text-xs font-semibold text-white shadow-lg">
+          <div className="fixed left-3 right-3 sm:left-auto sm:right-4 top-[calc(env(safe-area-inset-top,0px)+12px)] z-[110] sm:max-w-sm rounded-xl border border-emerald-200 bg-[#0E7A34] px-4 py-2.5 text-xs font-semibold text-white shadow-lg">
             {toastMessage}
           </div>
         )}
 
         {/* Active Tab Viewport */}
         <main
-          className={`relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden ${
+          className={`relative z-10 flex-1 min-h-0 overflow-x-hidden ${
+            activeTab === 'chats' ? 'overflow-hidden' : 'overflow-y-auto'
+          } ${
             !mobileInChat
               ? '-mt-3 rounded-t-[24px] bg-[#F2F7F4] shadow-[0_-6px_20px_rgba(3,51,22,0.18)] md:mt-0 md:rounded-none md:bg-transparent md:shadow-none'
               : ''
@@ -6210,7 +6266,7 @@ export default function App() {
             <div className="flex h-full min-h-0 w-full overflow-hidden">
               {/* Chat List Sidebar */}
               <section
-                className={`w-full md:w-80 lg:w-96 shrink-0 flex-col border-r border-emerald-950/10 bg-white ${
+                className={`h-full min-h-0 w-full md:w-80 lg:w-96 shrink-0 flex-col overflow-hidden border-r border-emerald-950/10 bg-white ${
                   selectedPeer || selectedGroupId ? 'hidden md:flex' : 'flex'
                 }`}
               >
@@ -7436,7 +7492,7 @@ export default function App() {
 
               {/* Active Chat Thread Area */}
               <section
-                className={`flex-1 flex-col min-w-0 ${
+                className={`h-full min-h-0 flex-1 flex-col min-w-0 overflow-hidden ${
                   selectedPeer || selectedGroupId ? 'flex' : 'hidden md:flex'
                 }`}
               >
@@ -7899,6 +7955,7 @@ export default function App() {
                   />
                 ) : selectedPeer ? (
                   <ChatThreadView
+                    key={getDeterministicChatId(profile.uid, selectedPeer.uid)}
                     myUid={profile.uid}
                     myName={profile.name}
                     myAvatarUrl={profile.avatarUrl}
@@ -10157,6 +10214,19 @@ export default function App() {
         data={chatOrderModalCharge}
         onClose={() => setChatOrderModalCharge(null)}
         onCopySuccess={(msg) => showToast(msg)}
+        onRetryGenerate={async ({ orderId, paymentMethod, installments, cpfCnpj }) => {
+          const target = ordersById.get(orderId);
+          if (!target) {
+            showToast('Pedido não encontrado para gerar pagamento.');
+            return;
+          }
+          await handlePayOrderInChat(target, {
+            paymentMethod,
+            installments,
+            cpfCnpj,
+            forceRegenerate: true,
+          });
+        }}
         onVerifyStatus={async (orderId: string) => {
           const target = ordersById.get(orderId);
           if (!target) return null;

@@ -7,12 +7,13 @@ import {
   Copy,
   CreditCard,
   ExternalLink,
+  Loader2,
   QrCode,
   RefreshCw,
   ShieldCheck,
   X,
 } from 'lucide-react';
-import type { OrderSplitBreakdown } from '../types/zapei';
+import type { OrderSplitBreakdown, SplitPaymentMethod } from '../types/zapei';
 import { formatBRL } from '../lib/gradeParser';
 import {
   formatAsaasStatusLabel,
@@ -30,6 +31,8 @@ export interface AsaasChargeModalData {
   pixQrCode?: string;
   pixCopyPaste?: string;
   message?: string;
+  errorMessage?: string;
+  isLoading?: boolean;
   missingWallets?: Array<{ role: 'manufacturer' | 'reseller'; uid: string; label: string }>;
   splitBreakdown: OrderSplitBreakdown;
   hideResellerShare?: boolean;
@@ -42,6 +45,12 @@ interface AsaasChargeModalProps {
   onClose: () => void;
   onVerifyStatus: (orderId: string) => Promise<AsaasOrderStatusResult | null>;
   onCopySuccess?: (message: string) => void;
+  onRetryGenerate?: (options: {
+    orderId: string;
+    paymentMethod: SplitPaymentMethod;
+    installments: number;
+    cpfCnpj?: string;
+  }) => Promise<void>;
 }
 
 export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
@@ -50,10 +59,15 @@ export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
   onClose,
   onVerifyStatus,
   onCopySuccess,
+  onRetryGenerate,
 }) => {
   const [generatedQrUrl, setGeneratedQrUrl] = useState<string>('');
   const [copiedPix, setCopiedPix] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const [cpfDraft, setCpfDraft] = useState('');
+  const [retryMethod, setRetryMethod] = useState<SplitPaymentMethod>('pix');
+  const [retryInstallments, setRetryInstallments] = useState<number>(1);
   const [statusFeedback, setStatusFeedback] = useState('');
   const [liveOverride, setLiveOverride] = useState<{
     asaasStatus?: string;
@@ -66,7 +80,11 @@ export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
     setLiveOverride(null);
     setStatusFeedback('');
     setCopiedPix(false);
-  }, [data?.orderId, data?.chargeId]);
+    if (data?.splitBreakdown) {
+      setRetryMethod(data.splitBreakdown.paymentMethod || 'pix');
+      setRetryInstallments(data.splitBreakdown.installments || 1);
+    }
+  }, [data?.orderId, data?.chargeId, data?.splitBreakdown?.paymentMethod, data?.splitBreakdown?.installments]);
 
   const effectiveStatus = liveOverride?.asaasStatus ?? data?.asaasStatus;
   const effectiveInvoiceUrl = liveOverride?.invoiceUrl ?? data?.invoiceUrl;
@@ -158,14 +176,35 @@ export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
     }
   };
 
+  const isGenerating = Boolean(data.isLoading || retrying);
+  const needsCpfPrompt = Boolean(
+    data.errorMessage && /cpf|cnpj|cliente/i.test(data.errorMessage)
+  );
+
+  const handleRetryClick = async () => {
+    if (!onRetryGenerate || isGenerating) return;
+    setRetrying(true);
+    setStatusFeedback('');
+    try {
+      await onRetryGenerate({
+        orderId: data.orderId,
+        paymentMethod: retryMethod,
+        installments: retryMethod === 'credit_card' ? retryInstallments : 1,
+        cpfCnpj: cpfDraft.replace(/\D/g, '') || undefined,
+      });
+    } finally {
+      setRetrying(false);
+    }
+  };
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3.5 sm:p-5 backdrop-blur-xs"
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/65 p-3.5 pt-safe pb-safe sm:p-5 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-labelledby="asaas-modal-title"
     >
-      <div className="relative flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+      <div className="relative flex max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
         {/* Header */}
         <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-5 py-4">
           <div className="min-w-0">
@@ -181,7 +220,11 @@ export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
               </h2>
             </div>
             <p className="mt-0.5 font-mono text-[11px] text-slate-500">
-              Cobrança: {data.chargeId}
+              {isGenerating
+                ? 'Preparando cobrança...'
+                : data.chargeId
+                  ? `Cobrança: ${data.chargeId}`
+                  : 'Escolha ou tente gerar o pagamento abaixo'}
             </p>
           </div>
           <button
@@ -241,116 +284,218 @@ export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
             </div>
           </div>
 
-          {data.message && (
-            <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700">
-              {data.hideSplitExtract &&
-              /split|wallet|fabricante|vendedor|revendedor/i.test(data.message)
-                ? 'Pagamento pronto. Utilize o QR Code Pix ou abra a fatura abaixo para concluir seu pedido.'
-                : data.message}
+          {isGenerating ? (
+            <div className="flex flex-col items-center justify-center rounded-2xl border border-emerald-200 bg-emerald-50/50 px-4 py-8 text-center space-y-2.5">
+              <Loader2 className="h-8 w-8 animate-spin text-[#0E7A34]" />
+              <p className="text-sm font-bold text-slate-900">
+                Gerando pagamento do pedido {data.orderCode}...
+              </p>
+              <p className="max-w-xs text-xs text-slate-600">
+                Aguarde um instante enquanto preparamos o QR Code Pix ou link da fatura.
+              </p>
             </div>
-          )}
-
-          {!data.hideSplitExtract && data.missingWallets && data.missingWallets.length > 0 && (
-            <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-              <span>
-                Wallet ID Asaas pendente para:{' '}
-                <strong>{data.missingWallets.map((w) => w.label).join(', ')}</strong>.
-              </span>
-            </div>
-          )}
-
-          {/* QR Code Pix Display */}
-          <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-200 bg-white p-4 text-center space-y-2.5">
-            {generatedQrUrl ? (
-              <>
-                <img
-                  src={generatedQrUrl}
-                  alt="QR Code Pix Asaas"
-                  className="h-48 w-48 rounded-xl border border-slate-100 object-contain p-1"
-                />
-                <p className="text-xs font-medium text-slate-600">
-                  Aponte a câmera do app do seu banco para pagar via Pix.
-                </p>
-              </>
-            ) : (
-              <div className="flex flex-col items-center py-4 space-y-2">
-                <div className="flex h-20 w-20 items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-slate-50 text-slate-400">
-                  <QrCode className="h-10 w-10" />
+          ) : data.errorMessage ? (
+            <div className="space-y-3 rounded-2xl border border-amber-300 bg-amber-50 p-4">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+                <div className="min-w-0 space-y-1">
+                  <p className="text-xs font-bold text-amber-950">
+                    Não foi possível gerar a cobrança automaticamente
+                  </p>
+                  <p className="text-xs leading-relaxed text-amber-900">
+                    {data.errorMessage}
+                  </p>
                 </div>
-                <p className="text-xs font-semibold text-slate-800">
-                  {data.mode === 'preview'
-                    ? 'QR Code Pix em modo de preparação (sem ASAAS_API_KEY ativa no servidor)'
-                    : breakdown.paymentMethod === 'credit_card'
-                      ? 'Pagamento via Cartão de Crédito selecionado'
-                      : 'QR Code Pix indisponível para esta cobrança'}
-                </p>
-                <p className="max-w-xs text-[11px] text-slate-500">
-                  Use o botão &ldquo;Abrir Fatura / Pagar com Cartão&rdquo; ou copie o código Pix abaixo quando emitido em produção/sandbox Asaas.
-                </p>
               </div>
-            )}
-          </div>
 
-          {/* Primary Action Buttons */}
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            <button
-              type="button"
-              onClick={() => void handleCopyPix()}
-              className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[#0E7A34] px-4 text-xs font-semibold text-white transition hover:bg-[#0B5D27]"
-            >
-              {copiedPix ? (
-                <>
-                  <CheckCircle2 className="h-4 w-4" />
-                  Código Pix Copiado!
-                </>
-              ) : (
-                <>
-                  <Copy className="h-4 w-4" />
-                  Copiar Código Pix
-                </>
+              {onRetryGenerate && (
+                <div className="space-y-2.5 pt-1">
+                  {needsCpfPrompt && (
+                    <div>
+                      <label className="mb-1 block text-[11px] font-bold text-slate-700">
+                        Informe seu CPF ou CNPJ para emitir o Pix / Cartão *
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={cpfDraft}
+                        onChange={(e) => setCpfDraft(e.target.value)}
+                        placeholder="000.000.000-00"
+                        className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-[#0E7A34] focus:outline-none"
+                      />
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRetryMethod('pix');
+                        setRetryInstallments(1);
+                      }}
+                      className={`flex h-10 items-center justify-center gap-1.5 rounded-xl border text-xs font-bold transition ${
+                        retryMethod === 'pix'
+                          ? 'border-[#0E7A34] bg-[#0E7A34]/10 text-[#0E7A34]'
+                          : 'border-slate-200 bg-white text-slate-700'
+                      }`}
+                    >
+                      <QrCode className="h-3.5 w-3.5" />
+                      Pix à vista
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRetryMethod('credit_card')}
+                      className={`flex h-10 items-center justify-center gap-1.5 rounded-xl border text-xs font-bold transition ${
+                        retryMethod === 'credit_card'
+                          ? 'border-[#0E7A34] bg-[#0E7A34]/10 text-[#0E7A34]'
+                          : 'border-slate-200 bg-white text-slate-700'
+                      }`}
+                    >
+                      <CreditCard className="h-3.5 w-3.5" />
+                      Cartão
+                    </button>
+                  </div>
+
+                  {retryMethod === 'credit_card' && (
+                    <select
+                      value={retryInstallments}
+                      onChange={(e) => setRetryInstallments(Number(e.target.value) || 1)}
+                      className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 focus:border-[#0E7A34] focus:outline-none"
+                    >
+                      {Array.from({ length: 12 }, (_, idx) => idx + 1).map((n) => (
+                        <option key={n} value={n}>
+                          {n === 1 ? '1x à vista no cartão' : `${n}x no cartão`}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => void handleRetryClick()}
+                    disabled={isGenerating}
+                    className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#0E7A34] px-4 text-xs font-bold text-white transition hover:bg-[#0B5D27] disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-4 w-4 ${isGenerating ? 'animate-spin' : ''}`} />
+                    Gerar cobrança agora
+                  </button>
+                </div>
               )}
-            </button>
+            </div>
+          ) : (
+            <>
+              {data.message && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700">
+                  {data.hideSplitExtract &&
+                  /split|wallet|fabricante|vendedor|revendedor/i.test(data.message)
+                    ? 'Pagamento pronto. Utilize o QR Code Pix ou abra a fatura abaixo para concluir seu pedido.'
+                    : data.message}
+                </div>
+              )}
 
-            {effectiveInvoiceUrl ? (
-              <a
-                href={effectiveInvoiceUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[#0D2B3E] px-4 text-xs font-semibold text-white transition hover:bg-[#143d57]"
-              >
-                <CreditCard className="h-4 w-4" />
-                Abrir Fatura / Pagar com Cartão
-                <ExternalLink className="h-3.5 w-3.5" />
-              </a>
-            ) : (
+              {!data.hideSplitExtract && data.missingWallets && data.missingWallets.length > 0 && (
+                <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                  <span>
+                    Wallet ID Asaas pendente para:{' '}
+                    <strong>{data.missingWallets.map((w) => w.label).join(', ')}</strong>.
+                  </span>
+                </div>
+              )}
+
+              {/* QR Code Pix Display */}
+              <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-200 bg-white p-4 text-center space-y-2.5">
+                {generatedQrUrl ? (
+                  <>
+                    <img
+                      src={generatedQrUrl}
+                      alt="QR Code Pix Asaas"
+                      className="h-48 w-48 rounded-xl border border-slate-100 object-contain p-1"
+                    />
+                    <p className="text-xs font-medium text-slate-600">
+                      Aponte a câmera do app do seu banco para pagar via Pix.
+                    </p>
+                  </>
+                ) : (
+                  <div className="flex flex-col items-center py-4 space-y-2">
+                    <div className="flex h-20 w-20 items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-slate-50 text-slate-400">
+                      <QrCode className="h-10 w-10" />
+                    </div>
+                    <p className="text-xs font-semibold text-slate-800">
+                      {data.mode === 'preview'
+                        ? 'QR Code Pix em modo de preparação (aguardando chave Asaas ativa no servidor)'
+                        : breakdown.paymentMethod === 'credit_card'
+                          ? 'Pagamento via Cartão de Crédito selecionado'
+                          : 'QR Code Pix indisponível para esta cobrança'}
+                    </p>
+                    <p className="max-w-xs text-[11px] text-slate-500">
+                      Use o botão &ldquo;Abrir Fatura / Pagar com Cartão&rdquo; ou copie o código Pix abaixo quando emitido em produção/sandbox Asaas.
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {/* Primary Action Buttons */}
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyPix()}
+                  className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[#0E7A34] px-4 text-xs font-semibold text-white transition hover:bg-[#0B5D27]"
+                >
+                  {copiedPix ? (
+                    <>
+                      <CheckCircle2 className="h-4 w-4" />
+                      Código Pix Copiado!
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-4 w-4" />
+                      Copiar Código Pix
+                    </>
+                  )}
+                </button>
+
+                {effectiveInvoiceUrl ? (
+                  <a
+                    href={effectiveInvoiceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[#0D2B3E] px-4 text-xs font-semibold text-white transition hover:bg-[#143d57]"
+                  >
+                    <CreditCard className="h-4 w-4" />
+                    Abrir Fatura / Pagar com Cartão
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    disabled
+                    title="Link da fatura disponível após configurar ASAAS_API_KEY no servidor"
+                    className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-100 px-4 text-xs font-semibold text-slate-500 cursor-not-allowed"
+                  >
+                    <CreditCard className="h-4 w-4" />
+                    Abrir Fatura / Pagar com Cartão
+                  </button>
+                )}
+              </div>
+
+              {/* Real-time Status Polling Button */}
               <button
                 type="button"
-                disabled
-                title="Link da fatura disponível após configurar ASAAS_API_KEY no servidor"
-                className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-100 px-4 text-xs font-semibold text-slate-500 cursor-not-allowed"
+                disabled={checking}
+                onClick={() => void handleCheckStatus()}
+                className="flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#0D2B3E]/20 bg-slate-50 px-4 text-xs font-bold text-[#0D2B3E] transition hover:bg-slate-100 disabled:opacity-50"
               >
-                <CreditCard className="h-4 w-4" />
-                Abrir Fatura / Pagar com Cartão
+                <RefreshCw className={`h-4 w-4 ${checking ? 'animate-spin' : ''}`} />
+                {checking ? 'Consultando Asaas...' : 'Já paguei / Verificar Status'}
               </button>
-            )}
-          </div>
 
-          {/* Real-time Status Polling Button */}
-          <button
-            type="button"
-            disabled={checking}
-            onClick={() => void handleCheckStatus()}
-            className="flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#0D2B3E]/20 bg-slate-50 px-4 text-xs font-bold text-[#0D2B3E] transition hover:bg-slate-100 disabled:opacity-50"
-          >
-            <RefreshCw className={`h-4 w-4 ${checking ? 'animate-spin' : ''}`} />
-            {checking ? 'Consultando Asaas...' : 'Já paguei / Verificar Status'}
-          </button>
-
-          {statusFeedback && (
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-[#0E7A34]">
-              {statusFeedback}
-            </div>
+              {statusFeedback && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-[#0E7A34]">
+                  {statusFeedback}
+                </div>
+              )}
+            </>
           )}
 
           {/* Split Transparency Extract (Internal Seller Panels Only — hidden for buyers) */}
