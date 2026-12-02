@@ -31,6 +31,7 @@ import {
   evaluateSubscriptionCycle,
   formatPlanDatePtBr,
 } from '../lib/subscriptionPlanUtils';
+import { SplitStepsGuide } from './SplitStepsGuide';
 
 interface CommercialTrialModalProps {
   targetRole: Extract<CommercialMode, 'manufacturer' | 'reseller'>;
@@ -206,13 +207,24 @@ export const CommercialTrialModal: React.FC<CommercialTrialModalProps> = ({
           </div>
         )}
 
-        <div className="mt-4 flex items-start gap-2 rounded-xl bg-slate-50 px-3.5 py-3 text-xs text-slate-600">
-          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#0E7A34]" />
-          <span>
-            {isFactory
-              ? 'Seu painel já abre pronto para anunciar itens de qualquer categoria com foto, preço e detalhes sob medida.'
-              : 'Seu painel já abre pronto para conectar anunciantes e fábricas parceiras, montar sua vitrine com cálculo automático de comissão e controlar seus ganhos — separando o valor do anunciante da sua margem para ajudar a evitar que o preço do produto sobrecarregue o seu faturamento.'}
-          </span>
+        <div className="mt-4 space-y-2.5">
+          <div className="flex items-start gap-2 rounded-xl bg-slate-50 px-3.5 py-3 text-xs text-slate-600">
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#0E7A34]" />
+            <span>
+              {isFactory
+                ? 'Seu painel já abre pronto para anunciar itens de qualquer categoria com foto, preço e detalhes sob medida.'
+                : 'Seu painel já abre pronto para conectar anunciantes e fábricas parceiras, montar sua vitrine com cálculo automático de comissão e controlar seus ganhos — separando o valor do anunciante da sua margem para ajudar a evitar que o preço do produto sobrecarregue o seu faturamento.'}
+            </span>
+          </div>
+
+          <SplitStepsGuide
+            title="Etapas para usar o Split de pagamento"
+            collapsible
+            defaultOpen={false}
+            compact
+            showAsaasLink={false}
+            showAllAccountsNote
+          />
         </div>
 
         <div className="mt-5 flex gap-2.5">

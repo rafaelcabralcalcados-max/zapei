@@ -7,6 +7,7 @@ import {
   HelpCircle,
   Wallet,
 } from 'lucide-react';
+import { SplitStepsGuide } from './SplitStepsGuide';
 
 interface WalletIdSplitCardProps {
   currentWalletId?: string;
@@ -124,11 +125,27 @@ export const WalletIdSplitCard: React.FC<WalletIdSplitCardProps> = ({
           <CheckCircle2 className="h-4 w-4 shrink-0" />
           <span>
             {justSaved
-              ? `Wallet ID Asaas salva com sucesso (${savedValue})! Seus recebimentos via Split já estão ativos.`
-              : `Wallet ID Asaas salva e ativa para recebimento Split: ${savedValue}`}
+              ? `Wallet ID Asaas salva com sucesso (${savedValue})! Lembre-se de manter o Split habilitado no Asaas.`
+              : `Wallet ID Asaas salva para recebimento Split: ${savedValue}`}
           </span>
         </div>
       )}
+
+      <div className="rounded-xl border border-amber-200/80 bg-amber-50/70 px-3 py-2 text-[11px] leading-relaxed text-amber-950">
+        <strong>Separação de valores sem sobrecarregar seu faturamento:</strong> todas as contas
+        Asaas envolvidas precisam estar com o Split habilitado em{' '}
+        <strong>Integrações &gt; Segurança &gt; Habilitar Split</strong> (confirmando por{' '}
+        <strong>Token SMS</strong> ou <strong>Token App</strong>).
+      </div>
+
+      <SplitStepsGuide
+        title="Guia visual: etapas para usar o Split"
+        collapsible
+        defaultOpen={false}
+        compact={compact}
+        showAsaasLink={false}
+        showAllAccountsNote
+      />
 
       {/* Discreet Help Toggle & Direct Asaas Link */}
       <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
@@ -139,7 +156,7 @@ export const WalletIdSplitCard: React.FC<WalletIdSplitCardProps> = ({
           className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-1.5 py-1 text-xs font-semibold text-[#0D2B3E] transition hover:bg-slate-100"
         >
           <HelpCircle className="h-3.5 w-3.5 text-[#0E7A34]" />
-          <span>Como conseguir meu Wallet ID?</span>
+          <span>Como configurar Wallet ID e habilitar Split?</span>
           {showGuide ? (
             <ChevronUp className="h-3.5 w-3.5 text-slate-500" />
           ) : (
@@ -160,7 +177,7 @@ export const WalletIdSplitCard: React.FC<WalletIdSplitCardProps> = ({
       {showGuide && (
         <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 space-y-3 text-xs text-slate-700">
           <p className="font-bold text-slate-900">
-            Passo a passo para encontrar seu Wallet ID no Asaas:
+            Passo a passo para configurar Wallet ID e habilitar Split no Asaas:
           </p>
           <ol className="space-y-2">
             <li className="flex items-start gap-2.5">
@@ -176,7 +193,7 @@ export const WalletIdSplitCard: React.FC<WalletIdSplitCardProps> = ({
                 2
               </span>
               <span>
-                No menu do Asaas, vá em <strong>Configurações da Conta → Integrações</strong> (ou <strong>Minha Conta → Dados da Conta</strong>).
+                No menu do Asaas, vá em <strong>Configurações da Conta → Integrações</strong> (ou <strong>Minha Conta → Dados da Conta</strong>) e copie o <strong>Wallet ID</strong>.
               </span>
             </li>
             <li className="flex items-start gap-2.5">
@@ -184,7 +201,9 @@ export const WalletIdSplitCard: React.FC<WalletIdSplitCardProps> = ({
                 3
               </span>
               <span>
-                Copie o código chamado <strong>Wallet ID</strong> (um código longo com letras, números e traços).
+                Ainda no Asaas, acesse <strong>Integrações &gt; Segurança</strong>, clique em{' '}
+                <strong>Habilitar Split</strong> no painel <strong>Habilitar Split de pagamento</strong> e
+                confirme com o código por <strong>SMS</strong> ou <strong>Token App</strong>.
               </span>
             </li>
             <li className="flex items-start gap-2.5">
@@ -192,7 +211,8 @@ export const WalletIdSplitCard: React.FC<WalletIdSplitCardProps> = ({
                 4
               </span>
               <span>
-                Volte aqui no ChatFi, cole o código no campo acima e clique em <strong>Salvar Wallet ID</strong>.
+                Volte aqui no ChatFi, cole o <strong>Wallet ID</strong> no campo acima e clique em{' '}
+                <strong>Salvar Wallet ID</strong>.
               </span>
             </li>
           </ol>

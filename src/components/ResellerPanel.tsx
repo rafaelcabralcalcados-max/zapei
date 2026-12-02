@@ -57,9 +57,11 @@ import { BACK_PRIORITY, useSystemBackHandler } from '../lib/backNavigation';
 import { evaluateSubscriptionCycle, formatPlanDatePtBr } from '../lib/subscriptionPlanUtils';
 import {
   canCancelUnpaidOrder,
+  AsaasChargeError,
   formatAsaasStatusLabel,
   formatReservationRemaining,
   getOrderReservationDeadlineMs,
+  isAsaasSplitDisabledMessage,
   type AsaasOrderStatusResult,
   type CancelOrderResult,
   type CreateAsaasChargeResult,
@@ -178,7 +180,8 @@ interface ResellerPanelProps {
   onGenerateAsaasCharge?: (
     order: MixedOrder,
     paymentMethod: SplitPaymentMethod,
-    installments: number
+    installments: number,
+    extraCustomerInfo?: { cpfCnpj?: string }
   ) => Promise<CreateAsaasChargeResult>;
   onSyncAsaasStatus?: (order: MixedOrder) => Promise<AsaasOrderStatusResult | null>;
   onCancelOrder?: (
@@ -1838,6 +1841,18 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
                                   onClick={async () => {
                                     setChargeLoadingId(order.id);
                                     setFeedback('');
+                                    setActiveModalCharge({
+                                      orderId: order.id,
+                                      orderCode: order.orderCode,
+                                      mode: 'live',
+                                      chargeId: resolvedChargeId || '',
+                                      asaasStatus: resolvedStatus || 'PENDING',
+                                      isLoading: true,
+                                      errorMessage: undefined,
+                                      errorCode: undefined,
+                                      splitDisabled: false,
+                                      splitBreakdown: liveBreakdown,
+                                    });
                                     try {
                                       const res = await onGenerateAsaasCharge(
                                         order,
@@ -1857,11 +1872,28 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
                                           : `Cobrança Asaas preparada (${res.chargeId}).`
                                       );
                                     } catch (err) {
-                                      setFeedback(
+                                      const message =
                                         err instanceof Error
                                           ? err.message
-                                          : 'Falha ao gerar cobrança Asaas.'
+                                          : 'Falha ao gerar cobrança Asaas.';
+                                      const errorCode =
+                                        err instanceof AsaasChargeError ? err.errorCode : undefined;
+                                      const splitDisabled = Boolean(
+                                        (err instanceof AsaasChargeError && err.splitDisabled) ||
+                                          isAsaasSplitDisabledMessage(message, errorCode)
                                       );
+                                      setActiveModalCharge({
+                                        orderId: order.id,
+                                        orderCode: order.orderCode,
+                                        mode: 'live',
+                                        chargeId: resolvedChargeId || '',
+                                        asaasStatus: 'PENDING',
+                                        isLoading: false,
+                                        errorMessage: message,
+                                        errorCode,
+                                        splitDisabled,
+                                        splitBreakdown: liveBreakdown,
+                                      });
                                     } finally {
                                       setChargeLoadingId(null);
                                     }
@@ -3236,6 +3268,63 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
         isOpen={Boolean(activeModalCharge)}
         data={activeModalCharge}
         onClose={() => setActiveModalCharge(null)}
+        onRetryGenerate={
+          onGenerateAsaasCharge
+            ? async ({ orderId, paymentMethod, installments, cpfCnpj }) => {
+                const order = myOrders.find((o) => o.id === orderId);
+                if (!order) return;
+                const retryBreakdown = calculateOrderSplit({
+                  orderTotal: order.buyerFinalTotal,
+                  factoryCostTotal: order.factoryCostTotal,
+                  paymentMethod,
+                  installments,
+                });
+                setActiveModalCharge({
+                  orderId: order.id,
+                  orderCode: order.orderCode,
+                  mode: 'live',
+                  chargeId: order.asaasChargeId || '',
+                  asaasStatus: order.asaasChargeStatus || 'PENDING',
+                  isLoading: true,
+                  errorMessage: undefined,
+                  errorCode: undefined,
+                  splitDisabled: false,
+                  splitBreakdown: retryBreakdown,
+                });
+                try {
+                  const res = await onGenerateAsaasCharge(
+                    order,
+                    paymentMethod,
+                    installments,
+                    cpfCnpj ? { cpfCnpj } : undefined
+                  );
+                  setChargeResultsByOrder((p) => ({ ...p, [order.id]: res }));
+                  setActiveModalCharge(toAsaasChargeModalData(res, order.orderCode, order.id));
+                } catch (err) {
+                  const message =
+                    err instanceof Error ? err.message : 'Falha ao gerar cobrança Asaas.';
+                  const errorCode =
+                    err instanceof AsaasChargeError ? err.errorCode : undefined;
+                  const splitDisabled = Boolean(
+                    (err instanceof AsaasChargeError && err.splitDisabled) ||
+                      isAsaasSplitDisabledMessage(message, errorCode)
+                  );
+                  setActiveModalCharge({
+                    orderId: order.id,
+                    orderCode: order.orderCode,
+                    mode: 'live',
+                    chargeId: order.asaasChargeId || '',
+                    asaasStatus: 'PENDING',
+                    isLoading: false,
+                    errorMessage: message,
+                    errorCode,
+                    splitDisabled,
+                    splitBreakdown: retryBreakdown,
+                  });
+                }
+              }
+            : undefined
+        }
         onVerifyStatus={async (orderId) => {
           const order = myOrders.find((o) => o.id === orderId);
           if (!order || !onSyncAsaasStatus) return null;

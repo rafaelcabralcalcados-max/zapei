@@ -1807,8 +1807,11 @@ export function subscribeChatMessages(
 
   let msgsA: Array<{ msg: ChatMessage; ms: number }> = [];
   let msgsB: Array<{ msg: ChatMessage; ms: number }> = [];
+  let readyA = false;
+  let readyB = false;
 
   const emit = () => {
+    if (!readyA || !readyB) return;
     const map = new Map<string, { msg: ChatMessage; ms: number }>();
     for (const entry of [...msgsA, ...msgsB]) {
       map.set(entry.msg.id, entry);
@@ -1874,18 +1877,28 @@ export function subscribeChatMessages(
     qA,
     (snap) => {
       msgsA = snap.docs.map((ds) => parseMsg({ id: ds.id, data: () => ds.data() }));
+      readyA = true;
       emit();
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, `chats/${chatId}/messages`)
+    (error) => {
+      readyA = true;
+      emit();
+      handleFirestoreError(error, OperationType.LIST, `chats/${chatId}/messages`);
+    }
   );
 
   const unsubB = onSnapshot(
     qB,
     (snap) => {
       msgsB = snap.docs.map((ds) => parseMsg({ id: ds.id, data: () => ds.data() }));
+      readyB = true;
       emit();
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, `chats/${chatId}/messages`)
+    (error) => {
+      readyB = true;
+      emit();
+      handleFirestoreError(error, OperationType.LIST, `chats/${chatId}/messages`);
+    }
   );
 
   return () => {

@@ -251,6 +251,7 @@ interface ChatThreadViewProps {
   onSendImage: (blob: Blob, caption: string) => Promise<void>;
   onSendVideo: (blob: Blob, durationLabel: string, caption: string) => Promise<void>;
   onSendPdf?: (blob: Blob, fileName: string) => Promise<void>;
+  isLoadingInitialMessages?: boolean;
   onForwardMessage?: (target: ForwardTarget, msg: ChatMessage) => Promise<void>;
   onDeleteMessagesForMe?: (messageIds: string[]) => Promise<void> | void;
   onDeleteMessagesForAll?: (messages: ChatMessage[]) => Promise<void> | void;
@@ -906,6 +907,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   onSendImage,
   onSendVideo,
   onSendPdf,
+  isLoadingInitialMessages = false,
   onForwardMessage,
   onDeleteMessagesForMe,
   onDeleteMessagesForAll,
@@ -1129,6 +1131,8 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   const prevLastMsgIdRef = useRef<string | null>(null);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [pendingNewMessagesCount, setPendingNewMessagesCount] = useState(0);
+  const [initialScrollReady, setInitialScrollReady] = useState(false);
+  const initialScrollReadyRef = useRef<boolean>(false);
 
   const activeChatId = useMemo(
     () => (groupInfo ? groupInfo.group.groupId : getDeterministicChatId(myUid, peer.uid)),
@@ -1474,18 +1478,35 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     };
   }, [activeChatId]);
 
+  // Safety timeout: never keep messages hidden for more than 1.2s even on very slow connections
+  useEffect(() => {
+    if (initialScrollReady) return undefined;
+    const timer = window.setTimeout(() => {
+      if (!userManuallyScrolledRef.current) {
+        snapToBottomImmediate();
+      }
+      initialScrollReadyRef.current = true;
+      setInitialScrollReady(true);
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [initialScrollReady, activeChatId, snapToBottomImmediate]);
+
   useLayoutEffect(() => {
     const count = renderedMessages.length;
     const lastMsg = count > 0 ? renderedMessages[count - 1] : null;
     const lastMsgId = lastMsg ? lastMsg.id : null;
     const chatChanged = lastChatKeyRef.current !== activeChatId;
 
-    const scheduleBottomSettle = () => {
+    const scheduleBottomSettle = (revealAfterSnap: boolean) => {
       snapToBottomImmediate();
       let raf2 = 0;
       const raf1 = window.requestAnimationFrame(() => {
         if (!userManuallyScrolledRef.current) {
           snapToBottomImmediate();
+        }
+        if (revealAfterSnap) {
+          initialScrollReadyRef.current = true;
+          setInitialScrollReady(true);
         }
         raf2 = window.requestAnimationFrame(() => {
           if (!userManuallyScrolledRef.current) {
@@ -1496,6 +1517,10 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       const settleTimer = window.setTimeout(() => {
         if (!userManuallyScrolledRef.current) {
           snapToBottomImmediate();
+        }
+        if (revealAfterSnap) {
+          initialScrollReadyRef.current = true;
+          setInitialScrollReady(true);
         }
       }, 180);
       return () => {
@@ -1509,16 +1534,30 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       lastChatKeyRef.current = activeChatId;
       prevMessageCountRef.current = count;
       prevLastMsgIdRef.current = lastMsgId;
-      hasHydratedInitialMessagesRef.current = count > 0;
+      hasHydratedInitialMessagesRef.current = !isLoadingInitialMessages && count > 0;
       userManuallyScrolledRef.current = false;
       isNearBottomRef.current = true;
       lastUserUpIntentAtRef.current = 0;
       initialPinUntilRef.current = Date.now() + 3500;
       setShowScrollToBottom(false);
       setPendingNewMessagesCount(0);
+      initialScrollReadyRef.current = false;
+      setInitialScrollReady(false);
 
-      // Snap synchronously before browser paint so the chat always opens at the newest item
-      return scheduleBottomSettle();
+      if (isLoadingInitialMessages) {
+        return undefined;
+      }
+
+      // Snap synchronously before browser paint so the chat reveals directly at the newest item
+      return scheduleBottomSettle(true);
+    }
+
+    // While cloud messages for a cold-opened chat are still arriving, keep the partial
+    // local-only snapshot hidden so the user never sees earlier messages flash and jump.
+    if (isLoadingInitialMessages) {
+      prevMessageCountRef.current = count;
+      prevLastMsgIdRef.current = lastMsgId;
+      return undefined;
     }
 
     const prevCount = prevMessageCountRef.current;
@@ -1528,18 +1567,22 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     prevMessageCountRef.current = count;
     prevLastMsgIdRef.current = lastMsgId;
 
-    // First non-empty hydration (e.g., local cache or Firestore snapshot arriving after open)
-    if (!hasHydratedInitialMessagesRef.current && count > 0) {
-      hasHydratedInitialMessagesRef.current = true;
+    // Cloud hydration finished for the first time (or first non-empty batch arrived)
+    if (!initialScrollReadyRef.current || (!hasHydratedInitialMessagesRef.current && count > 0)) {
+      if (count > 0) {
+        hasHydratedInitialMessagesRef.current = true;
+      }
       if (!userManuallyScrolledRef.current) {
         initialPinUntilRef.current = Date.now() + 3500;
-        return scheduleBottomSettle();
+        return scheduleBottomSettle(true);
       }
+      initialScrollReadyRef.current = true;
+      setInitialScrollReady(true);
+      return undefined;
     }
 
     // While user is still pinned at the bottom (never scrolled up), keep every hydration wave
-    // (Firestore catching up after local cache, media URLs resolving, order cards updating)
-    // instantly pinned to the very bottom without visible jump or mid-scroll stalls.
+    // (media URLs resolving, order cards updating) instantly pinned to the very bottom.
     if (!userManuallyScrolledRef.current && (isNearBottomRef.current || Date.now() < initialPinUntilRef.current)) {
       if (!hasNewMessages) {
         snapToBottomImmediate();
@@ -1547,7 +1590,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       }
       const inInitialOpenWindow = Date.now() < initialPinUntilRef.current || prevCount === 0;
       if (inInitialOpenWindow) {
-        return scheduleBottomSettle();
+        return scheduleBottomSettle(true);
       }
       // Chat is already open and settled: snap smoothly on incoming/outgoing live message
       const rafId = window.requestAnimationFrame(() => {
@@ -1578,7 +1621,14 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     }
     setShowScrollToBottom(true);
     return undefined;
-  }, [renderedMessages, activeChatId, myUid, snapToBottomImmediate, scrollToBottom]);
+  }, [
+    renderedMessages,
+    activeChatId,
+    isLoadingInitialMessages,
+    myUid,
+    snapToBottomImmediate,
+    scrollToBottom,
+  ]);
 
   useEffect(() => {
     setReplyingTo(null);
@@ -4441,7 +4491,10 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
           onTouchCancel={handleMessagesTouchEnd}
           className="chatfi-chat-wallpaper flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2.5 py-3.5 sm:px-5 [overflow-anchor:none]"
         >
-          <div ref={messagesContentRef} className="space-y-2.5">
+          <div
+            ref={messagesContentRef}
+            className={`space-y-2.5 ${initialScrollReady ? 'opacity-100' : 'opacity-0'}`}
+          >
             {renderedMessages.length === 0 ? (
           <div className="mx-auto mt-10 max-w-sm rounded-2xl border border-emerald-900/10 bg-white/92 p-5 text-center shadow-sm backdrop-blur-xs">
             <p className="text-sm font-semibold text-slate-800">

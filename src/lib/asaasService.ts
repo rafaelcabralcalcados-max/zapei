@@ -47,6 +47,39 @@ export interface AsaasOrderStatusResult {
   confirmedAtMs?: number;
 }
 
+export class AsaasChargeError extends Error {
+  errorCode?: string;
+  splitDisabled?: boolean;
+  missingWallets?: Array<{ role: 'manufacturer' | 'reseller'; uid: string; label: string }>;
+
+  constructor(
+    message: string,
+    options?: {
+      errorCode?: string;
+      splitDisabled?: boolean;
+      missingWallets?: Array<{ role: 'manufacturer' | 'reseller'; uid: string; label: string }>;
+    }
+  ) {
+    super(message);
+    this.name = 'AsaasChargeError';
+    this.errorCode = options?.errorCode;
+    this.splitDisabled = options?.splitDisabled;
+    this.missingWallets = options?.missingWallets;
+  }
+}
+
+export function isAsaasSplitDisabledMessage(
+  message?: string,
+  errorCode?: string
+): boolean {
+  if (errorCode === 'ASAAS_SPLIT_DISABLED') return true;
+  const text = (message || '').toLowerCase();
+  if (!text.includes('split')) return false;
+  return /(desabilitad|habilitar\s+split|seguran[cç]a|token\s*app|disabled|não\s+habilitad|nao\s+habilitad)/i.test(
+    text
+  );
+}
+
 export async function createAsaasSplitCharge(params: {
   orderId: string;
   paymentMethod: SplitPaymentMethod;
@@ -74,9 +107,19 @@ export async function createAsaasSplitCharge(params: {
 
   const data = (await res.json().catch(() => ({}))) as Partial<CreateAsaasChargeResult> & {
     error?: string;
+    errorCode?: string;
+    splitDisabled?: boolean;
   };
   if (!res.ok) {
-    throw new Error(data.error || `Falha ao gerar cobrança Asaas (${res.status}).`);
+    const message = data.error || `Falha ao gerar cobrança Asaas (${res.status}).`;
+    const splitDisabled = Boolean(
+      data.splitDisabled || isAsaasSplitDisabledMessage(message, data.errorCode)
+    );
+    throw new AsaasChargeError(message, {
+      errorCode: splitDisabled ? 'ASAAS_SPLIT_DISABLED' : data.errorCode,
+      splitDisabled,
+      missingWallets: data.missingWallets,
+    });
   }
   return data as CreateAsaasChargeResult;
 }

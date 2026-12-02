@@ -22,6 +22,7 @@ import type { ChatMessage, MixedOrder } from '../types/zapei';
 import { formatBRL } from '../lib/gradeParser';
 import { isAsaasChargePaid } from '../lib/asaasService';
 import { compressImageFileToMaxBytes } from '../lib/phoneUtils';
+import { SplitStepsGuide } from './SplitStepsGuide';
 
 export interface ChatOrderFlowCardProps {
   msg: ChatMessage;
@@ -471,13 +472,22 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
             )}
           </div>
 
-          {/* Separation of values note */}
-          <p className="mt-1.5 flex items-start gap-1 rounded-lg bg-white/85 px-2 py-1 text-[10px] leading-snug text-slate-600 border border-slate-200/70">
-            <ShieldCheck className="mt-0.5 h-3 w-3 shrink-0 text-[#0E7A34]" />
-            <span>
-              Separação automática de valores (anunciante, comissão e taxas) para não sobrecarregar o faturamento do revendedor.
-            </span>
-          </p>
+          {/* Separation of values note + 1-tap visual 3-step Split guide */}
+          <div className="mt-1.5 space-y-1.5">
+            <p className="flex items-start gap-1 rounded-lg bg-white/85 px-2 py-1 text-[10px] leading-snug text-slate-600 border border-slate-200/70">
+              <ShieldCheck className="mt-0.5 h-3 w-3 shrink-0 text-[#0E7A34]" />
+              <span>
+                Separação automática de valores (anunciante, comissão e taxas) para não sobrecarregar o faturamento do revendedor.
+              </span>
+            </p>
+            <SplitStepsGuide
+              title="Etapas do Split no pedido"
+              collapsible
+              defaultOpen={false}
+              compact
+              showAsaasLink={false}
+            />
+          </div>
 
           {/* Advertiser (direct or mirrored) confirms stock availability */}
           {order && !myFactoryStockAlreadyConfirmed && !isCancelled && isFactory && onConfirmOrder && (

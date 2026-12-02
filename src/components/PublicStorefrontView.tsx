@@ -70,9 +70,11 @@ import {
 import { CategoryIcon } from '../lib/categoryIcons';
 import {
   canCancelUnpaidOrder,
+  AsaasChargeError,
   formatAsaasStatusLabel,
   formatReservationRemaining,
   getOrderReservationDeadlineMs,
+  isAsaasSplitDisabledMessage,
   type AsaasOrderStatusResult,
   type CancelOrderResult,
   type CreateAsaasChargeResult,
@@ -164,7 +166,8 @@ interface PublicStorefrontViewProps {
   onGenerateOrderCharge?: (
     order: MixedOrder,
     paymentMethod: SplitPaymentMethod,
-    installments: number
+    installments: number,
+    extraCustomerInfo?: { cpfCnpj?: string }
   ) => Promise<CreateAsaasChargeResult>;
   onSyncOrderStatus?: (order: MixedOrder) => Promise<AsaasOrderStatusResult | null>;
   onCancelOrder?: (
@@ -1902,6 +1905,20 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                                 onClick={async () => {
                                   setOrderChargeLoadingId(order.id);
                                   setOrderNotice('');
+                                  setActiveModalCharge({
+                                    orderId: order.id,
+                                    orderCode: order.orderCode,
+                                    mode: 'live',
+                                    chargeId: activeChargeId || '',
+                                    asaasStatus: activeChargeStatus || 'PENDING',
+                                    isLoading: true,
+                                    errorMessage: undefined,
+                                    errorCode: undefined,
+                                    splitDisabled: false,
+                                    splitBreakdown: orderBreakdown,
+                                    hideResellerShare: isDirectMfg,
+                                    hideSplitExtract: true,
+                                  });
                                   try {
                                     const res = await onGenerateOrderCharge(
                                       order,
@@ -1920,11 +1937,30 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                                       )
                                     );
                                   } catch (err) {
-                                    setOrderNotice(
+                                    const message =
                                       err instanceof Error
                                         ? err.message
-                                        : 'Não foi possível gerar a cobrança.'
+                                        : 'Não foi possível gerar a cobrança.';
+                                    const errorCode =
+                                      err instanceof AsaasChargeError ? err.errorCode : undefined;
+                                    const splitDisabled = Boolean(
+                                      (err instanceof AsaasChargeError && err.splitDisabled) ||
+                                        isAsaasSplitDisabledMessage(message, errorCode)
                                     );
+                                    setActiveModalCharge({
+                                      orderId: order.id,
+                                      orderCode: order.orderCode,
+                                      mode: 'live',
+                                      chargeId: activeChargeId || '',
+                                      asaasStatus: 'PENDING',
+                                      isLoading: false,
+                                      errorMessage: message,
+                                      errorCode,
+                                      splitDisabled,
+                                      splitBreakdown: orderBreakdown,
+                                      hideResellerShare: isDirectMfg,
+                                      hideSplitExtract: true,
+                                    });
                                   } finally {
                                     setOrderChargeLoadingId(null);
                                   }
@@ -2764,6 +2800,75 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         isOpen={Boolean(activeModalCharge)}
         data={activeModalCharge}
         onClose={() => setActiveModalCharge(null)}
+        onRetryGenerate={
+          onGenerateOrderCharge
+            ? async ({ orderId, paymentMethod, installments, cpfCnpj }) => {
+                const order = myBuyerOrders.find((o) => o.id === orderId);
+                if (!order) return;
+                const isDirectMfg =
+                  order.factoryIds.length === 1 && order.factoryIds[0] === order.resellerId;
+                const retryBreakdown = calculateOrderSplit({
+                  orderTotal: order.buyerFinalTotal,
+                  factoryCostTotal: order.factoryCostTotal,
+                  paymentMethod,
+                  installments,
+                  isDirectManufacturerSale: isDirectMfg,
+                });
+                setActiveModalCharge({
+                  orderId: order.id,
+                  orderCode: order.orderCode,
+                  mode: 'live',
+                  chargeId: order.asaasChargeId || '',
+                  asaasStatus: order.asaasChargeStatus || 'PENDING',
+                  isLoading: true,
+                  errorMessage: undefined,
+                  errorCode: undefined,
+                  splitDisabled: false,
+                  splitBreakdown: retryBreakdown,
+                  hideResellerShare: isDirectMfg,
+                  hideSplitExtract: true,
+                });
+                try {
+                  const res = await onGenerateOrderCharge(
+                    order,
+                    paymentMethod,
+                    installments,
+                    cpfCnpj ? { cpfCnpj } : undefined
+                  );
+                  setChargeResultsByOrder((p) => ({ ...p, [order.id]: res }));
+                  setLastChargeResult(res);
+                  setActiveModalCharge(
+                    toAsaasChargeModalData(res, order.orderCode, order.id, isDirectMfg, true)
+                  );
+                } catch (err) {
+                  const message =
+                    err instanceof Error
+                      ? err.message
+                      : 'Não foi possível gerar a cobrança.';
+                  const errorCode =
+                    err instanceof AsaasChargeError ? err.errorCode : undefined;
+                  const splitDisabled = Boolean(
+                    (err instanceof AsaasChargeError && err.splitDisabled) ||
+                      isAsaasSplitDisabledMessage(message, errorCode)
+                  );
+                  setActiveModalCharge({
+                    orderId: order.id,
+                    orderCode: order.orderCode,
+                    mode: 'live',
+                    chargeId: order.asaasChargeId || '',
+                    asaasStatus: 'PENDING',
+                    isLoading: false,
+                    errorMessage: message,
+                    errorCode,
+                    splitDisabled,
+                    splitBreakdown: retryBreakdown,
+                    hideResellerShare: isDirectMfg,
+                    hideSplitExtract: true,
+                  });
+                }
+              }
+            : undefined
+        }
         onVerifyStatus={async (orderId) => {
           const order = myBuyerOrders.find((o) => o.id === orderId);
           if (!order || !onSyncOrderStatus) return null;

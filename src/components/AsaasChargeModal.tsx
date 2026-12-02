@@ -17,9 +17,11 @@ import type { OrderSplitBreakdown, SplitPaymentMethod } from '../types/zapei';
 import { formatBRL } from '../lib/gradeParser';
 import {
   formatAsaasStatusLabel,
+  isAsaasSplitDisabledMessage,
   type AsaasOrderStatusResult,
   type CreateAsaasChargeResult,
 } from '../lib/asaasService';
+import { SplitStepsGuide } from './SplitStepsGuide';
 
 export interface AsaasChargeModalData {
   orderId: string;
@@ -32,6 +34,8 @@ export interface AsaasChargeModalData {
   pixCopyPaste?: string;
   message?: string;
   errorMessage?: string;
+  errorCode?: string;
+  splitDisabled?: boolean;
   isLoading?: boolean;
   missingWallets?: Array<{ role: 'manufacturer' | 'reseller'; uid: string; label: string }>;
   splitBreakdown: OrderSplitBreakdown;
@@ -177,13 +181,20 @@ export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
   };
 
   const isGenerating = Boolean(data.isLoading || retrying);
+  const isSplitDisabledError = Boolean(
+    data.splitDisabled || isAsaasSplitDisabledMessage(data.errorMessage, data.errorCode)
+  );
   const needsCpfPrompt = Boolean(
-    data.errorMessage && /cpf|cnpj|cliente/i.test(data.errorMessage)
+    !isSplitDisabledError &&
+      data.errorMessage &&
+      /cpf|cnpj|cliente/i.test(data.errorMessage)
   );
 
   const handleRetryClick = async () => {
     if (!onRetryGenerate || isGenerating) return;
     setRetrying(true);
+    setLiveOverride(null);
+    setCopiedPix(false);
     setStatusFeedback('');
     try {
       await onRetryGenerate({
@@ -300,13 +311,35 @@ export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
                 <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
                 <div className="min-w-0 space-y-1">
                   <p className="text-xs font-bold text-amber-950">
-                    Não foi possível gerar a cobrança automaticamente
+                    {isSplitDisabledError
+                      ? 'Split de pagamento desabilitado no Asaas'
+                      : 'Não foi possível gerar a cobrança automaticamente'}
                   </p>
-                  <p className="text-xs leading-relaxed text-amber-900">
-                    {data.errorMessage}
-                  </p>
+                  {isSplitDisabledError ? (
+                    <p className="text-xs leading-relaxed text-amber-900">
+                      O ChatFi mantém a <strong>separação automática de valores</strong>{' '}
+                      (anunciante, revendedor e plataforma) para não sobrecarregar o faturamento
+                      do revendedor. Para que o sistema não gere erros,{' '}
+                      <strong>todas as contas Asaas envolvidas precisam estar habilitadas</strong>{' '}
+                      para Split.
+                    </p>
+                  ) : (
+                    <p className="text-xs leading-relaxed text-amber-900">
+                      {data.errorMessage}
+                    </p>
+                  )}
                 </div>
               </div>
+
+              {isSplitDisabledError && (
+                <SplitStepsGuide
+                  title="Passo a passo para ativar e usar o Split"
+                  collapsible={false}
+                  tone="amber"
+                  showAllAccountsNote
+                  showAsaasLink
+                />
+              )}
 
               {onRetryGenerate && (
                 <div className="space-y-2.5 pt-1">
@@ -529,6 +562,18 @@ export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
                 </div>
               </div>
             </div>
+          )}
+
+          {/* Collapsible 3-step visual Split guide (non-blocking during normal checkout) */}
+          {!isGenerating && !isSplitDisabledError && (
+            <SplitStepsGuide
+              title="Como usar o Split de pagamento"
+              collapsible
+              defaultOpen={false}
+              compact
+              showAllAccountsNote={!data.hideSplitExtract}
+              showAsaasLink={!data.hideSplitExtract}
+            />
           )}
         </div>
       </div>

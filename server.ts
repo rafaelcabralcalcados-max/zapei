@@ -3126,13 +3126,29 @@ async function startServer(): Promise<void> {
           id?: string;
           status?: string;
           invoiceUrl?: string;
-          errors?: Array<{ description?: string }>;
+          errors?: Array<{ code?: string; description?: string }>;
         };
         if (!chargeRes.ok || !chargeJson.id) {
+          const allErrors = Array.isArray(chargeJson.errors) ? chargeJson.errors : [];
+          const rawDescription = String(allErrors[0]?.description || '').trim();
+          const firstErrorCode = String(allErrors[0]?.code || '').trim();
+          const combinedText = allErrors
+            .map((e) => `${e.code || ''} ${e.description || ''}`)
+            .join(' ')
+            .toLowerCase();
+          const isSplitDisabled =
+            /split/i.test(combinedText) &&
+            /(desabilitad|habilitar\s+split|seguran[cç]a|token\s*app|disabled|not[_\s-]?enabled|inativ)/i.test(
+              combinedText
+            );
           res.status(chargeRes.status || 400).json({
-            error:
-              chargeJson.errors?.[0]?.description ||
-              'Erro ao gerar cobrança com Split no Asaas.',
+            error: isSplitDisabled
+              ? 'A criação de Split de pagamento está desabilitada no Asaas. Para que o sistema não gere erros, todas as contas envolvidas devem estar com o Split habilitado em Integrações > Segurança > Habilitar Split, confirmando por SMS ou Token App.'
+              : rawDescription || 'Erro ao gerar cobrança com Split no Asaas.',
+            errorCode: isSplitDisabled
+              ? 'ASAAS_SPLIT_DISABLED'
+              : firstErrorCode || 'ASAAS_CHARGE_FAILED',
+            splitDisabled: isSplitDisabled,
           });
           return;
         }

@@ -199,6 +199,7 @@ import {
 import {
   subscribeLocalChatMessages,
   subscribeLocalChatThreads,
+  upsertLocalChatMessagesBatch,
 } from './lib/localChatStore';
 import {
   deleteLocalMediaItems,
@@ -265,7 +266,9 @@ import {
   fetchAsaasOrderStatus,
   fetchCancelledOrderOverrides,
   getOrderReservationDeadlineMs,
+  AsaasChargeError,
   isAsaasChargePaid,
+  isAsaasSplitDisabledMessage,
   type AsaasOrderStatusResult,
   type CancelledOrderOverride,
   type CancelOrderResult,
@@ -557,8 +560,11 @@ export default function App() {
   // Active Chat Thread & Messages
   const [selectedPeer, setSelectedPeer] = useState<ActiveChatPeer | null>(null);
   const [activeMessages, setActiveMessages] = useState<ChatMessage[]>([]);
+  const [activeChatLoadedId, setActiveChatLoadedId] = useState<string | null>(null);
+  const chatMessagesCacheRef = useRef<Map<string, ChatMessage[]>>(new Map());
   const [localThreads, setLocalThreads] = useState<ChatThreadSummary[]>([]);
   const [localActiveMessages, setLocalActiveMessages] = useState<ChatMessage[]>([]);
+  const [localActiveChatId, setLocalActiveChatId] = useState<string | null>(null);
   const [deletedForMeIds, setDeletedForMeIds] = useState<Set<string>>(() => new Set());
   const [deletedForAllMap, setDeletedForAllMap] = useState<Map<string, number>>(() => new Map());
   const [peerActivityMap, setPeerActivityMap] = useState<Map<string, PeerChatActivity>>(
@@ -574,6 +580,8 @@ export default function App() {
   const [activeGroup, setActiveGroup] = useState<ChatGroup | null>(null);
   const [activeGroupMembers, setActiveGroupMembers] = useState<GroupMember[]>([]);
   const [activeGroupMessages, setActiveGroupMessages] = useState<ChatMessage[]>([]);
+  const [activeGroupLoadedId, setActiveGroupLoadedId] = useState<string | null>(null);
+  const groupMessagesCacheRef = useRef<Map<string, ChatMessage[]>>(new Map());
   const [activeGroupPollsById, setActiveGroupPollsById] = useState<Record<string, GroupPoll>>({});
   const [showCreateGroupModal, setShowCreateGroupModal] = useState(false);
   const [showGroupInvitesModal, setShowGroupInvitesModal] = useState(false);
@@ -1666,26 +1674,55 @@ export default function App() {
     if (!authUser || !selectedPeer) {
       setActiveMessages([]);
       setLocalActiveMessages([]);
+      setLocalActiveChatId(null);
+      setActiveChatLoadedId(null);
       seenActiveMsgIdsRef.current.clear();
       activeChatHydratedRef.current = false;
       activeChatOpenedAtRef.current = 0;
       return undefined;
     }
     const chatId = getDeterministicChatId(authUser.uid, selectedPeer.uid);
-    // Immediately clear previous conversation's messages so the new chat never renders
-    // stale bubbles or miscalculates initial bottom-pinning before Firestore/local cache load.
-    setActiveMessages([]);
+    const peerUid = selectedPeer.uid;
+    const peerName = selectedPeer.name;
+    const cachedCloud = chatMessagesCacheRef.current.get(chatId);
+    // Seed immediately from in-memory session cache if available so re-opening a chat
+    // renders the complete latest messages on frame 1 without flashing incomplete local history.
+    setActiveMessages(cachedCloud || []);
     setLocalActiveMessages([]);
+    setLocalActiveChatId(null);
+    setActiveChatLoadedId(cachedCloud ? chatId : null);
     seenActiveMsgIdsRef.current.clear();
     activeChatHydratedRef.current = false;
     activeChatOpenedAtRef.current = Date.now();
-    const unsubFirestore = subscribeChatMessages(chatId, authUser.uid, setActiveMessages);
-    const unsubLocal = subscribeLocalChatMessages(
-      authUser.uid,
-      chatId,
-      setLocalActiveMessages
-    );
+
+    let cancelled = false;
+    const unsubFirestore = subscribeChatMessages(chatId, authUser.uid, (msgs) => {
+      if (cancelled) return;
+      chatMessagesCacheRef.current.set(chatId, msgs);
+      setActiveMessages(msgs);
+      setActiveChatLoadedId(chatId);
+      // Keep local IndexedDB store synced with all cloud messages (including received media)
+      // so future cold starts already have the latest messages immediately.
+      if (msgs.length > 0) {
+        void upsertLocalChatMessagesBatch(
+          authUser.uid,
+          msgs.map((m) => ({
+            ownerUid: authUser.uid,
+            message: m,
+            createdAtMs: m.createdAtMs || Date.now(),
+            otherUid: peerUid,
+            otherName: peerName,
+          }))
+        ).catch(() => {});
+      }
+    });
+    const unsubLocal = subscribeLocalChatMessages(authUser.uid, chatId, (localMsgs) => {
+      if (cancelled) return;
+      setLocalActiveMessages(localMsgs);
+      setLocalActiveChatId(chatId);
+    });
     return () => {
+      cancelled = true;
       unsubFirestore();
       unsubLocal();
     };
@@ -1697,16 +1734,21 @@ export default function App() {
       setActiveGroup(null);
       setActiveGroupMembers([]);
       setActiveGroupMessages([]);
+      setActiveGroupLoadedId(null);
       setActiveGroupPollsById({});
       return undefined;
     }
-    setActiveGroupMessages([]);
+    const groupId = selectedGroupId;
+    const cachedGrp = groupMessagesCacheRef.current.get(groupId);
+    setActiveGroupMessages(cachedGrp || []);
+    setActiveGroupLoadedId(cachedGrp ? groupId : null);
     setActiveGroupPollsById({});
     seenActiveMsgIdsRef.current.clear();
     activeChatHydratedRef.current = false;
     activeChatOpenedAtRef.current = Date.now();
     let hadGroup = false;
-    const unsubDetails = subscribeGroupDetails(selectedGroupId, (grp) => {
+    let cancelled = false;
+    const unsubDetails = subscribeGroupDetails(groupId, (grp) => {
       setActiveGroup(grp);
       if (grp) {
         hadGroup = true;
@@ -1725,14 +1767,24 @@ export default function App() {
         showToast('Este grupo foi excluído.');
       }
     });
-    const unsubMembers = subscribeGroupMembers(selectedGroupId, setActiveGroupMembers);
-    const unsubMsgs = subscribeGroupMessages(selectedGroupId, setActiveGroupMessages, () => {
-      showToast(
-        'Atualize e publique o arquivo firestore.rules no Console do Firebase para liberar a leitura das mensagens do grupo.'
-      );
-    });
-    const unsubPolls = subscribeGroupPolls(selectedGroupId, setActiveGroupPollsById);
+    const unsubMembers = subscribeGroupMembers(groupId, setActiveGroupMembers);
+    const unsubMsgs = subscribeGroupMessages(
+      groupId,
+      (msgs) => {
+        if (cancelled) return;
+        groupMessagesCacheRef.current.set(groupId, msgs);
+        setActiveGroupMessages(msgs);
+        setActiveGroupLoadedId(groupId);
+      },
+      () => {
+        showToast(
+          'Atualize e publique o arquivo firestore.rules no Console do Firebase para liberar a leitura das mensagens do grupo.'
+        );
+      }
+    );
+    const unsubPolls = subscribeGroupPolls(groupId, setActiveGroupPollsById);
     return () => {
+      cancelled = true;
       unsubDetails();
       unsubMembers();
       unsubMsgs();
@@ -4694,6 +4746,9 @@ export default function App() {
         chargeId: order.asaasChargeId || '',
         asaasStatus: order.asaasChargeStatus || 'PENDING',
         isLoading: true,
+        errorMessage: undefined,
+        errorCode: undefined,
+        splitDisabled: false,
         splitBreakdown: breakdown,
         hideResellerShare: isDirectMfg,
         hideSplitExtract: true,
@@ -4714,6 +4769,11 @@ export default function App() {
           err instanceof Error
             ? err.message
             : 'Não foi possível gerar a cobrança deste pedido agora.';
+        const errorCode = err instanceof AsaasChargeError ? err.errorCode : undefined;
+        const splitDisabled = Boolean(
+          (err instanceof AsaasChargeError && err.splitDisabled) ||
+            isAsaasSplitDisabledMessage(message, errorCode)
+        );
         setChatOrderModalCharge({
           orderId: order.id,
           orderCode: order.orderCode,
@@ -4722,11 +4782,12 @@ export default function App() {
           asaasStatus: 'PENDING',
           isLoading: false,
           errorMessage: message,
+          errorCode,
+          splitDisabled,
           splitBreakdown: breakdown,
           hideResellerShare: isDirectMfg,
           hideSplitExtract: true,
         });
-        showToast(message);
       }
     },
     [profile, handleGenerateAsaasChargeForOrder, showToast]
@@ -5441,12 +5502,18 @@ export default function App() {
     const pendingForChat = pendingOutboxByChatId.get(activeChatId);
     const clearedCutoff = chatPrefs.clearedAtByChatId[activeChatId] || 0;
     const blockedSet = new Set(chatPrefs.blockedUids);
+    const effectiveCloudMessages =
+      activeChatLoadedId === activeChatId
+        ? activeMessages
+        : chatMessagesCacheRef.current.get(activeChatId) || [];
 
     const byId = new Map<string, ChatMessage>();
-    for (const m of localActiveMessages) {
-      byId.set(m.id, m);
+    if (localActiveChatId === activeChatId) {
+      for (const m of localActiveMessages) {
+        byId.set(m.id, m);
+      }
     }
-    for (const m of activeMessages) {
+    for (const m of effectiveCloudMessages) {
       const prev = byId.get(m.id);
       const mergedDelivered =
         prev?.mediaDelivered === true || m.mediaDelivered === true
@@ -5499,7 +5566,9 @@ export default function App() {
       });
   }, [
     activeMessages,
+    activeChatLoadedId,
     localActiveMessages,
+    localActiveChatId,
     pendingOutboxByChatId,
     profile,
     selectedPeer,
@@ -5514,7 +5583,11 @@ export default function App() {
     if (!profile || !selectedGroupId) return [];
     const clearedCutoff = chatPrefs.clearedAtByChatId[selectedGroupId] || 0;
     const blockedSet = new Set(chatPrefs.blockedUids);
-    return activeGroupMessages
+    const effectiveGroupCloud =
+      activeGroupLoadedId === selectedGroupId
+        ? activeGroupMessages
+        : groupMessagesCacheRef.current.get(selectedGroupId) || [];
+    return effectiveGroupCloud
       .filter((m) => {
         if (deletedForMeIds.has(m.id)) return false;
         if (clearedCutoff > 0 && (m.createdAtMs || 0) <= clearedCutoff) return false;
@@ -5543,6 +5616,7 @@ export default function App() {
     profile,
     selectedGroupId,
     activeGroupMessages,
+    activeGroupLoadedId,
     deletedForMeIds,
     deletedForAllMap,
     chatPrefs.clearedAtByChatId,
@@ -7516,6 +7590,11 @@ export default function App() {
                     peerActivity={null}
                     onPreviewAvatar={setAvatarPreview}
                     messages={mergedGroupMessages}
+                    isLoadingInitialMessages={
+                      isOnline &&
+                      activeGroupLoadedId !== activeGroup.groupId &&
+                      !groupMessagesCacheRef.current.has(activeGroup.groupId)
+                    }
                     forwardTargets={forwardTargets}
                     savedContacts={contacts.map((c) => ({
                       id: c.id,
@@ -7985,6 +8064,14 @@ export default function App() {
                     }}
                     onPreviewAvatar={setAvatarPreview}
                     messages={mergedActiveMessages}
+                    isLoadingInitialMessages={
+                      isOnline &&
+                      activeChatLoadedId !==
+                        getDeterministicChatId(profile.uid, selectedPeer.uid) &&
+                      !chatMessagesCacheRef.current.has(
+                        getDeterministicChatId(profile.uid, selectedPeer.uid)
+                      )
+                    }
                     forwardTargets={forwardTargets}
                     savedContacts={contacts.map((c) => ({
                       id: c.id,
