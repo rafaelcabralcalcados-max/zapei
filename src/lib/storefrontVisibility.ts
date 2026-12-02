@@ -54,6 +54,30 @@ export function getVisibleResellerProducts(
   return items;
 }
 
+export function getVisibleCombinedStorefrontProducts(
+  ownerUid: string,
+  products: Product[],
+  connections: FactoryConnection[]
+): Product[] {
+  if (!ownerUid) return [];
+  const seen = new Set<string>();
+  const combined: Product[] = [];
+
+  for (const p of getVisibleManufacturerProducts(ownerUid, products)) {
+    if (seen.has(p.id)) continue;
+    seen.add(p.id);
+    combined.push(p);
+  }
+
+  for (const p of getVisibleResellerProducts(ownerUid, products, connections)) {
+    if (seen.has(p.id)) continue;
+    seen.add(p.id);
+    combined.push(p);
+  }
+
+  return combined;
+}
+
 export function countVisibleStorefrontItems(
   ownerUid: string,
   roleOrMode: StorefrontOwnerRoleLike,
@@ -61,11 +85,8 @@ export function countVisibleStorefrontItems(
   connections: FactoryConnection[]
 ): number {
   if (!ownerUid) return 0;
-  if (roleOrMode === 'manufacturer') {
-    return getVisibleManufacturerProducts(ownerUid, products).length;
-  }
-  if (roleOrMode === 'reseller') {
-    return getVisibleResellerProducts(ownerUid, products, connections).length;
+  if (roleOrMode === 'manufacturer' || roleOrMode === 'reseller') {
+    return getVisibleCombinedStorefrontProducts(ownerUid, products, connections).length;
   }
   return 0;
 }
@@ -82,10 +103,16 @@ export function buildStorefrontItemCountMap(params: {
   const { products, connections, users } = params;
   const visibleProducts = products.filter(isProductVisibleInStorefront);
 
-  const mfgCountByUid = new Map<string, number>();
+  const mfgSeenByUid = new Map<string, Set<string>>();
   const visibleByFactoryId = new Map<string, Product[]>();
   for (const p of visibleProducts) {
-    mfgCountByUid.set(p.factoryId, (mfgCountByUid.get(p.factoryId) ?? 0) + 1);
+    let mfgSet = mfgSeenByUid.get(p.factoryId);
+    if (!mfgSet) {
+      mfgSet = new Set<string>();
+      mfgSeenByUid.set(p.factoryId, mfgSet);
+    }
+    mfgSet.add(p.id);
+
     const list = visibleByFactoryId.get(p.factoryId);
     if (list) {
       list.push(p);
@@ -112,13 +139,22 @@ export function buildStorefrontItemCountMap(params: {
     }
   }
 
+  const countCombinedForUid = (uid: string): number => {
+    const ownSet = mfgSeenByUid.get(uid);
+    const resSet = resellerSeenByUid.get(uid);
+    if (!ownSet && !resSet) return 0;
+    if (ownSet && !resSet) return ownSet.size;
+    if (!ownSet && resSet) return resSet.size;
+    const merged = new Set<string>(ownSet);
+    resSet!.forEach((id) => merged.add(id));
+    return merged.size;
+  };
+
   const result = new Map<string, number>();
   for (const user of users) {
     const mode = user.commercialMode ?? user.role;
-    if (mode === 'manufacturer') {
-      result.set(user.uid, mfgCountByUid.get(user.uid) ?? 0);
-    } else if (mode === 'reseller') {
-      result.set(user.uid, resellerSeenByUid.get(user.uid)?.size ?? 0);
+    if (mode === 'manufacturer' || mode === 'reseller') {
+      result.set(user.uid, countCombinedForUid(user.uid));
     } else {
       result.set(user.uid, 0);
     }
@@ -126,14 +162,14 @@ export function buildStorefrontItemCountMap(params: {
 
   // Fallback for any manufacturer/reseller UID present in products/connections
   // even if not yet listed in directoryUsers
-  for (const [uid, count] of mfgCountByUid.entries()) {
+  for (const uid of mfgSeenByUid.keys()) {
     if (!result.has(uid)) {
-      result.set(uid, count);
+      result.set(uid, countCombinedForUid(uid));
     }
   }
-  for (const [uid, seen] of resellerSeenByUid.entries()) {
+  for (const uid of resellerSeenByUid.keys()) {
     if (!result.has(uid)) {
-      result.set(uid, seen.size);
+      result.set(uid, countCombinedForUid(uid));
     }
   }
 

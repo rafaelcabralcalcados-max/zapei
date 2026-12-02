@@ -28,6 +28,7 @@ import {
 } from '../lib/categories';
 import { CategoryIcon } from '../lib/categoryIcons';
 import type { PhoneLookupResult, PublicDirectoryUser } from '../lib/firebase';
+import { getVisibleCombinedStorefrontProducts } from '../lib/storefrontVisibility';
 import {
   deduplicateContactsList,
   getContactDedupKeys,
@@ -421,32 +422,11 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
     const map = new Map<string, Product[]>();
     for (const user of directoryUsers) {
       if (!user.hasStorefront || user.commercialBanned || user.uid === currentUserUid) continue;
-      if (user.role === 'manufacturer') {
-        const items = products.filter(
-          (p) =>
-            p.factoryId === user.uid &&
-            !p.isSoldOutToday &&
-            p.stockBoxes > 0 &&
-            p.moderationStatus === 'approved'
+      if (user.role === 'manufacturer' || user.role === 'reseller') {
+        map.set(
+          user.uid,
+          getVisibleCombinedStorefrontProducts(user.uid, products, connections)
         );
-        map.set(user.uid, items);
-      } else if (user.role === 'reseller') {
-        const activeConns = connections.filter(
-          (c) => c.resellerId === user.uid && c.approvalStatus === 'approved' && !c.paused
-        );
-        const items: Product[] = [];
-        for (const conn of activeConns) {
-          for (const p of products) {
-            if (p.factoryId !== conn.factoryId) continue;
-            if (p.isSoldOutToday || p.stockBoxes <= 0 || p.moderationStatus !== 'approved') {
-              continue;
-            }
-            if (conn.rejectedProductIds.includes(p.id)) continue;
-            if (conn.reviewPhotos && !conn.approvedProductIds.includes(p.id)) continue;
-            items.push(p);
-          }
-        }
-        map.set(user.uid, items);
       }
     }
     return map;

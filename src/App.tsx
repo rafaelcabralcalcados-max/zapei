@@ -4704,10 +4704,13 @@ export default function App() {
           message: `${match.displayName} está com a atuação comercial temporariamente suspensa.`,
         };
       }
-      if (match.role !== 'manufacturer') {
+      const hasOwnPublishedAds = products.some(
+        (p) => p.factoryId === match.uid && p.moderationStatus === 'approved'
+      );
+      if (match.role !== 'manufacturer' && !hasOwnPublishedAds) {
         return {
           ok: false,
-          message: `${match.displayName} está no ChatFi, mas ainda não ativou o perfil de Fabricante.`,
+          message: `${match.displayName} está no ChatFi, mas ainda não ativou o perfil de Anunciante/Fabricante.`,
         };
       }
       const result = await createRealFactoryConnection({
@@ -4752,7 +4755,7 @@ export default function App() {
             : `Solicitação enviada para "${match.displayName}"! Os produtos só serão liberados na sua vitrine após o fabricante aceitar você como vendedor.`,
       };
     },
-    [profile]
+    [profile, products]
   );
 
   const handleRespondResellerRequest = useCallback(
@@ -5554,7 +5557,8 @@ export default function App() {
 
   const hasCommercialPanel = profile.commercialMode !== 'buyer' && !profile.commercialBanned;
   const pendingFactoryResellerCount =
-    profile.commercialMode === 'manufacturer' && !profile.commercialBanned
+    (profile.manufacturerActivated || profile.commercialMode === 'manufacturer') &&
+    !profile.commercialBanned
       ? connections.filter(
           (c) => c.factoryId === profile.uid && c.approvalStatus === 'pending'
         ).length
@@ -8353,6 +8357,49 @@ export default function App() {
           )}
 
           {activeTab === 'commercial' &&
+            profile.commercialMode !== 'buyer' &&
+            !profile.commercialBanned && (
+            <div className="mx-auto w-full max-w-6xl px-3 pt-3 sm:px-6">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm">
+                <div className="flex flex-1 flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleSelectCommercialMode('manufacturer')}
+                    className={`inline-flex min-h-[38px] flex-1 sm:flex-none items-center justify-center gap-1.5 rounded-xl px-3.5 text-xs font-bold transition ${
+                      profile.commercialMode === 'manufacturer'
+                        ? 'bg-[#0D2B3E] text-white shadow-sm'
+                        : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Factory className="h-3.5 w-3.5" />
+                    <span>Meus Anúncios (Anuncie)</span>
+                    {pendingFactoryResellerCount > 0 && (
+                      <span className="ml-0.5 rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold text-slate-900">
+                        {pendingFactoryResellerCount}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSelectCommercialMode('reseller')}
+                    className={`inline-flex min-h-[38px] flex-1 sm:flex-none items-center justify-center gap-1.5 rounded-xl px-3.5 text-xs font-bold transition ${
+                      profile.commercialMode === 'reseller'
+                        ? 'bg-[#0E7A34] text-white shadow-sm'
+                        : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Briefcase className="h-3.5 w-3.5" />
+                    <span>Revenda (Comissão)</span>
+                  </button>
+                </div>
+                <p className="hidden lg:block px-2 text-[11px] text-slate-500">
+                  Seus anúncios próprios e produtos de revenda ficam visíveis juntos na sua vitrine.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'commercial' &&
             profile.commercialMode === 'manufacturer' &&
             !profile.commercialBanned && (
             <ManufacturerPanel
@@ -8879,10 +8926,10 @@ export default function App() {
           onDeleteOwnListing={
             activeStorefrontOwner.uid === profile.uid
               ? async (listing) => {
-                  if (activeStorefrontOwner.commercialMode === 'manufacturer') {
+                  if (listing.product.factoryId === profile.uid) {
                     await deleteRealProduct(listing.product.id);
                     showToast(`Anúncio "${listing.product.name}" excluído da sua vitrine.`);
-                  } else if (activeStorefrontOwner.commercialMode === 'reseller') {
+                  } else {
                     const matchingConn = connections.find(
                       (c) =>
                         c.resellerId === profile.uid &&

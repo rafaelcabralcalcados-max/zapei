@@ -365,40 +365,54 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     owner.subscriptionStatus !== 'expired' &&
     !owner.commercialBanned;
 
-  // Compute live listings without EVER exposing factory names or "revendedor" to buyers
+  // Compute live listings combining owner's own ads AND approved partner resold products
+  // without EVER exposing factory names or "revendedor" to buyers
   const listings = useMemo<CatalogListing[]>(() => {
-    if (!isStorefrontAvailable) return [];
+    if (!isStorefrontAvailable || owner.commercialMode === 'buyer') return [];
 
-    if (owner.commercialMode === 'manufacturer') {
-      return products
-        .filter(
-          (p) =>
-            p.factoryId === owner.uid &&
-            !p.isSoldOutToday &&
-            p.stockBoxes > 0 &&
-            p.moderationStatus === 'approved'
-        )
-        .map((p) => ({
+    const result: CatalogListing[] = [];
+    const seenProductIds = new Set<string>();
+    const lotLetters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    let lotIdx = 0;
+
+    // 1. Always preserve the owner's own published ads (even when also reselling in Comissão mode)
+    const ownProducts = products.filter(
+      (p) =>
+        p.factoryId === owner.uid &&
+        !p.isSoldOutToday &&
+        p.stockBoxes > 0 &&
+        p.moderationStatus === 'approved'
+    );
+    if (ownProducts.length > 0) {
+      const ownLotLabel = `Lote ${lotLetters[lotIdx] || lotIdx + 1}`;
+      lotIdx += 1;
+      for (const p of ownProducts) {
+        if (seenProductIds.has(p.id)) continue;
+        seenProductIds.add(p.id);
+        result.push({
           product: p,
           publicPrice: p.factoryPrice,
           factoryPrice: p.factoryPrice,
           lotGroupKey: owner.uid,
-          lotLabel: 'Lote A',
+          lotLabel: ownLotLabel,
           deliveryPolicy: owner.deliveryPolicy,
-        }));
+        });
+      }
     }
 
-    // Reseller mode: pull strictly from manufacturer-approved, non-paused connected factories
+    // 2. Also include approved, non-paused partner products that the owner resells
     const activeConns = connections.filter(
-      (c) => c.resellerId === owner.uid && c.approvalStatus === 'approved' && !c.paused
+      (c) =>
+        c.resellerId === owner.uid &&
+        c.factoryId !== owner.uid &&
+        c.approvalStatus === 'approved' &&
+        !c.paused
     );
-    const result: CatalogListing[] = [];
-    const lotLetters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
-    activeConns.forEach((conn, idx) => {
-      const lotLabel = `Lote ${lotLetters[idx] || idx + 1}`;
+    activeConns.forEach((conn) => {
       const connProds = products.filter((p) => {
         if (p.factoryId !== conn.factoryId) return false;
+        if (seenProductIds.has(p.id)) return false;
         if (p.isSoldOutToday || p.stockBoxes <= 0 || p.moderationStatus !== 'approved') {
           return false;
         }
@@ -407,7 +421,12 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         return true;
       });
 
+      if (connProds.length === 0) return;
+      const lotLabel = `Lote ${lotLetters[lotIdx] || lotIdx + 1}`;
+      lotIdx += 1;
+
       for (const p of connProds) {
+        seenProductIds.add(p.id);
         const margin =
           resolveMarginForProduct(conn.margins, p.category) ??
           getCategoryDefinition(p.category).defaultMargin;
@@ -564,6 +583,14 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   const grandTotalBuyer = groupedCart.reduce((acc, g) => acc + g.buyerSubtotal, 0);
   const grandTotalFactory = groupedCart.reduce((acc, g) => acc + g.factoryCost, 0);
 
+  const isCartDirectManufacturerOnly = useMemo(
+    () =>
+      groupedCart.length > 0
+        ? groupedCart.every((g) => g.lotGroupKey === owner.uid)
+        : owner.commercialMode === 'manufacturer',
+    [groupedCart, owner.uid, owner.commercialMode]
+  );
+
   const pixCartBreakdown = useMemo(
     () =>
       calculateOrderSplit({
@@ -571,9 +598,9 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         factoryCostTotal: grandTotalFactory,
         paymentMethod: 'pix',
         installments: 1,
-        isDirectManufacturerSale: owner.commercialMode === 'manufacturer',
+        isDirectManufacturerSale: isCartDirectManufacturerOnly,
       }),
-    [grandTotalBuyer, grandTotalFactory, owner.commercialMode]
+    [grandTotalBuyer, grandTotalFactory, isCartDirectManufacturerOnly]
   );
 
   const cartBreakdown = useMemo(
@@ -583,7 +610,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         factoryCostTotal: grandTotalFactory,
         paymentMethod,
         installments,
-        isDirectManufacturerSale: owner.commercialMode === 'manufacturer',
+        isDirectManufacturerSale: isCartDirectManufacturerOnly,
         subOrders: groupedCart.map((g, idx) => ({
           id: `cart_${idx}`,
           subOrderCode: g.lotLabel,
@@ -597,7 +624,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       grandTotalFactory,
       paymentMethod,
       installments,
-      owner.commercialMode,
+      isCartDirectManufacturerOnly,
       groupedCart,
     ]
   );
@@ -671,7 +698,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
             chargeResult,
             subOrders[0]?.subOrderCode.split('-')[0] || `#${orderNum}`,
             orderId,
-            owner.commercialMode === 'manufacturer',
+            isCartDirectManufacturerOnly,
             true
           )
         );
@@ -917,10 +944,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                       listing.product.subcategory
                     );
                     const singleAsset = isSingleAssetCategory(listing.product.category);
-                    const showLotBadge =
-                      owner.commercialMode === 'reseller' &&
-                      distinctLotCount > 1 &&
-                      !singleAsset;
+                    const showLotBadge = distinctLotCount > 1 && !singleAsset;
                     const showWholesalePolicy =
                       !singleAsset &&
                       qty > 1 &&
@@ -1434,7 +1458,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                               factoryCostTotal: grandTotalFactory,
                               paymentMethod: 'credit_card',
                               installments: n,
-                              isDirectManufacturerSale: owner.commercialMode === 'manufacturer',
+                              isDirectManufacturerSale: isCartDirectManufacturerOnly,
                             });
                             return (
                               <option key={n} value={n}>
@@ -1741,7 +1765,10 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                     orderPayMethodMap[order.id] ?? order.paymentMethod ?? 'pix';
                   const selectedInst =
                     orderInstMap[order.id] ?? order.installments ?? 1;
-                  const isDirectMfg = owner.commercialMode === 'manufacturer';
+                  const isDirectMfg =
+                    order.subOrders.length > 0
+                      ? order.subOrders.every((s) => s.factoryId === owner.uid)
+                      : owner.commercialMode === 'manufacturer';
                   const orderPixBreakdown = calculateOrderSplit({
                     orderTotal: order.buyerFinalTotal,
                     factoryCostTotal: order.factoryCostTotal,
@@ -2616,10 +2643,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
           detailListing.product.subcategory
         );
         const detailSingleAsset = isSingleAssetCategory(detailListing.product.category);
-        const detailShowLotBadge =
-          owner.commercialMode === 'reseller' &&
-          distinctLotCount > 1 &&
-          !detailSingleAsset;
+        const detailShowLotBadge = distinctLotCount > 1 && !detailSingleAsset;
         const detailShowPolicy =
           !detailSingleAsset &&
           detailQty > 1 &&

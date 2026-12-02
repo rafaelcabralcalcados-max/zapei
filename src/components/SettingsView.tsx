@@ -605,7 +605,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 Comissão
               </h3>
               <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                Conecte-se a anunciantes e fábricas parceiras, monte sua vitrine personalizada com cálculo automático de comissão e acompanhe seus ganhos. O sistema separa o valor do anunciante da sua margem, ajudando a evitar que o valor do produto sobrecarregue o seu faturamento.
+                Conecte-se a anunciantes e fábricas parceiras, monte sua vitrine com cálculo automático de comissão e mantenha seus próprios anúncios visíveis juntos sem que eles sumam. O sistema separa o valor do anunciante da sua margem, ajudando a evitar que o valor do produto sobrecarregue o seu faturamento.
               </p>
             </div>
             <span className="mt-3 text-xs font-bold text-[#0E7A34]">

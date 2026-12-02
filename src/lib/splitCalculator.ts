@@ -222,6 +222,15 @@ export function buildAsaasSplitEntries(params: {
     }
   }
 
+  const addOrMergeAsaasSplit = (walletId: string, fixedValue: number) => {
+    const existing = asaasApiSplits.find((s) => s.walletId === walletId);
+    if (existing) {
+      existing.fixedValue = roundBRL(existing.fixedValue + fixedValue);
+    } else {
+      asaasApiSplits.push({ walletId, fixedValue });
+    }
+  };
+
   byFactory.forEach((entry) => {
     if (entry.netAmount <= 0) return;
     const walletId = (factoryWalletMap[entry.factoryId] || '').trim();
@@ -233,10 +242,7 @@ export function buildAsaasSplitEntries(params: {
       });
     }
     const resolvedWallet = walletId || `PENDING_FACTORY_WALLET_${entry.factoryId.slice(0, 8)}`;
-    asaasApiSplits.push({
-      walletId: resolvedWallet,
-      fixedValue: entry.netAmount,
-    });
+    addOrMergeAsaasSplit(resolvedWallet, entry.netAmount);
     detailedSplits.push({
       walletId: resolvedWallet,
       fixedValue: entry.netAmount,
@@ -256,10 +262,7 @@ export function buildAsaasSplitEntries(params: {
       });
     }
     const resolvedWallet = walletId || `PENDING_RESELLER_WALLET_${resellerId.slice(0, 8)}`;
-    asaasApiSplits.push({
-      walletId: resolvedWallet,
-      fixedValue: breakdown.resellerNetTotal,
-    });
+    addOrMergeAsaasSplit(resolvedWallet, breakdown.resellerNetTotal);
     detailedSplits.push({
       walletId: resolvedWallet,
       fixedValue: breakdown.resellerNetTotal,
@@ -278,10 +281,7 @@ export function buildAsaasSplitEntries(params: {
   });
 
   if (params.includePlatformWalletInSplitArray && params.platformWalletId?.trim()) {
-    asaasApiSplits.push({
-      walletId: params.platformWalletId.trim(),
-      fixedValue: breakdown.platformGrossFee,
-    });
+    addOrMergeAsaasSplit(params.platformWalletId.trim(), breakdown.platformGrossFee);
   }
 
   return {
