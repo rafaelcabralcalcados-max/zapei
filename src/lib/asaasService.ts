@@ -50,6 +50,9 @@ export interface AsaasOrderStatusResult {
 export class AsaasChargeError extends Error {
   errorCode?: string;
   splitDisabled?: boolean;
+  alreadyPaid?: boolean;
+  chargeId?: string;
+  asaasStatus?: string;
   missingWallets?: Array<{ role: 'manufacturer' | 'reseller'; uid: string; label: string }>;
 
   constructor(
@@ -57,6 +60,9 @@ export class AsaasChargeError extends Error {
     options?: {
       errorCode?: string;
       splitDisabled?: boolean;
+      alreadyPaid?: boolean;
+      chargeId?: string;
+      asaasStatus?: string;
       missingWallets?: Array<{ role: 'manufacturer' | 'reseller'; uid: string; label: string }>;
     }
   ) {
@@ -64,6 +70,9 @@ export class AsaasChargeError extends Error {
     this.name = 'AsaasChargeError';
     this.errorCode = options?.errorCode;
     this.splitDisabled = options?.splitDisabled;
+    this.alreadyPaid = options?.alreadyPaid;
+    this.chargeId = options?.chargeId;
+    this.asaasStatus = options?.asaasStatus;
     this.missingWallets = options?.missingWallets;
   }
 }
@@ -130,15 +139,27 @@ export async function createAsaasSplitCharge(params: {
     error?: string;
     errorCode?: string;
     splitDisabled?: boolean;
+    alreadyPaid?: boolean;
+    asaasStatus?: string;
   };
   if (!res.ok) {
     const message = data.error || `Falha ao gerar cobrança Asaas (${res.status}).`;
     const splitDisabled = Boolean(
       data.splitDisabled || isAsaasSplitDisabledMessage(message, data.errorCode)
     );
+    const alreadyPaid = Boolean(
+      data.alreadyPaid || data.errorCode === 'ASAAS_ORDER_ALREADY_PAID'
+    );
     throw new AsaasChargeError(message, {
-      errorCode: splitDisabled ? 'ASAAS_SPLIT_DISABLED' : data.errorCode,
+      errorCode: alreadyPaid
+        ? 'ASAAS_ORDER_ALREADY_PAID'
+        : splitDisabled
+          ? 'ASAAS_SPLIT_DISABLED'
+          : data.errorCode,
       splitDisabled,
+      alreadyPaid,
+      chargeId: data.chargeId,
+      asaasStatus: data.asaasStatus,
       missingWallets: data.missingWallets,
     });
   }
@@ -214,6 +235,35 @@ export async function fetchCancelledOrderOverrides(): Promise<CancelledOrderOver
     if (!res.ok) return [];
     const data = (await res.json().catch(() => ({}))) as {
       overrides?: CancelledOrderOverride[];
+    };
+    return Array.isArray(data.overrides) ? data.overrides : [];
+  } catch {
+    return [];
+  }
+}
+
+export interface PaidOrderOverride {
+  orderId: string;
+  orderCode?: string;
+  chargeId?: string;
+  asaasStatus: string;
+  mappedPaymentStatus: 'Quitado';
+  confirmedAtMs?: number;
+}
+
+export async function fetchPaidOrderOverrides(): Promise<PaidOrderOverride[]> {
+  const user = auth.currentUser;
+  if (!user) return [];
+  try {
+    const idToken = await user.getIdToken();
+    const res = await fetch('/api/orders/paid-overrides', {
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+    });
+    if (!res.ok) return [];
+    const data = (await res.json().catch(() => ({}))) as {
+      overrides?: PaidOrderOverride[];
     };
     return Array.isArray(data.overrides) ? data.overrides : [];
   } catch {
@@ -342,8 +392,8 @@ export function formatAsaasStatusLabel(rawStatus?: string): FormattedAsaasStatus
 
   if (isAsaasChargePaid(normalized)) {
     return {
-      label: 'Confirmado (Pago)',
-      shortLabel: 'Confirmado',
+      label: 'Pago · Pagamento Confirmado',
+      shortLabel: 'Pago',
       tone: 'confirmed',
     };
   }

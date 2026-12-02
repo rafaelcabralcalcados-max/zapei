@@ -61,6 +61,7 @@ import {
   formatAsaasStatusLabel,
   formatReservationRemaining,
   getOrderReservationDeadlineMs,
+  isAsaasChargePaid,
   isAsaasSplitDisabledMessage,
   type AsaasOrderStatusResult,
   type CancelOrderResult,
@@ -1797,7 +1798,10 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
                     });
                     const chargeRes = chargeResultsByOrder[order.id];
                     const resolvedChargeId = chargeRes?.chargeId || order.asaasChargeId;
-                    const resolvedStatus = chargeRes?.status || order.asaasChargeStatus;
+                    const resolvedStatus = isAsaasChargePaid(order.asaasChargeStatus)
+                      ? order.asaasChargeStatus
+                      : chargeRes?.status || order.asaasChargeStatus;
+                    const isResolvedPaid = isAsaasChargePaid(resolvedStatus);
                     const resolvedInvoiceUrl = chargeRes?.invoiceUrl || order.asaasInvoiceUrl;
                     const resolvedPixPayload =
                       chargeRes?.pixCopyPaste || order.asaasPixPayload;
@@ -1811,7 +1815,7 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
                           resellerLabel="Líquido Vendedor (Você)"
                           asaasChargeStatus={resolvedStatus}
                           asaasChargeId={resolvedChargeId}
-                          showMethodToggle
+                          showMethodToggle={!isResolvedPaid}
                           onChangeMethod={(m) =>
                             setOrderPayMethodMap((p) => ({ ...p, [order.id]: m }))
                           }
@@ -1833,121 +1837,142 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
                               </p>
                             </div>
 
-                            <div className="flex flex-wrap items-center gap-2">
-                              {onGenerateAsaasCharge && (
-                                <button
-                                  type="button"
-                                  disabled={chargeLoadingId === order.id}
-                                  onClick={async () => {
-                                    setChargeLoadingId(order.id);
-                                    setFeedback('');
-                                    setActiveModalCharge({
-                                      orderId: order.id,
-                                      orderCode: order.orderCode,
-                                      mode: 'live',
-                                      chargeId: resolvedChargeId || '',
-                                      asaasStatus: resolvedStatus || 'PENDING',
-                                      isLoading: true,
-                                      errorMessage: undefined,
-                                      errorCode: undefined,
-                                      splitDisabled: false,
-                                      splitBreakdown: liveBreakdown,
-                                    });
-                                    try {
-                                      const res = await onGenerateAsaasCharge(
-                                        order,
-                                        selectedMethod,
-                                        selectedInst
-                                      );
-                                      setChargeResultsByOrder((p) => ({
-                                        ...p,
-                                        [order.id]: res,
-                                      }));
-                                      setActiveModalCharge(
-                                        toAsaasChargeModalData(res, order.orderCode, order.id)
-                                      );
-                                      setFeedback(
-                                        res.mode === 'live'
-                                          ? `Cobrança Asaas (${res.chargeId}) emitida com split para o pedido ${order.orderCode}!`
-                                          : `Cobrança Asaas preparada (${res.chargeId}).`
-                                      );
-                                    } catch (err) {
-                                      const message =
-                                        err instanceof Error
-                                          ? err.message
-                                          : 'Falha ao gerar cobrança Asaas.';
-                                      const errorCode =
-                                        err instanceof AsaasChargeError ? err.errorCode : undefined;
-                                      const splitDisabled = Boolean(
-                                        (err instanceof AsaasChargeError && err.splitDisabled) ||
-                                          isAsaasSplitDisabledMessage(message, errorCode)
-                                      );
+                            {isResolvedPaid ? (
+                              <div className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-[#0E7A34]">
+                                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                                Pago · Pagamento Confirmado
+                              </div>
+                            ) : (
+                              <div className="flex flex-wrap items-center gap-2">
+                                {onGenerateAsaasCharge && (
+                                  <button
+                                    type="button"
+                                    disabled={chargeLoadingId === order.id}
+                                    onClick={async () => {
+                                      setChargeLoadingId(order.id);
+                                      setFeedback('');
                                       setActiveModalCharge({
                                         orderId: order.id,
                                         orderCode: order.orderCode,
                                         mode: 'live',
                                         chargeId: resolvedChargeId || '',
-                                        asaasStatus: 'PENDING',
-                                        isLoading: false,
-                                        errorMessage: message,
-                                        errorCode,
-                                        splitDisabled,
+                                        asaasStatus: resolvedStatus || 'PENDING',
+                                        isLoading: true,
+                                        errorMessage: undefined,
+                                        errorCode: undefined,
+                                        splitDisabled: false,
                                         splitBreakdown: liveBreakdown,
                                       });
-                                    } finally {
-                                      setChargeLoadingId(null);
-                                    }
-                                  }}
-                                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#0E7A34] px-3 text-xs font-semibold text-white hover:bg-[#0B5D27] disabled:opacity-50"
-                                >
-                                  {selectedMethod === 'pix' ? (
+                                      try {
+                                        const res = await onGenerateAsaasCharge(
+                                          order,
+                                          selectedMethod,
+                                          selectedInst
+                                        );
+                                        setChargeResultsByOrder((p) => ({
+                                          ...p,
+                                          [order.id]: res,
+                                        }));
+                                        setActiveModalCharge(
+                                          toAsaasChargeModalData(res, order.orderCode, order.id)
+                                        );
+                                        setFeedback(
+                                          res.mode === 'live'
+                                            ? `Cobrança Asaas (${res.chargeId}) emitida com split para o pedido ${order.orderCode}!`
+                                            : `Cobrança Asaas preparada (${res.chargeId}).`
+                                        );
+                                      } catch (err) {
+                                        if (err instanceof AsaasChargeError && err.alreadyPaid) {
+                                          setActiveModalCharge({
+                                            orderId: order.id,
+                                            orderCode: order.orderCode,
+                                            mode: 'live',
+                                            chargeId: err.chargeId || resolvedChargeId || '',
+                                            asaasStatus: err.asaasStatus || 'CONFIRMED',
+                                            isLoading: false,
+                                            splitBreakdown: liveBreakdown,
+                                          });
+                                          setFeedback(
+                                            `Pedido ${order.orderCode} já está pago e confirmado pelo Asaas.`
+                                          );
+                                          return;
+                                        }
+                                        const message =
+                                          err instanceof Error
+                                            ? err.message
+                                            : 'Falha ao gerar cobrança Asaas.';
+                                        const errorCode =
+                                          err instanceof AsaasChargeError ? err.errorCode : undefined;
+                                        const splitDisabled = Boolean(
+                                          (err instanceof AsaasChargeError && err.splitDisabled) ||
+                                            isAsaasSplitDisabledMessage(message, errorCode)
+                                        );
+                                        setActiveModalCharge({
+                                          orderId: order.id,
+                                          orderCode: order.orderCode,
+                                          mode: 'live',
+                                          chargeId: resolvedChargeId || '',
+                                          asaasStatus: 'PENDING',
+                                          isLoading: false,
+                                          errorMessage: message,
+                                          errorCode,
+                                          splitDisabled,
+                                          splitBreakdown: liveBreakdown,
+                                        });
+                                      } finally {
+                                        setChargeLoadingId(null);
+                                      }
+                                    }}
+                                    className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#0E7A34] px-3 text-xs font-semibold text-white hover:bg-[#0B5D27] disabled:opacity-50"
+                                  >
+                                    {selectedMethod === 'pix' ? (
+                                      <QrCode className="h-3.5 w-3.5" />
+                                    ) : (
+                                      <CreditCard className="h-3.5 w-3.5" />
+                                    )}
+                                    {chargeLoadingId === order.id
+                                      ? 'Gerando...'
+                                      : resolvedChargeId
+                                        ? 'Regerar Cobrança Asaas'
+                                        : 'Gerar Cobrança Asaas'}
+                                  </button>
+                                )}
+
+                                {resolvedChargeId && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (chargeRes) {
+                                        setActiveModalCharge(
+                                          toAsaasChargeModalData(
+                                            chargeRes,
+                                            order.orderCode,
+                                            order.id
+                                          )
+                                        );
+                                      } else {
+                                        setActiveModalCharge({
+                                          orderId: order.id,
+                                          orderCode: order.orderCode,
+                                          mode: resolvedInvoiceUrl ? 'live' : 'preview',
+                                          chargeId: resolvedChargeId,
+                                          asaasStatus: resolvedStatus,
+                                          invoiceUrl: resolvedInvoiceUrl,
+                                          pixCopyPaste: resolvedPixPayload,
+                                          splitBreakdown: liveBreakdown,
+                                        });
+                                      }
+                                    }}
+                                    className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#0D2B3E] px-3 text-xs font-semibold text-white hover:bg-[#143d57]"
+                                  >
                                     <QrCode className="h-3.5 w-3.5" />
-                                  ) : (
-                                    <CreditCard className="h-3.5 w-3.5" />
-                                  )}
-                                  {chargeLoadingId === order.id
-                                    ? 'Gerando...'
-                                    : resolvedChargeId
-                                      ? 'Regerar Cobrança Asaas'
-                                      : 'Gerar Cobrança Asaas'}
-                                </button>
-                              )}
+                                    QR Code & Fatura
+                                  </button>
+                                )}
 
-                              {resolvedChargeId && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (chargeRes) {
-                                      setActiveModalCharge(
-                                        toAsaasChargeModalData(
-                                          chargeRes,
-                                          order.orderCode,
-                                          order.id
-                                        )
-                                      );
-                                    } else {
-                                      setActiveModalCharge({
-                                        orderId: order.id,
-                                        orderCode: order.orderCode,
-                                        mode: resolvedInvoiceUrl ? 'live' : 'preview',
-                                        chargeId: resolvedChargeId,
-                                        asaasStatus: resolvedStatus,
-                                        invoiceUrl: resolvedInvoiceUrl,
-                                        pixCopyPaste: resolvedPixPayload,
-                                        splitBreakdown: liveBreakdown,
-                                      });
-                                    }
-                                  }}
-                                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#0D2B3E] px-3 text-xs font-semibold text-white hover:bg-[#143d57]"
-                                >
-                                  <QrCode className="h-3.5 w-3.5" />
-                                  QR Code & Fatura
-                                </button>
-                              )}
-
-                              {onSyncAsaasStatus && resolvedChargeId && (
-                                <button
-                                  type="button"
+                                {onSyncAsaasStatus && resolvedChargeId && (
+                                  <button
+                                    type="button"
                                   disabled={syncLoadingId === order.id}
                                   onClick={async () => {
                                     setSyncLoadingId(order.id);
@@ -1976,10 +2001,17 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
                                   Já paguei / Verificar Status
                                 </button>
                               )}
-                            </div>
+                              </div>
+                            )}
                           </div>
 
-                          {chargeRes?.missingWallets && chargeRes.missingWallets.length > 0 && (
+                          {isResolvedPaid && (
+                            <p className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-2 text-[11px] font-medium text-[#0E7A34]">
+                              Pagamento confirmado pelo Asaas. Os botões de pagar novamente ou gerar nova cobrança foram bloqueados para evitar duplicidade neste pedido.
+                            </p>
+                          )}
+
+                          {!isResolvedPaid && chargeRes?.missingWallets && chargeRes.missingWallets.length > 0 && (
                             <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900">
                               Wallet ID pendente para:{' '}
                               {chargeRes.missingWallets.map((w) => w.label).join(', ')}. Cadastre
@@ -1987,7 +2019,7 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
                             </p>
                           )}
 
-                          {(resolvedPixPayload || resolvedInvoiceUrl) && (
+                          {!isResolvedPaid && (resolvedPixPayload || resolvedInvoiceUrl) && (
                             <div className="flex flex-wrap items-center gap-2 pt-1">
                               {resolvedPixPayload && (
                                 <button
@@ -3279,6 +3311,21 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
                   paymentMethod,
                   installments,
                 });
+                if (isAsaasChargePaid(order.asaasChargeStatus)) {
+                  setActiveModalCharge({
+                    orderId: order.id,
+                    orderCode: order.orderCode,
+                    mode: 'live',
+                    chargeId: order.asaasChargeId || '',
+                    asaasStatus: order.asaasChargeStatus || 'CONFIRMED',
+                    isLoading: false,
+                    splitBreakdown: retryBreakdown,
+                  });
+                  setFeedback(
+                    `Pedido ${order.orderCode} já está pago e confirmado pelo Asaas.`
+                  );
+                  return;
+                }
                 setActiveModalCharge({
                   orderId: order.id,
                   orderCode: order.orderCode,
@@ -3301,6 +3348,21 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
                   setChargeResultsByOrder((p) => ({ ...p, [order.id]: res }));
                   setActiveModalCharge(toAsaasChargeModalData(res, order.orderCode, order.id));
                 } catch (err) {
+                  if (err instanceof AsaasChargeError && err.alreadyPaid) {
+                    setActiveModalCharge({
+                      orderId: order.id,
+                      orderCode: order.orderCode,
+                      mode: 'live',
+                      chargeId: err.chargeId || order.asaasChargeId || '',
+                      asaasStatus: err.asaasStatus || 'CONFIRMED',
+                      isLoading: false,
+                      splitBreakdown: retryBreakdown,
+                    });
+                    setFeedback(
+                      `Pedido ${order.orderCode} já está pago e confirmado pelo Asaas.`
+                    );
+                    return;
+                  }
                   const message =
                     err instanceof Error ? err.message : 'Falha ao gerar cobrança Asaas.';
                   const errorCode =

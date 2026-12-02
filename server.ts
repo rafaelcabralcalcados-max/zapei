@@ -2899,6 +2899,26 @@ async function startServer(): Promise<void> {
         return;
       }
 
+      const existingLedgerCharge = asaasLedger.chargesByOrderId[orderId];
+      const alreadyPaid =
+        isAsaasPaidStatus(String(orderData.asaasChargeStatus || '')) ||
+        existingLedgerCharge?.mappedPaymentStatus === 'Quitado' ||
+        isAsaasPaidStatus(existingLedgerCharge?.asaasStatus);
+      if (alreadyPaid) {
+        res.status(409).json({
+          error:
+            'Este pedido já está com o pagamento confirmado pelo Asaas. Nova cobrança bloqueada para evitar pagamento em duplicidade.',
+          errorCode: 'ASAAS_ORDER_ALREADY_PAID',
+          alreadyPaid: true,
+          chargeId:
+            existingLedgerCharge?.chargeId || String(orderData.asaasChargeId || ''),
+          asaasStatus:
+            existingLedgerCharge?.asaasStatus ||
+            String(orderData.asaasChargeStatus || 'CONFIRMED'),
+        });
+        return;
+      }
+
       const orderTotal = Number(orderData.buyerFinalTotal ?? orderData.buyerSubtotal ?? 0);
       const factoryCostTotal = Number(orderData.factoryCostTotal ?? 0);
       if (!Number.isFinite(orderTotal) || orderTotal <= 0) {
@@ -3350,16 +3370,23 @@ async function startServer(): Promise<void> {
 
       if (mappedPaymentStatus === 'Quitado') {
         const recipients = Array.from(
-          new Set([existingRecord.resellerId, ...existingRecord.factoryIds])
+          new Set([
+            existingRecord.buyerId,
+            existingRecord.resellerId,
+            ...existingRecord.factoryIds,
+          ])
         ).filter(Boolean);
         for (const uid of recipients) {
+          const isBuyerRecipient = uid === existingRecord.buyerId;
           void dispatchPushToUser(
             uid,
             {
               type: 'new_message',
               senderId: 'chatfi-asaas',
               senderName: 'Pagamento confirmado',
-              body: `Pedido ${existingRecord.orderCode} pago. Split liberado via Asaas.`,
+              body: isBuyerRecipient
+                ? `Pagamento confirmado no pedido ${existingRecord.orderCode}. Informe o endereço e a observação dos volumes na conversa.`
+                : `Pedido ${existingRecord.orderCode} pago. Split confirmado via Asaas.`,
               messageType: 'text',
               messageId: `asaas-${chargeId}-${Date.now()}`,
             },
@@ -3397,7 +3424,7 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      const record = asaasLedger.chargesByOrderId[orderId];
+      let record = asaasLedger.chargesByOrderId[orderId];
       if (!record) {
         const orderDoc = await firestoreRestGetDoc('orders', orderId, idToken);
         if (!orderDoc) {
@@ -3415,8 +3442,81 @@ async function startServer(): Promise<void> {
           res.status(403).json({ error: 'Sem permissão para consultar este pedido.' });
           return;
         }
-        res.json({ ok: true, found: false, orderId });
-        return;
+        const docChargeId = String(orderDoc.asaasChargeId || '').trim();
+        const asaasApiKeyFallback = (process.env.ASAAS_API_KEY || '').trim();
+        if (
+          docChargeId &&
+          !docChargeId.startsWith('asaas_preview_') &&
+          asaasApiKeyFallback
+        ) {
+          try {
+            const liveFallbackRes = await fetch(
+              `${getAsaasBaseUrl()}/payments/${encodeURIComponent(docChargeId)}`,
+              {
+                headers: {
+                  access_token: asaasApiKeyFallback,
+                  'User-Agent': 'ChatFi/1.0',
+                },
+              }
+            );
+            if (liveFallbackRes.ok) {
+              const liveJson = (await liveFallbackRes.json()) as {
+                status?: string;
+                invoiceUrl?: string;
+                bankSlipUrl?: string;
+              };
+              const liveStatus = String(
+                liveJson.status || orderDoc.asaasChargeStatus || 'PENDING'
+              );
+              const mapped = mapAsaasEventToStatus(liveStatus);
+              record = {
+                chargeId: docChargeId,
+                orderId,
+                orderCode: String(orderDoc.orderCode || orderId),
+                buyerId: String(orderDoc.buyerId || ''),
+                resellerId: String(orderDoc.resellerId || ''),
+                factoryIds,
+                mode: 'live',
+                asaasStatus: liveStatus,
+                mappedPaymentStatus: mapped,
+                invoiceUrl:
+                  liveJson.invoiceUrl ||
+                  liveJson.bankSlipUrl ||
+                  (orderDoc.asaasInvoiceUrl ? String(orderDoc.asaasInvoiceUrl) : undefined),
+                pixCopyPaste: orderDoc.asaasPixPayload
+                  ? String(orderDoc.asaasPixPayload)
+                  : undefined,
+                splitBreakdown: calculateOrderSplit({
+                  orderTotal: Number(orderDoc.buyerFinalTotal ?? orderDoc.buyerSubtotal ?? 0),
+                  factoryCostTotal: Number(orderDoc.factoryCostTotal ?? 0),
+                  paymentMethod:
+                    orderDoc.paymentMethod === 'credit_card' ? 'credit_card' : 'pix',
+                  installments: Number(orderDoc.installments ?? 1) || 1,
+                  isDirectManufacturerSale:
+                    factoryIds.length === 1 &&
+                    factoryIds[0] === String(orderDoc.resellerId || '') &&
+                    Math.abs(
+                      Number(orderDoc.buyerFinalTotal ?? orderDoc.buyerSubtotal ?? 0) -
+                        Number(orderDoc.factoryCostTotal ?? 0)
+                    ) < 0.01,
+                }),
+                splitRecipients: [],
+                createdAtMs: Date.now(),
+                updatedAtMs: Date.now(),
+                confirmedAtMs: mapped === 'Quitado' ? Date.now() : undefined,
+              };
+              asaasLedger.chargesByOrderId[orderId] = record;
+              asaasLedger.orderIdByChargeId[docChargeId] = orderId;
+              saveAsaasLedger();
+            }
+          } catch (err) {
+            console.warn('[asaas-status] Fallback Asaas fetch failed:', err);
+          }
+        }
+        if (!record) {
+          res.json({ ok: true, found: false, orderId });
+          return;
+        }
       }
 
       if (
@@ -4497,6 +4597,33 @@ async function startServer(): Promise<void> {
       const overrides = Object.values(asaasLedger.cancelledOrdersByOrderId).filter((rec) =>
         rec.participantUids.includes(actorUid)
       );
+      res.json({ ok: true, overrides });
+    }
+  );
+
+  // 7c-paid. Return server-confirmed paid orders (from Asaas webhooks/status checks)
+  // for the authenticated participant (buyer, reseller, or participating advertiser) with zero extra Asaas API calls
+  app.get(
+    '/api/orders/paid-overrides',
+    requireFirebaseAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const actorUid = req.verifiedUid!;
+      const overrides = Object.values(asaasLedger.chargesByOrderId)
+        .filter(
+          (rec) =>
+            (rec.mappedPaymentStatus === 'Quitado' || isAsaasPaidStatus(rec.asaasStatus)) &&
+            (rec.buyerId === actorUid ||
+              rec.resellerId === actorUid ||
+              rec.factoryIds.includes(actorUid))
+        )
+        .map((rec) => ({
+          orderId: rec.orderId,
+          orderCode: rec.orderCode,
+          chargeId: rec.chargeId,
+          asaasStatus: rec.asaasStatus,
+          mappedPaymentStatus: 'Quitado' as const,
+          confirmedAtMs: rec.confirmedAtMs || rec.updatedAtMs,
+        }));
       res.json({ ok: true, overrides });
     }
   );

@@ -74,6 +74,7 @@ import {
   formatAsaasStatusLabel,
   formatReservationRemaining,
   getOrderReservationDeadlineMs,
+  isAsaasChargePaid,
   isAsaasSplitDisabledMessage,
   type AsaasOrderStatusResult,
   type CancelOrderResult,
@@ -1644,20 +1645,24 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                   });
                   const cachedCharge = chargeResultsByOrder[order.id];
                   const activeChargeId = cachedCharge?.chargeId || order.asaasChargeId;
-                  const activeChargeStatus =
-                    cachedCharge?.status || order.asaasChargeStatus;
+                  const activeChargeStatus = isAsaasChargePaid(order.asaasChargeStatus)
+                    ? order.asaasChargeStatus
+                    : cachedCharge?.status || order.asaasChargeStatus;
                   const activeInvoiceUrl =
                     cachedCharge?.invoiceUrl || order.asaasInvoiceUrl;
                   const activePixPayload =
                     cachedCharge?.pixCopyPaste || order.asaasPixPayload;
                   const activePixQrCode = cachedCharge?.pixQrCode;
                   const statusInfo = formatAsaasStatusLabel(activeChargeStatus);
+                  const isOrderPaidConfirmed =
+                    isAsaasChargePaid(activeChargeStatus) || statusInfo.tone === 'confirmed';
                   const isOrderConfirmed =
                     order.status !== 'pending_inquiry' &&
                     order.status !== 'checking_stock' &&
                     order.status !== 'cancelled';
                   const canPayOrder =
                     isOrderConfirmed &&
+                    !isOrderPaidConfirmed &&
                     order.status !== 'cancelled' &&
                     order.status !== 'completed';
                   const canBuyerCancel =
@@ -1772,6 +1777,26 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                             )}
                           </div>
                         )}
+
+                      {/* Confirmação clara quando o pedido já está pago (bloqueia nova cobrança) */}
+                      {isOrderPaidConfirmed && order.status !== 'cancelled' && (
+                        <section className="flex items-start gap-3 rounded-2xl border border-emerald-300 bg-emerald-50/80 p-4">
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#0E7A34] text-white">
+                            <CheckCircle2 className="h-5 w-5" />
+                          </div>
+                          <div className="min-w-0 space-y-0.5">
+                            <p className="text-xs sm:text-sm font-extrabold text-[#0B5D27]">
+                              Pago · Pagamento Confirmado
+                            </p>
+                            <p className="text-[11px] leading-relaxed text-emerald-950">
+                              O pagamento deste pedido foi confirmado pelo Asaas. Os botões de
+                              pagamento foram ocultados para evitar cobrança em duplicidade.
+                              Acompanhe o endereço de entrega, a observação dos volumes e o
+                              comprovante de envio na conversa.
+                            </p>
+                          </div>
+                        </section>
+                      )}
 
                       {/* Checkout e Pagamento no Pedido (Comprador — liberado somente após estoque confirmado) */}
                       {canPayOrder && (
@@ -2814,6 +2839,20 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                   installments,
                   isDirectManufacturerSale: isDirectMfg,
                 });
+                if (isAsaasChargePaid(order.asaasChargeStatus)) {
+                  setActiveModalCharge({
+                    orderId: order.id,
+                    orderCode: order.orderCode,
+                    mode: 'live',
+                    chargeId: order.asaasChargeId || '',
+                    asaasStatus: order.asaasChargeStatus || 'CONFIRMED',
+                    isLoading: false,
+                    splitBreakdown: retryBreakdown,
+                    hideResellerShare: isDirectMfg,
+                    hideSplitExtract: true,
+                  });
+                  return;
+                }
                 setActiveModalCharge({
                   orderId: order.id,
                   orderCode: order.orderCode,
@@ -2841,6 +2880,20 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                     toAsaasChargeModalData(res, order.orderCode, order.id, isDirectMfg, true)
                   );
                 } catch (err) {
+                  if (err instanceof AsaasChargeError && err.alreadyPaid) {
+                    setActiveModalCharge({
+                      orderId: order.id,
+                      orderCode: order.orderCode,
+                      mode: 'live',
+                      chargeId: err.chargeId || order.asaasChargeId || '',
+                      asaasStatus: err.asaasStatus || 'CONFIRMED',
+                      isLoading: false,
+                      splitBreakdown: retryBreakdown,
+                      hideResellerShare: isDirectMfg,
+                      hideSplitExtract: true,
+                    });
+                    return;
+                  }
                   const message =
                     err instanceof Error
                       ? err.message

@@ -265,6 +265,7 @@ import {
   createAsaasSplitCharge,
   fetchAsaasOrderStatus,
   fetchCancelledOrderOverrides,
+  fetchPaidOrderOverrides,
   getOrderReservationDeadlineMs,
   AsaasChargeError,
   isAsaasChargePaid,
@@ -275,6 +276,7 @@ import {
   type CancelOrderResult,
   type CreateAsaasChargeResult,
   type OrderCancelReason,
+  type PaidOrderOverride,
 } from './lib/asaasService';
 import {
   isSupportAdminIdentity,
@@ -538,6 +540,10 @@ export default function App() {
   const [localCancelledOrders, setLocalCancelledOrders] = useState<
     Record<string, CancelledOrderOverride>
   >({});
+  const [localPaidOrders, setLocalPaidOrders] = useState<
+    Record<string, PaidOrderOverride>
+  >({});
+  const syncedPaidFirestoreIdsRef = useRef<Set<string>>(new Set());
   const [payments, setPayments] = useState<DualPaymentRecord[]>([]);
   const [supportTickets, setSupportTickets] = useState<SupportTicket[]>([]);
   const [writtenReviews, setWrittenReviews] = useState<CommercialReview[]>([]);
@@ -1267,6 +1273,34 @@ export default function App() {
       });
     });
 
+    const paidStorageKey = `chatfi_paid_orders_v1_${uid}`;
+    try {
+      const rawPaid = localStorage.getItem(paidStorageKey);
+      if (rawPaid) {
+        const parsedPaid = JSON.parse(rawPaid) as Record<string, PaidOrderOverride>;
+        if (parsedPaid && typeof parsedPaid === 'object') {
+          setLocalPaidOrders(parsedPaid);
+        }
+      }
+    } catch {
+      // ignore invalid cache
+    }
+    void fetchPaidOrderOverrides().then((paidOverrides) => {
+      if (paidOverrides.length === 0) return;
+      setLocalPaidOrders((prev) => {
+        const next = { ...prev };
+        for (const ov of paidOverrides) {
+          next[ov.orderId] = ov;
+        }
+        try {
+          localStorage.setItem(paidStorageKey, JSON.stringify(next));
+        } catch {
+          // ignore storage quota
+        }
+        return next;
+      });
+    });
+
     const deletedMeKey = `chatfi_deleted_for_me_v1_${uid}`;
     try {
       const rawDel = localStorage.getItem(deletedMeKey);
@@ -1551,35 +1585,161 @@ export default function App() {
     [authUid]
   );
 
+  const recordLocalPaidOrder = useCallback(
+    (ov: PaidOrderOverride) => {
+      setLocalPaidOrders((prev) => {
+        const next = { ...prev, [ov.orderId]: ov };
+        if (authUid) {
+          try {
+            localStorage.setItem(`chatfi_paid_orders_v1_${authUid}`, JSON.stringify(next));
+          } catch {
+            // ignore storage quota
+          }
+        }
+        return next;
+      });
+    },
+    [authUid]
+  );
+
+  // Lightweight visibility sync for webhook-confirmed payments (0 Asaas API calls; reads server ledger only when user has pending unpaid orders)
+  const lastPaidSyncMsRef = useRef<number>(0);
+  useEffect(() => {
+    if (!authUid) return;
+    const hasPendingAsaasOrder = orders.some(
+      (o) =>
+        o.status !== 'cancelled' &&
+        o.status !== 'completed' &&
+        Boolean(o.asaasChargeId) &&
+        !isAsaasChargePaid(o.asaasChargeStatus) &&
+        !localPaidOrders[o.id]
+    );
+    if (!hasPendingAsaasOrder) return;
+    const syncPaidOverrides = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastPaidSyncMsRef.current < 15_000) return;
+      lastPaidSyncMsRef.current = now;
+      void fetchPaidOrderOverrides().then((paidOverrides) => {
+        if (paidOverrides.length === 0) return;
+        setLocalPaidOrders((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const ov of paidOverrides) {
+            if (!next[ov.orderId] || next[ov.orderId].asaasStatus !== ov.asaasStatus) {
+              next[ov.orderId] = ov;
+              changed = true;
+            }
+          }
+          if (!changed) return prev;
+          try {
+            localStorage.setItem(`chatfi_paid_orders_v1_${authUid}`, JSON.stringify(next));
+          } catch {
+            // ignore storage quota
+          }
+          return next;
+        });
+      });
+    };
+    window.addEventListener('focus', syncPaidOverrides);
+    document.addEventListener('visibilitychange', syncPaidOverrides);
+    return () => {
+      window.removeEventListener('focus', syncPaidOverrides);
+      document.removeEventListener('visibilitychange', syncPaidOverrides);
+    };
+  }, [authUid, orders, localPaidOrders]);
+
+  // Persist webhook-confirmed paid status back to Firestore orders/payments once so all 3 parties stay permanently synced
+  useEffect(() => {
+    if (!profile?.uid || Object.keys(localPaidOrders).length === 0) return;
+    for (const order of orders) {
+      const paidOv = localPaidOrders[order.id];
+      if (!paidOv) continue;
+      if (order.status === 'cancelled') continue;
+      if (isAsaasChargePaid(order.asaasChargeStatus)) continue;
+      if (syncedPaidFirestoreIdsRef.current.has(order.id)) continue;
+      if (profile.uid !== order.buyerId && profile.uid !== order.resellerId) continue;
+      syncedPaidFirestoreIdsRef.current.add(order.id);
+      const shouldMarkHeld =
+        !order.resellerShareReleaseStatus ||
+        order.resellerShareReleaseStatus === 'awaiting_payment';
+      void updateRealOrder(order.id, {
+        ...(paidOv.chargeId ? { asaasChargeId: paidOv.chargeId } : {}),
+        asaasChargeStatus: paidOv.asaasStatus || 'CONFIRMED',
+        ...(shouldMarkHeld ? { resellerShareReleaseStatus: 'held' } : {}),
+      }).catch(() => {
+        syncedPaidFirestoreIdsRef.current.delete(order.id);
+      });
+      void updateRealPayment(`pay_rb_${order.id}`, {
+        ...(profile.uid === order.resellerId ? { status: 'Quitado' as const } : {}),
+        ...(paidOv.chargeId ? { asaasChargeId: paidOv.chargeId } : {}),
+        asaasChargeStatus: paidOv.asaasStatus || 'CONFIRMED',
+      }).catch(() => {});
+      if (profile.uid === order.resellerId) {
+        for (const sub of order.subOrders) {
+          void updateRealPayment(`pay_fr_${sub.id}`, {
+            ...(paidOv.chargeId ? { asaasChargeId: paidOv.chargeId } : {}),
+            asaasChargeStatus: paidOv.asaasStatus || 'CONFIRMED',
+          }).catch(() => {});
+        }
+      }
+    }
+  }, [profile?.uid, orders, localPaidOrders]);
+
   const effectiveOrders = useMemo(() => {
-    if (Object.keys(localCancelledOrders).length === 0) return orders;
+    const hasCancelled = Object.keys(localCancelledOrders).length > 0;
+    const hasPaid = Object.keys(localPaidOrders).length > 0;
+    if (!hasCancelled && !hasPaid) return orders;
     return orders.map((o) => {
       const ov = localCancelledOrders[o.id];
-      if (!ov || (o.status === 'cancelled' && o.stockRestored)) return o;
-      return {
-        ...o,
-        status: 'cancelled' as const,
-        stockRestored: true,
-        cancelledAtMs: ov.cancelledAtMs || o.cancelledAtMs || Date.now(),
-        cancelReason: ov.cancelReason || o.cancelReason,
-        asaasChargeStatus: ov.asaasChargeStatus || o.asaasChargeStatus || 'CANCELLED',
-        subOrders: o.subOrders.map((s) => ({ ...s, status: 'cancelled' as const })),
-      };
+      if (ov && !(o.status === 'cancelled' && o.stockRestored)) {
+        return {
+          ...o,
+          status: 'cancelled' as const,
+          stockRestored: true,
+          cancelledAtMs: ov.cancelledAtMs || o.cancelledAtMs || Date.now(),
+          cancelReason: ov.cancelReason || o.cancelReason,
+          asaasChargeStatus: ov.asaasChargeStatus || o.asaasChargeStatus || 'CANCELLED',
+          subOrders: o.subOrders.map((s) => ({ ...s, status: 'cancelled' as const })),
+        };
+      }
+      const paidOv = localPaidOrders[o.id];
+      if (paidOv && o.status !== 'cancelled' && !isAsaasChargePaid(o.asaasChargeStatus)) {
+        return {
+          ...o,
+          asaasChargeId: paidOv.chargeId || o.asaasChargeId,
+          asaasChargeStatus: paidOv.asaasStatus || 'CONFIRMED',
+        };
+      }
+      return o;
     });
-  }, [orders, localCancelledOrders]);
+  }, [orders, localCancelledOrders, localPaidOrders]);
 
   const effectivePayments = useMemo(() => {
-    if (Object.keys(localCancelledOrders).length === 0) return payments;
+    const hasCancelled = Object.keys(localCancelledOrders).length > 0;
+    const hasPaid = Object.keys(localPaidOrders).length > 0;
+    if (!hasCancelled && !hasPaid) return payments;
     return payments.map((p) => {
       const ov = localCancelledOrders[p.orderId];
-      if (!ov || p.status === 'Cancelado') return p;
-      return {
-        ...p,
-        status: 'Cancelado' as const,
-        asaasChargeStatus: ov.asaasChargeStatus || p.asaasChargeStatus || 'CANCELLED',
-      };
+      if (ov && p.status !== 'Cancelado') {
+        return {
+          ...p,
+          status: 'Cancelado' as const,
+          asaasChargeStatus: ov.asaasChargeStatus || p.asaasChargeStatus || 'CANCELLED',
+        };
+      }
+      const paidOv = localPaidOrders[p.orderId];
+      if (paidOv && p.status !== 'Cancelado' && p.status !== 'Quitado') {
+        return {
+          ...p,
+          status: 'Quitado' as const,
+          asaasChargeId: paidOv.chargeId || p.asaasChargeId,
+          asaasChargeStatus: paidOv.asaasStatus || 'CONFIRMED',
+        };
+      }
+      return p;
     });
-  }, [payments, localCancelledOrders]);
+  }, [payments, localCancelledOrders, localPaidOrders]);
 
   // 3a. Ensure every logged-in user (including accounts created earlier) is findable by name or Virtual Line
   const syncedDirectoryKeyRef = useRef<string>('');
@@ -4473,9 +4633,33 @@ export default function App() {
         return statusRes;
       }
       const nextAsaasStatus = statusRes.asaasStatus || statusRes.mappedPaymentStatus;
+      const confirmedPaid =
+        statusRes.mappedPaymentStatus === 'Quitado' || isAsaasChargePaid(nextAsaasStatus);
+      if (confirmedPaid) {
+        recordLocalPaidOrder({
+          orderId: order.id,
+          orderCode: order.orderCode,
+          chargeId: statusRes.chargeId || order.asaasChargeId,
+          asaasStatus: nextAsaasStatus || 'CONFIRMED',
+          mappedPaymentStatus: 'Quitado',
+          confirmedAtMs: statusRes.confirmedAtMs || Date.now(),
+        });
+        setChatOrderModalCharge((prev) =>
+          prev && prev.orderId === order.id
+            ? {
+                ...prev,
+                chargeId: statusRes.chargeId || prev.chargeId,
+                asaasStatus: nextAsaasStatus || 'CONFIRMED',
+                errorMessage: undefined,
+                errorCode: undefined,
+                splitDisabled: false,
+              }
+            : prev
+        );
+      }
       if (profile?.uid === order.buyerId || profile?.uid === order.resellerId) {
         const shouldMarkHeld =
-          statusRes.mappedPaymentStatus === 'Quitado' &&
+          confirmedPaid &&
           (!order.resellerShareReleaseStatus ||
             order.resellerShareReleaseStatus === 'awaiting_payment');
         await updateRealOrder(order.id, {
@@ -4517,7 +4701,7 @@ export default function App() {
       }
       return statusRes;
     },
-    [profile?.uid, showToast]
+    [profile?.uid, showToast, recordLocalPaidOrder]
   );
 
   const ordersById = useMemo(
@@ -4725,6 +4909,21 @@ export default function App() {
       const storedRealPixPayload = isRealPixCopyPastePayload(order.asaasPixPayload)
         ? order.asaasPixPayload
         : undefined;
+      if (isAsaasChargePaid(order.asaasChargeStatus)) {
+        setChatOrderModalCharge({
+          orderId: order.id,
+          orderCode: order.orderCode,
+          mode: 'live',
+          chargeId: order.asaasChargeId || '',
+          asaasStatus: order.asaasChargeStatus || 'CONFIRMED',
+          isLoading: false,
+          splitBreakdown: breakdown,
+          hideResellerShare: isDirectMfg,
+          hideSplitExtract: true,
+        });
+        showToast(`Pagamento já confirmado no pedido ${order.orderCode}.`);
+        return;
+      }
       if (
         !overrideOptions?.forceRegenerate &&
         order.asaasChargeId &&
@@ -4773,6 +4972,33 @@ export default function App() {
           toAsaasChargeModalData(chargeRes, order.orderCode, order.id, isDirectMfg, true)
         );
       } catch (err) {
+        if (err instanceof AsaasChargeError && err.alreadyPaid) {
+          const paidStatus = err.asaasStatus || 'CONFIRMED';
+          recordLocalPaidOrder({
+            orderId: order.id,
+            orderCode: order.orderCode,
+            chargeId: err.chargeId || order.asaasChargeId,
+            asaasStatus: paidStatus,
+            mappedPaymentStatus: 'Quitado',
+            confirmedAtMs: Date.now(),
+          });
+          setChatOrderModalCharge({
+            orderId: order.id,
+            orderCode: order.orderCode,
+            mode: 'live',
+            chargeId: err.chargeId || order.asaasChargeId || '',
+            asaasStatus: paidStatus,
+            isLoading: false,
+            errorMessage: undefined,
+            errorCode: undefined,
+            splitDisabled: false,
+            splitBreakdown: breakdown,
+            hideResellerShare: isDirectMfg,
+            hideSplitExtract: true,
+          });
+          showToast(`Pagamento já confirmado no pedido ${order.orderCode}!`);
+          return;
+        }
         const message =
           err instanceof Error
             ? err.message
@@ -4798,7 +5024,7 @@ export default function App() {
         });
       }
     },
-    [profile, handleGenerateAsaasChargeForOrder, showToast]
+    [profile, handleGenerateAsaasChargeForOrder, showToast, recordLocalPaidOrder]
   );
 
   const handleRefreshOrderPaymentInChat = useCallback(

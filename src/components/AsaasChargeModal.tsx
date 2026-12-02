@@ -17,6 +17,7 @@ import type { OrderSplitBreakdown, SplitPaymentMethod } from '../types/zapei';
 import { formatBRL } from '../lib/gradeParser';
 import {
   formatAsaasStatusLabel,
+  isAsaasChargePaid,
   isAsaasSplitDisabledMessage,
   isRealPixCopyPastePayload,
   normalizePixQrImageSrc,
@@ -138,6 +139,9 @@ export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
   if (!isOpen || !data) return null;
 
   const statusInfo = formatAsaasStatusLabel(effectiveStatus);
+  const isPaidConfirmed = Boolean(
+    isAsaasChargePaid(effectiveStatus) || statusInfo.tone === 'confirmed'
+  );
   const breakdown = data.splitBreakdown;
 
   const handleCopyPix = async () => {
@@ -304,7 +308,35 @@ export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
             </div>
           </div>
 
-          {isGenerating ? (
+          {isPaidConfirmed ? (
+            <div className="flex flex-col items-center justify-center rounded-2xl border border-emerald-300 bg-emerald-50/80 px-5 py-6 text-center space-y-3">
+              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[#0E7A34] text-white shadow-sm">
+                <CheckCircle2 className="h-7 w-7" />
+              </div>
+              <div className="space-y-1">
+                <p className="text-base font-extrabold text-[#0B5D27]">
+                  Pago · Pagamento Confirmado
+                </p>
+                <p className="max-w-sm text-xs leading-relaxed text-emerald-950">
+                  O pagamento deste pedido já foi confirmado pelo Asaas. Os botões de cobrança
+                  foram bloqueados para evitar pagamento em duplicidade.
+                </p>
+              </div>
+              <div className="w-full rounded-xl border border-emerald-200 bg-white/95 px-3.5 py-2.5 text-left text-[11px] leading-relaxed text-slate-700">
+                <strong className="text-slate-900">Próxima etapa na conversa:</strong> informe ou
+                confirme o <strong>endereço de entrega</strong> e a{' '}
+                <strong>observação do que escrever nos volumes</strong> para liberar o envio.
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#0E7A34] px-4 text-xs font-bold text-white transition hover:bg-[#0B5D27]"
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                Voltar ao pedido
+              </button>
+            </div>
+          ) : isGenerating ? (
             <div className="flex flex-col items-center justify-center rounded-2xl border border-emerald-200 bg-emerald-50/50 px-4 py-8 text-center space-y-2.5">
               <Loader2 className="h-8 w-8 animate-spin text-[#0E7A34]" />
               <p className="text-sm font-bold text-slate-900">
@@ -614,7 +646,7 @@ export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
           )}
 
           {/* Collapsible 3-step visual Split guide (non-blocking during normal checkout) */}
-          {!isGenerating && !isSplitDisabledError && (
+          {!isPaidConfirmed && !isGenerating && !isSplitDisabledError && (
             <SplitStepsGuide
               title="Como usar o Split de pagamento"
               collapsible

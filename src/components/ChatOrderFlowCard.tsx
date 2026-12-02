@@ -94,14 +94,14 @@ function getOrderOverallBadge(order?: MixedOrder | null, fallbackLabel?: string)
 
   if (stockOk && paid && hasAddress && hasVolume) {
     return {
-      label: 'Pronto p/ envio',
-      className: 'bg-emerald-50 text-[#0E7A34] border-emerald-200',
+      label: 'Pago · Pronto p/ envio',
+      className: 'bg-emerald-100 text-[#0E7A34] border-emerald-300',
     };
   }
   if (paid) {
     return {
-      label: 'Pagamento realizado',
-      className: 'bg-emerald-50 text-[#0E7A34] border-emerald-200',
+      label: 'Pago · Confirmado',
+      className: 'bg-emerald-100 text-[#0E7A34] border-emerald-300',
     };
   }
   if (stockOk) {
@@ -566,7 +566,7 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
                 }`}
               >
                 {paid
-                  ? 'Pagamento realizado'
+                  ? 'Pago · Confirmado'
                   : stockConfirmed
                     ? 'Pagamento liberado'
                     : 'Bloqueado até estoque'}
@@ -581,9 +581,27 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
                   Pagamento bloqueado enquanto o estoque não for confirmado.
                 </span>
               </div>
+            ) : paid ? (
+              <div className="mt-2 flex items-start gap-2 rounded-lg border border-emerald-300 bg-emerald-50/90 px-2.5 py-2 text-[11px] text-emerald-950">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#0E7A34]" />
+                <div className="min-w-0 space-y-0.5">
+                  <p className="font-bold text-[#0B5D27]">
+                    Pago · Pagamento Confirmado
+                  </p>
+                  <p className="text-[10px] leading-snug text-emerald-900">
+                    Pagamento confirmado pelo Asaas. Nova cobrança bloqueada para evitar duplicidade.
+                    {!hasDeliveryAddress || !hasVolumeNote
+                      ? isBuyer
+                        ? ' Preencha abaixo o endereço de entrega e o que escrever nos volumes.'
+                        : ' Aguardando o cliente enviar endereço de entrega e observação dos volumes.'
+                      : !isDispatchedOrDone
+                        ? ' Endereço e volumes registrados — envio liberado no Quadro 3.'
+                        : ''}
+                  </p>
+                </div>
+              </div>
             ) : (
               order &&
-              !paid &&
               !isCompleted && (
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   {isBuyer && onPayOrder && (
