@@ -2885,6 +2885,20 @@ async function startServer(): Promise<void> {
         return;
       }
 
+      const currentOrderStatus = String(orderData.status || 'pending_inquiry');
+      if (currentOrderStatus === 'pending_inquiry' || currentOrderStatus === 'checking_stock') {
+        res.status(409).json({
+          error: 'Aguarde a confirmação de disponibilidade em estoque antes de realizar o pagamento.',
+        });
+        return;
+      }
+      if (currentOrderStatus === 'cancelled' || currentOrderStatus === 'completed') {
+        res.status(409).json({
+          error: 'Este pedido não está mais disponível para geração de cobrança.',
+        });
+        return;
+      }
+
       const orderTotal = Number(orderData.buyerFinalTotal ?? orderData.buyerSubtotal ?? 0);
       const factoryCostTotal = Number(orderData.factoryCostTotal ?? 0);
       if (!Number.isFinite(orderTotal) || orderTotal <= 0) {

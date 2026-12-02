@@ -704,9 +704,9 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       }
       setCart([]);
       setOrderNotice(
-        `Pedido enviado com sucesso! O cartão interativo e o detalhamento de pagamento (${
+        `Pedido enviado com sucesso! Aguardando confirmação de disponibilidade em estoque na conversa para liberar o pagamento (${
           paymentMethod === 'credit_card' ? `Cartão ${installments}x` : 'Pix'
-        }) foram registrados.`
+        }).`
       );
       setActiveSubView('orders');
     } finally {
@@ -1525,7 +1525,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                       </div>
                     </div>
                     <p className="text-xs text-slate-500">
-                      Ao finalizar, seu pedido vai direto para a conversa em quadros práticos: confirmação do produto, pagamento + endereço de entrega e comprovante da postagem.
+                      Ao finalizar, o pedido entra em confirmação de estoque na conversa. O pagamento é liberado assim que o estoque for confirmado, seguido do endereço, observação dos volumes e comprovante de envio.
                     </p>
                     <button
                       type="button"
@@ -1649,13 +1649,14 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                     cachedCharge?.pixCopyPaste || order.asaasPixPayload;
                   const activePixQrCode = cachedCharge?.pixQrCode;
                   const statusInfo = formatAsaasStatusLabel(activeChargeStatus);
-                  const isOrderConfirmed = order.subOrders.some((s) =>
-                    ['confirmed', 'partial_confirmed', 'logistics_sent', 'dispatched'].includes(
-                      s.status
-                    )
-                  );
+                  const isOrderConfirmed =
+                    order.status !== 'pending_inquiry' &&
+                    order.status !== 'checking_stock' &&
+                    order.status !== 'cancelled';
                   const canPayOrder =
-                    order.status !== 'cancelled' && order.status !== 'completed';
+                    isOrderConfirmed &&
+                    order.status !== 'cancelled' &&
+                    order.status !== 'completed';
                   const canBuyerCancel =
                     Boolean(onCancelOrder) && canCancelUnpaidOrder(order);
                   const reservationDeadlineMs = getOrderReservationDeadlineMs(order);
@@ -1740,7 +1741,36 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                         </div>
                       )}
 
-                      {/* Checkout e Pagamento no Pedido (Comprador) */}
+                      {/* Aviso de pagamento bloqueado até confirmação de estoque */}
+                      {!isOrderConfirmed &&
+                        order.status !== 'cancelled' &&
+                        order.status !== 'completed' && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-950">
+                            <div className="flex items-start gap-2">
+                              <Clock className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                              <div>
+                                <p className="font-bold">
+                                  Pagamento bloqueado — aguardando confirmação de estoque
+                                </p>
+                                <p className="mt-0.5 text-[11px] text-amber-900">
+                                  Assim que a disponibilidade em estoque for confirmada, o pagamento será liberado automaticamente na conversa e aqui.
+                                </p>
+                              </div>
+                            </div>
+                            {canBuyerCancel && (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmCancelOrderId(order.id)}
+                                className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-red-200 bg-white px-3 text-[11px] font-semibold text-red-700 hover:bg-red-50"
+                              >
+                                <XCircle className="h-3.5 w-3.5" />
+                                Cancelar pedido
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                      {/* Checkout e Pagamento no Pedido (Comprador — liberado somente após estoque confirmado) */}
                       {canPayOrder && (
                         <section className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-3">
                           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2059,8 +2089,11 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                         const isPaidNow =
                           order.asaasChargeStatus === 'RECEIVED' ||
                           order.asaasChargeStatus === 'CONFIRMED' ||
-                          order.asaasChargeStatus === 'RECEIVED_IN_CASH';
+                          order.asaasChargeStatus === 'RECEIVED_IN_CASH' ||
+                          order.asaasChargeStatus === 'PAYMENT_CONFIRMED' ||
+                          order.asaasChargeStatus === 'PAYMENT_RECEIVED';
                         const hasAddress = Boolean(order.deliveryAddress?.trim());
+                        const hasVolumeNote = Boolean(order.volumeMarkingNote?.trim());
                         const isSent =
                           order.status === 'dispatched' || order.status === 'completed';
                         const isConfirmed =
@@ -2073,28 +2106,32 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                             <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                               <div className="rounded-lg border border-slate-200 bg-white p-2.5">
                                 <span className="block text-[10px] font-bold uppercase text-slate-400">
-                                  1. Produto escolhido
+                                  1. Confirmação de estoque
                                 </span>
                                 <span className="mt-0.5 block font-bold text-slate-900">
                                   {order.status === 'cancelled'
                                     ? 'Cancelado'
                                     : isConfirmed
-                                      ? 'Confirmado'
-                                      : 'Aguardando confirmação'}
+                                      ? 'Estoque confirmado'
+                                      : 'Aguardando estoque'}
                                 </span>
                               </div>
                               <div className="rounded-lg border border-slate-200 bg-white p-2.5">
                                 <span className="block text-[10px] font-bold uppercase text-slate-400">
-                                  2. Pagamento + Endereço
+                                  2. Pagamento + Envio
                                 </span>
                                 <span className="mt-0.5 block font-bold text-slate-900">
-                                  {isPaidNow ? 'Pagamento realizado' : 'Aguardando pagamento'}
-                                  {hasAddress ? ' · Endereço enviado' : ''}
+                                  {!isConfirmed
+                                    ? 'Bloqueado até estoque'
+                                    : isPaidNow
+                                      ? 'Pagamento realizado'
+                                      : 'Pagamento liberado'}
+                                  {hasAddress && hasVolumeNote ? ' · Endereço e volumes OK' : ''}
                                 </span>
                               </div>
                               <div className="rounded-lg border border-slate-200 bg-white p-2.5">
                                 <span className="block text-[10px] font-bold uppercase text-slate-400">
-                                  3. Postagem
+                                  3. Comprovante de envio
                                 </span>
                                 <span
                                   className={`mt-0.5 block font-bold ${
@@ -2105,13 +2142,20 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                                     ? 'Entregue'
                                     : isSent
                                       ? 'Enviado'
-                                      : 'Aguardando comprovante'}
+                                      : isConfirmed && isPaidNow && hasAddress && hasVolumeNote
+                                        ? 'Liberado p/ envio'
+                                        : 'Bloqueado'}
                                 </span>
                               </div>
                             </div>
                             {order.deliveryAddress && (
                               <p className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] text-slate-700">
                                 <strong>Endereço de entrega:</strong> {order.deliveryAddress}
+                              </p>
+                            )}
+                            {order.volumeMarkingNote && (
+                              <p className="rounded-lg border border-emerald-200 bg-emerald-50/50 px-2.5 py-1.5 text-[11px] text-slate-800">
+                                <strong>Escrever nos volumes:</strong> {order.volumeMarkingNote}
                               </p>
                             )}
                             {(order.shippingReceiptNote || order.shippingReceiptUrl) && (

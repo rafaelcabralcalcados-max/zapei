@@ -265,6 +265,7 @@ import {
   fetchAsaasOrderStatus,
   fetchCancelledOrderOverrides,
   getOrderReservationDeadlineMs,
+  isAsaasChargePaid,
   type AsaasOrderStatusResult,
   type CancelledOrderOverride,
   type CancelOrderResult,
@@ -4458,22 +4459,160 @@ export default function App() {
     [effectiveOrders]
   );
 
+  const mirroredOrderFactoryRef = useRef<Set<string>>(new Set());
+
+  // Automatic Reseller -> Advertiser order mirroring (zero extra API cost, synced across all 3 chats)
+  useEffect(() => {
+    if (!profile || !isOnline || effectiveOrders.length === 0) return;
+
+    const timers: number[] = [];
+
+    for (const order of effectiveOrders) {
+      if (order.status === 'cancelled' || order.status === 'completed') continue;
+      const alreadyMirrored = order.mirroredToFactoryIds || [];
+
+      // Case 1: Current user is the Reseller -> automatically mirror partner-advertiser items into Reseller <-> Advertiser chat
+      if (order.resellerId === profile.uid) {
+        const partnerFactoryIds = Array.from(
+          new Set(order.factoryIds.filter((fid) => fid && fid !== profile.uid))
+        );
+        for (const factoryId of partnerFactoryIds) {
+          if (alreadyMirrored.includes(factoryId)) continue;
+          const dedupKey = `${order.id}__${factoryId}`;
+          if (mirroredOrderFactoryRef.current.has(dedupKey)) continue;
+          mirroredOrderFactoryRef.current.add(dedupKey);
+
+          const factorySubs = order.subOrders.filter((s) => s.factoryId === factoryId);
+          const totalBoxes = factorySubs.reduce(
+            (acc, s) => acc + s.items.reduce((sum, i) => sum + i.boxesRequested, 0),
+            0
+          );
+          const factoryCost = factorySubs.reduce(
+            (acc, s) => acc + Number(s.factoryCost || 0),
+            0
+          );
+          const factoryDir = directoryByUid.get(factoryId);
+          const factoryName =
+            factorySubs[0]?.factoryName ||
+            factoryDir?.storefrontName ||
+            factoryDir?.displayName ||
+            'Anunciante';
+
+          void (async () => {
+            try {
+              await sendRealChatMessage({
+                myUid: profile.uid,
+                myName: profile.storefrontName || profile.name,
+                otherUid: factoryId,
+                otherName: factoryName,
+                type: 'order_card',
+                text: `Pedido espelhado ${order.orderCode} (${totalBoxes} caixa(s) · aguardando confirmação de estoque)`,
+                orderId: order.id,
+                orderCode: order.orderCode,
+                orderSummary: `${totalBoxes} caixa(s) · Repasse anunciante ${formatBRL(
+                  factoryCost || order.factoryCostTotal
+                )} (valores separados)`.slice(0, 235),
+                orderTotal: factoryCost || order.factoryCostTotal,
+                orderStatusLabel: 'Aguardando confirmação de estoque',
+              });
+              const mergedMirrored = Array.from(new Set([...alreadyMirrored, factoryId]));
+              await updateRealOrder(order.id, {
+                mirroredToFactoryIds: mergedMirrored,
+              }).catch(() => {});
+            } catch {
+              mirroredOrderFactoryRef.current.delete(dedupKey);
+            }
+          })();
+        }
+      }
+      // Case 2: Current user is the Partner Advertiser and Reseller hasn't mirrored yet (e.g., Reseller offline)
+      else if (
+        order.factoryIds.includes(profile.uid) &&
+        order.resellerId !== profile.uid &&
+        !alreadyMirrored.includes(profile.uid)
+      ) {
+        const dedupKey = `${order.id}__${profile.uid}`;
+        if (mirroredOrderFactoryRef.current.has(dedupKey)) continue;
+        const timerId = window.setTimeout(() => {
+          if (mirroredOrderFactoryRef.current.has(dedupKey)) return;
+          mirroredOrderFactoryRef.current.add(dedupKey);
+
+          const factorySubs = order.subOrders.filter((s) => s.factoryId === profile.uid);
+          const totalBoxes = factorySubs.reduce(
+            (acc, s) => acc + s.items.reduce((sum, i) => sum + i.boxesRequested, 0),
+            0
+          );
+          const factoryCost = factorySubs.reduce(
+            (acc, s) => acc + Number(s.factoryCost || 0),
+            0
+          );
+          const resellerDir = directoryByUid.get(order.resellerId);
+          const resellerLabel =
+            order.storefrontName || resellerDir?.displayName || 'Revendedor';
+
+          void (async () => {
+            try {
+              await sendRealChatMessage({
+                myUid: profile.uid,
+                myName: profile.factoryName || profile.name,
+                otherUid: order.resellerId,
+                otherName: resellerLabel,
+                type: 'order_card',
+                text: `Pedido espelhado ${order.orderCode} (${totalBoxes} caixa(s) · aguardando confirmação de estoque)`,
+                orderId: order.id,
+                orderCode: order.orderCode,
+                orderSummary: `${totalBoxes} caixa(s) · Repasse anunciante ${formatBRL(
+                  factoryCost || order.factoryCostTotal
+                )} (valores separados)`.slice(0, 235),
+                orderTotal: factoryCost || order.factoryCostTotal,
+                orderStatusLabel: 'Aguardando confirmação de estoque',
+              });
+              const mergedMirrored = Array.from(new Set([...alreadyMirrored, profile.uid]));
+              await updateRealOrder(order.id, {
+                mirroredToFactoryIds: mergedMirrored,
+              }).catch(() => {});
+            } catch {
+              mirroredOrderFactoryRef.current.delete(dedupKey);
+            }
+          })();
+        }, 1500);
+        timers.push(timerId);
+      }
+    }
+
+    return () => {
+      timers.forEach((t) => window.clearTimeout(t));
+    };
+  }, [effectiveOrders, profile, isOnline, directoryByUid]);
+
   const handleConfirmOrderInChat = useCallback(
     async (order: MixedOrder) => {
       if (!profile) return;
       try {
-        await updateRealOrder(order.id, { status: 'confirmed' });
-        for (const sub of order.subOrders) {
-          if (sub.resellerId === profile.uid || sub.factoryId === profile.uid) {
-            await updateRealSubOrder(sub.id, { status: 'confirmed' }).catch(() => {});
-          }
+        const mySubs = order.subOrders.filter((sub) => sub.factoryId === profile.uid);
+        for (const sub of mySubs) {
+          await updateRealSubOrder(sub.id, { status: 'confirmed' }).catch(() => {});
         }
-        showToast(
-          `Pedido ${order.orderCode} confirmado! Aguardando pagamento e endereço de entrega.`
-        );
+        const allSubsConfirmed =
+          order.subOrders.length === 0 ||
+          order.subOrders.every(
+            (sub) =>
+              sub.factoryId === profile.uid ||
+              (sub.status !== 'pending_inquiry' && sub.status !== 'checking_stock')
+          );
+        if (allSubsConfirmed) {
+          await updateRealOrder(order.id, { status: 'confirmed' });
+          showToast(
+            `Estoque do pedido ${order.orderCode} confirmado! Pagamento liberado para o cliente.`
+          );
+        } else {
+          showToast(
+            `Sua parte do estoque (${order.orderCode}) foi confirmada. Aguardando os demais itens.`
+          );
+        }
       } catch (err) {
         showToast(
-          formatUserFacingFirestoreError(err, 'Não foi possível confirmar o pedido agora.')
+          formatUserFacingFirestoreError(err, 'Não foi possível confirmar o estoque agora.')
         );
       }
     },
@@ -4483,6 +4622,16 @@ export default function App() {
   const handlePayOrderInChat = useCallback(
     async (order: MixedOrder) => {
       if (!profile) return;
+      if (
+        order.status === 'pending_inquiry' ||
+        order.status === 'checking_stock' ||
+        order.status === 'cancelled'
+      ) {
+        showToast(
+          'Pagamento bloqueado: aguarde a confirmação de disponibilidade em estoque.'
+        );
+        return;
+      }
       const isDirectMfg =
         order.factoryIds.length === 1 && order.factoryIds[0] === order.resellerId;
       const method: SplitPaymentMethod = order.paymentMethod || 'pix';
@@ -4539,6 +4688,8 @@ export default function App() {
           st === 'RECEIVED' ||
           st === 'CONFIRMED' ||
           st === 'RECEIVED_IN_CASH' ||
+          st === 'PAYMENT_CONFIRMED' ||
+          st === 'PAYMENT_RECEIVED' ||
           res.mappedPaymentStatus === 'Quitado'
         ) {
           showToast(`Pagamento realizado no pedido ${order.orderCode}!`);
@@ -4556,20 +4707,37 @@ export default function App() {
     [handleSyncAsaasOrderStatus, showToast]
   );
 
-  const handleSubmitOrderAddressInChat = useCallback(
-    async (order: MixedOrder, address: string) => {
+  const handleSubmitOrderDeliveryInChat = useCallback(
+    async (
+      order: MixedOrder,
+      payload: { deliveryAddress: string; volumeMarkingNote: string }
+    ) => {
       if (!profile) return;
-      const cleanAddress = address.trim().slice(0, 400);
-      if (cleanAddress.length < 8) return;
+      const cleanAddress = payload.deliveryAddress.trim().slice(0, 400);
+      const cleanVolumeNote = payload.volumeMarkingNote.trim().slice(0, 240);
+      if (cleanAddress.length < 8) {
+        showToast('Informe o endereço completo de entrega.');
+        return;
+      }
+      if (cleanVolumeNote.length < 2) {
+        showToast('Informe a observação do que escrever nos volumes.');
+        return;
+      }
       try {
         await updateRealOrder(order.id, {
           deliveryAddress: cleanAddress,
+          volumeMarkingNote: cleanVolumeNote,
           deliveryAddressSubmittedAtMs: Date.now(),
         });
-        showToast(`Endereço de entrega enviado no pedido ${order.orderCode}!`);
+        showToast(
+          `Endereço de entrega e observação dos volumes enviados no pedido ${order.orderCode}!`
+        );
       } catch (err) {
         showToast(
-          formatUserFacingFirestoreError(err, 'Não foi possível salvar o endereço agora.')
+          formatUserFacingFirestoreError(
+            err,
+            'Não foi possível salvar os dados de entrega agora.'
+          )
         );
       }
     },
@@ -4579,15 +4747,34 @@ export default function App() {
   const handleSubmitOrderReceiptInChat = useCallback(
     async (
       order: MixedOrder,
-      payload: { receiptNote: string; receiptUrl?: string }
+      payload: { receiptNote: string; receiptUrl: string }
     ) => {
       if (!profile) return;
-      const cleanNote = payload.receiptNote.trim().slice(0, 240) || 'Comprovante da postagem';
+      const stockConfirmed =
+        order.status !== 'pending_inquiry' &&
+        order.status !== 'checking_stock' &&
+        order.status !== 'cancelled';
+      const paid = isAsaasChargePaid(order.asaasChargeStatus);
+      const hasAddress = Boolean(order.deliveryAddress && order.deliveryAddress.trim().length >= 8);
+      const hasVolumeNote = Boolean(
+        order.volumeMarkingNote && order.volumeMarkingNote.trim().length >= 2
+      );
+      if (!stockConfirmed || !paid || !hasAddress || !hasVolumeNote) {
+        showToast(
+          'Envio da imagem bloqueado: conclua confirmação de estoque, pagamento, endereço de entrega e observação dos volumes primeiro.'
+        );
+        return;
+      }
+      if (!payload.receiptUrl) {
+        showToast('Anexe a imagem/comprovante de envio antes de marcar como Enviado.');
+        return;
+      }
+      const cleanNote = payload.receiptNote.trim().slice(0, 240) || 'Comprovante de envio anexado';
       try {
         await updateRealOrder(order.id, {
           status: 'dispatched',
           shippingReceiptNote: cleanNote,
-          ...(payload.receiptUrl ? { shippingReceiptUrl: payload.receiptUrl } : {}),
+          shippingReceiptUrl: payload.receiptUrl,
           shippingDispatchedAtMs: Date.now(),
         });
         for (const sub of order.subOrders) {
@@ -4595,19 +4782,19 @@ export default function App() {
             await updateRealSubOrder(sub.id, {
               status: 'dispatched',
               receiptNote: cleanNote,
-              ...(payload.receiptUrl ? { receiptUrl: payload.receiptUrl } : {}),
+              receiptUrl: payload.receiptUrl,
               receiptAttached: true,
             }).catch(() => {});
           }
         }
         showToast(
-          `Comprovante da postagem salvo! Pedido ${order.orderCode} atualizado para Enviado.`
+          `Comprovante de envio registrado! Pedido ${order.orderCode} atualizado para Enviado.`
         );
       } catch (err) {
         showToast(
           formatUserFacingFirestoreError(
             err,
-            'Não foi possível registrar o comprovante da postagem.'
+            'Não foi possível registrar o comprovante de envio.'
           )
         );
       }
@@ -8198,7 +8385,7 @@ export default function App() {
                     onConfirmOrderInChat={handleConfirmOrderInChat}
                     onPayOrderInChat={handlePayOrderInChat}
                     onRefreshOrderPaymentInChat={handleRefreshOrderPaymentInChat}
-                    onSubmitOrderAddressInChat={handleSubmitOrderAddressInChat}
+                    onSubmitOrderDeliveryInChat={handleSubmitOrderDeliveryInChat}
                     onSubmitOrderReceiptInChat={handleSubmitOrderReceiptInChat}
                     onConfirmOrderDeliveredInChat={handleConfirmOrderDeliveredInChat}
                     isPeerBlocked={chatPrefs.blockedUids.includes(selectedPeer.uid)}
@@ -8655,6 +8842,26 @@ export default function App() {
                 receiptUrl,
                 carrierDeadlineDays
               ) => {
+                const parent = effectiveOrders.find((o) => o.id === sub.parentOrderId);
+                if (parent) {
+                  const stockConfirmed =
+                    parent.status !== 'pending_inquiry' &&
+                    parent.status !== 'checking_stock' &&
+                    parent.status !== 'cancelled';
+                  const paid = isAsaasChargePaid(parent.asaasChargeStatus);
+                  const hasAddress = Boolean(
+                    parent.deliveryAddress && parent.deliveryAddress.trim().length >= 8
+                  );
+                  const hasVolumeNote = Boolean(
+                    parent.volumeMarkingNote && parent.volumeMarkingNote.trim().length >= 2
+                  );
+                  if (!stockConfirmed || !paid || !hasAddress || !hasVolumeNote) {
+                    showToast(
+                      'Envio do comprovante bloqueado: conclua confirmação de estoque, pagamento, endereço e observação dos volumes primeiro.'
+                    );
+                    return;
+                  }
+                }
                 const nowMs = Date.now();
                 const deadlineUpdate =
                   typeof carrierDeadlineDays === 'number' && carrierDeadlineDays >= 1
@@ -8672,7 +8879,6 @@ export default function App() {
                   receiptAttached: Boolean(receiptUrl || receiptNote),
                   ...deadlineUpdate,
                 });
-                const parent = effectiveOrders.find((o) => o.id === sub.parentOrderId);
                 if (parent) {
                   const allDispatched = parent.subOrders.every(
                     (s) => s.id === sub.id || s.status === 'dispatched' || s.status === 'completed'
@@ -8694,6 +8900,9 @@ export default function App() {
                   );
                   await updateRealOrder(parent.id, {
                     ...(allDispatched ? { status: 'dispatched' } : {}),
+                    shippingReceiptNote: receiptNote.slice(0, 240),
+                    ...(receiptUrl ? { shippingReceiptUrl: receiptUrl } : {}),
+                    shippingDispatchedAtMs: nowMs,
                     orderAgreementHistory: nextHistory,
                   });
                 }
@@ -9221,38 +9430,16 @@ export default function App() {
                   orderCode,
                   orderSummary: summaryRaw.slice(0, 235),
                   orderTotal: splitBreakdown.buyerChargedTotal,
-                  orderStatusLabel: 'Aguardando confirmação',
+                  orderStatusLabel: 'Aguardando confirmação de estoque',
                 });
               }
             }
 
-            try {
-              const chargeRes = await createAsaasSplitCharge({
-                orderId,
-                paymentMethod,
-                installments,
-                customerInfo: {
-                  name: profile.name,
-                  email: profile.email,
-                },
-              });
-              await updateRealOrder(orderId, {
-                asaasChargeId: chargeRes.chargeId,
-                asaasChargeStatus: chargeRes.status,
-                ...(chargeRes.invoiceUrl ? { asaasInvoiceUrl: chargeRes.invoiceUrl } : {}),
-                ...(chargeRes.pixCopyPaste ? { asaasPixPayload: chargeRes.pixCopyPaste } : {}),
-              });
-              await updateRealPayment(`pay_rb_${orderId}`, {
-                asaasChargeId: chargeRes.chargeId,
-                asaasChargeStatus: chargeRes.status,
-              }).catch(() => {});
-              return chargeRes;
-            } catch {
-              showToast(
-                'Pedido registrado! Você pode gerar o pagamento em Meus Pedidos.'
-              );
-              return null;
-            }
+            // Payment stays locked until stock availability is confirmed in the conversation
+            showToast(
+              `Pedido ${orderCode} enviado! O pagamento será liberado assim que o estoque for confirmado.`
+            );
+            return null;
           }}
         />
       )}

@@ -3033,6 +3033,7 @@ export function subscribeOrdersAndSubOrders(
         ? (d.orderAgreementHistory as OrderAgreementHistoryEntry[])
         : undefined,
       deliveryAddress: d.deliveryAddress ? String(d.deliveryAddress) : undefined,
+      volumeMarkingNote: d.volumeMarkingNote ? String(d.volumeMarkingNote) : undefined,
       deliveryAddressSubmittedAtMs:
         typeof d.deliveryAddressSubmittedAtMs === 'number'
           ? d.deliveryAddressSubmittedAtMs
@@ -3041,6 +3042,9 @@ export function subscribeOrdersAndSubOrders(
       shippingReceiptUrl: d.shippingReceiptUrl ? String(d.shippingReceiptUrl) : undefined,
       shippingDispatchedAtMs:
         typeof d.shippingDispatchedAtMs === 'number' ? d.shippingDispatchedAtMs : undefined,
+      mirroredToFactoryIds: Array.isArray(d.mirroredToFactoryIds)
+        ? (d.mirroredToFactoryIds as string[])
+        : undefined,
     };
   };
 
@@ -3366,10 +3370,12 @@ export async function updateRealOrder(
     resellerShareReleasedByUid: string;
     orderAgreementHistory: OrderAgreementHistoryEntry[];
     deliveryAddress: string;
+    volumeMarkingNote: string;
     deliveryAddressSubmittedAtMs: number;
     shippingReceiptNote: string;
     shippingReceiptUrl: string;
     shippingDispatchedAtMs: number;
+    mirroredToFactoryIds: string[];
   }>
 ): Promise<void> {
   try {

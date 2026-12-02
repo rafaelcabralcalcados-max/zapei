@@ -262,10 +262,13 @@ interface ChatThreadViewProps {
   onConfirmOrderInChat?: (order: MixedOrder) => Promise<void>;
   onPayOrderInChat?: (order: MixedOrder) => Promise<void>;
   onRefreshOrderPaymentInChat?: (order: MixedOrder) => Promise<void>;
-  onSubmitOrderAddressInChat?: (order: MixedOrder, address: string) => Promise<void>;
+  onSubmitOrderDeliveryInChat?: (
+    order: MixedOrder,
+    payload: { deliveryAddress: string; volumeMarkingNote: string }
+  ) => Promise<void>;
   onSubmitOrderReceiptInChat?: (
     order: MixedOrder,
-    payload: { receiptNote: string; receiptUrl?: string }
+    payload: { receiptNote: string; receiptUrl: string }
   ) => Promise<void>;
   onConfirmOrderDeliveredInChat?: (order: MixedOrder) => Promise<void>;
   onPreviewAvatar?: (target: AvatarPreviewTarget) => void;
@@ -914,7 +917,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   onConfirmOrderInChat,
   onPayOrderInChat,
   onRefreshOrderPaymentInChat,
-  onSubmitOrderAddressInChat,
+  onSubmitOrderDeliveryInChat,
   onSubmitOrderReceiptInChat,
   onConfirmOrderDeliveredInChat,
   onPreviewAvatar,
@@ -5324,7 +5327,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                       onConfirmOrder={onConfirmOrderInChat}
                       onPayOrder={onPayOrderInChat}
                       onRefreshPaymentStatus={onRefreshOrderPaymentInChat}
-                      onSubmitDeliveryAddress={onSubmitOrderAddressInChat}
+                      onSubmitDeliveryDetails={onSubmitOrderDeliveryInChat}
                       onSubmitShippingReceipt={onSubmitOrderReceiptInChat}
                       onConfirmDelivered={onConfirmOrderDeliveredInChat}
                       onNotify={onNotify}

@@ -262,10 +262,12 @@
         "resellerShareReleasedByUid": { "type": "string", "maxLength": 128 },
         "orderAgreementHistory": { "type": "array" },
         "deliveryAddress": { "type": "string", "maxLength": 400 },
+        "volumeMarkingNote": { "type": "string", "maxLength": 240 },
         "deliveryAddressSubmittedAtMs": { "type": "number" },
         "shippingReceiptNote": { "type": "string", "maxLength": 240 },
         "shippingReceiptUrl": { "type": "string", "maxLength": 350000 },
         "shippingDispatchedAtMs": { "type": "number" },
+        "mirroredToFactoryIds": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

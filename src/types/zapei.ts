@@ -458,10 +458,12 @@ export interface MixedOrder {
   resellerShareReleasedByUid?: string;
   orderAgreementHistory?: OrderAgreementHistoryEntry[];
   deliveryAddress?: string;
+  volumeMarkingNote?: string;
   deliveryAddressSubmittedAtMs?: number;
   shippingReceiptNote?: string;
   shippingReceiptUrl?: string;
   shippingDispatchedAtMs?: number;
+  mirroredToFactoryIds?: string[];
 }
 
 export interface DualPaymentRecord {
