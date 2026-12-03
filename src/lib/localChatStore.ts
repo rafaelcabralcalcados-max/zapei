@@ -653,3 +653,128 @@ export async function setMetaFlag(key: string, value: string): Promise<void> {
     }
   });
 }
+
+export async function purgeLocalMessagesByOrderIds(
+  ownerUid: string,
+  orderIds: string[],
+  orderCodes: string[] = []
+): Promise<void> {
+  if (!ownerUid || (orderIds.length === 0 && orderCodes.length === 0)) return;
+  const orderIdSet = new Set(orderIds.filter(Boolean));
+  const orderCodeSet = new Set(orderCodes.filter(Boolean));
+  const touchedChatIds = new Set<string>();
+  const storageKeysToDelete = new Set<string>();
+
+  for (const [key, map] of messagesCacheByKey.entries()) {
+    if (!key.startsWith(`${ownerUid}::`)) continue;
+    const chatId = key.slice(ownerUid.length + 2);
+    for (const [msgId, msg] of map.entries()) {
+      const matchesId = Boolean(msg.orderId && orderIdSet.has(msg.orderId));
+      const matchesCode = Boolean(msg.orderCode && orderCodeSet.has(msg.orderCode));
+      if (matchesId || matchesCode) {
+        map.delete(msgId);
+        storageKeysToDelete.add(msg.storageKey || `${ownerUid}::${msgId}`);
+        touchedChatIds.add(chatId);
+      }
+    }
+  }
+
+  const db = await openChatDb();
+  if (db) {
+    const allStored = await new Promise<StoredLocalMessage[]>((resolve) => {
+      try {
+        const tx = db.transaction(STORE_MESSAGES, 'readonly');
+        const idx = tx.objectStore(STORE_MESSAGES).index('by_owner');
+        const req = idx.getAll(ownerUid);
+        req.onsuccess = () =>
+          resolve(Array.isArray(req.result) ? (req.result as StoredLocalMessage[]) : []);
+        req.onerror = () => resolve([]);
+      } catch {
+        resolve([]);
+      }
+    });
+
+    for (const msg of allStored) {
+      const matchesId = Boolean(msg.orderId && orderIdSet.has(msg.orderId));
+      const matchesCode = Boolean(msg.orderCode && orderCodeSet.has(msg.orderCode));
+      if (matchesId || matchesCode) {
+        storageKeysToDelete.add(msg.storageKey || `${ownerUid}::${msg.id}`);
+        if (msg.chatId) {
+          getMessagesMap(ownerUid, msg.chatId).delete(msg.id);
+          touchedChatIds.add(msg.chatId);
+        }
+      }
+    }
+
+    if (storageKeysToDelete.size > 0) {
+      await new Promise<void>((resolve) => {
+        try {
+          const tx = db.transaction(STORE_MESSAGES, 'readwrite');
+          const store = tx.objectStore(STORE_MESSAGES);
+          for (const sk of storageKeysToDelete) {
+            store.delete(sk);
+          }
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => resolve();
+        } catch {
+          resolve();
+        }
+      });
+    }
+
+    if (orderCodeSet.size > 0) {
+      const threadsMap = getThreadsMap(ownerUid);
+      const updatedThreads: StoredLocalThread[] = [];
+      const storedThreads = await new Promise<StoredLocalThread[]>((resolve) => {
+        try {
+          const tx = db.transaction(STORE_THREADS, 'readonly');
+          const idx = tx.objectStore(STORE_THREADS).index('by_owner');
+          const req = idx.getAll(ownerUid);
+          req.onsuccess = () =>
+            resolve(Array.isArray(req.result) ? (req.result as StoredLocalThread[]) : []);
+          req.onerror = () => resolve([]);
+        } catch {
+          resolve([]);
+        }
+      });
+
+      const allThreads = new Map<string, StoredLocalThread>();
+      for (const t of storedThreads) allThreads.set(t.id, t);
+      for (const t of threadsMap.values()) allThreads.set(t.id, t);
+
+      for (const t of allThreads.values()) {
+        const lm = t.lastMessage || '';
+        let mentionsPurged = false;
+        for (const code of orderCodeSet) {
+          if (code && lm.includes(code)) {
+            mentionsPurged = true;
+            break;
+          }
+        }
+        if (mentionsPurged) {
+          const cleaned: StoredLocalThread = { ...t, lastMessage: 'Conversa' };
+          threadsMap.set(t.id, cleaned);
+          updatedThreads.push(cleaned);
+        }
+      }
+
+      if (updatedThreads.length > 0) {
+        await new Promise<void>((resolve) => {
+          try {
+            const tx = db.transaction(STORE_THREADS, 'readwrite');
+            const store = tx.objectStore(STORE_THREADS);
+            for (const t of updatedThreads) store.put(t);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => resolve();
+          } catch {
+            resolve();
+          }
+        });
+        emitThreads(ownerUid);
+      }
+    }
+  }
+
+  touchedChatIds.forEach((cid) => emitMessages(ownerUid, cid));
+}
+

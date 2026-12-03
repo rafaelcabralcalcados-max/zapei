@@ -2555,6 +2555,8 @@ async function startServer(): Promise<void> {
 
   const asaasLedger = loadAsaasLedger();
 
+  const CANCELLED_ORDER_RETENTION_MS = 24 * 60 * 60 * 1000;
+
   const saveAsaasLedger = (): void => {
     try {
       asaasLedger.processedWebhookKeys = asaasLedger.processedWebhookKeys.slice(-1000);
@@ -2563,6 +2565,65 @@ async function startServer(): Promise<void> {
       console.error('[asaas] Failed to persist ledger:', err);
     }
   };
+
+  const purgeOrderFromAsaasLedger = (orderId: string): boolean => {
+    let changed = false;
+    if (asaasLedger.cancelledOrdersByOrderId[orderId]) {
+      delete asaasLedger.cancelledOrdersByOrderId[orderId];
+      changed = true;
+    }
+    const chargeRec = asaasLedger.chargesByOrderId[orderId];
+    if (chargeRec) {
+      if (chargeRec.chargeId && asaasLedger.orderIdByChargeId[chargeRec.chargeId] === orderId) {
+        delete asaasLedger.orderIdByChargeId[chargeRec.chargeId];
+      }
+      delete asaasLedger.chargesByOrderId[orderId];
+      changed = true;
+    }
+    if (asaasLedger.deliveryByOrderId[orderId]) {
+      delete asaasLedger.deliveryByOrderId[orderId];
+      changed = true;
+    }
+    for (const [cid, mappedOrderId] of Object.entries(asaasLedger.orderIdByChargeId)) {
+      if (mappedOrderId === orderId) {
+        delete asaasLedger.orderIdByChargeId[cid];
+        changed = true;
+      }
+    }
+    return changed;
+  };
+
+  const pruneExpiredCancelledOrdersFromLedger = (): number => {
+    const now = Date.now();
+    let purgedCount = 0;
+    for (const [orderId, rec] of Object.entries(asaasLedger.cancelledOrdersByOrderId)) {
+      const chargeRec = asaasLedger.chargesByOrderId[orderId];
+      if (
+        chargeRec &&
+        (chargeRec.mappedPaymentStatus === 'Quitado' || isAsaasPaidStatus(chargeRec.asaasStatus))
+      ) {
+        continue;
+      }
+      if (typeof rec.cancelledAtMs === 'number' && rec.cancelledAtMs > 0 && now - rec.cancelledAtMs >= CANCELLED_ORDER_RETENTION_MS) {
+        if (purgeOrderFromAsaasLedger(orderId)) {
+          purgedCount += 1;
+        }
+      }
+    }
+    if (purgedCount > 0) {
+      saveAsaasLedger();
+      console.log(`[orders-purge] Pruned ${purgedCount} cancelled order(s) older than 24h from server ledger.`);
+    }
+    return purgedCount;
+  };
+
+  pruneExpiredCancelledOrdersFromLedger();
+  const cancelledLedgerPruneTimer = setInterval(() => {
+    pruneExpiredCancelledOrdersFromLedger();
+  }, 60 * 60 * 1000);
+  if (typeof cancelledLedgerPruneTimer.unref === 'function') {
+    cancelledLedgerPruneTimer.unref();
+  }
 
   type FirestoreRestValue = {
     stringValue?: string;
@@ -4852,14 +4913,23 @@ async function startServer(): Promise<void> {
     }
   );
 
-  // 7c. Return server-recorded order cancellations for the authenticated participant
+  // 7c. Return server-recorded order cancellations for the authenticated participant (auto-pruning > 24h)
   app.get(
     '/api/orders/cancelled-overrides',
     requireFirebaseAuth,
     (req: AuthenticatedRequest, res: Response) => {
       const actorUid = req.verifiedUid!;
+      pruneExpiredCancelledOrdersFromLedger();
+      const now = Date.now();
       const overrides = Object.values(asaasLedger.cancelledOrdersByOrderId).filter((rec) => {
         if (!rec.participantUids.includes(actorUid)) return false;
+        if (
+          typeof rec.cancelledAtMs === 'number' &&
+          rec.cancelledAtMs > 0 &&
+          now - rec.cancelledAtMs >= CANCELLED_ORDER_RETENTION_MS
+        ) {
+          return false;
+        }
         const chargeRec = asaasLedger.chargesByOrderId[rec.orderId];
         if (
           chargeRec &&
@@ -4870,6 +4940,81 @@ async function startServer(): Promise<void> {
         return true;
       });
       res.json({ ok: true, overrides });
+    }
+  );
+
+  // 7c-purge. Remove any server-side trace of a cancelled order once 24 hours have passed (or if already deleted)
+  app.post(
+    '/api/orders/:orderId/purge-cancelled',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const actorUid = req.verifiedUid!;
+      const idToken = req.idToken!;
+      const orderId = String(req.params.orderId || '').trim();
+      if (!VALID_UID_REGEX.test(orderId)) {
+        res.status(400).json({ error: 'ID do pedido inválido.' });
+        return;
+      }
+
+      const cancelRec = asaasLedger.cancelledOrdersByOrderId[orderId];
+      const chargeRec = asaasLedger.chargesByOrderId[orderId];
+      if (
+        chargeRec &&
+        (chargeRec.mappedPaymentStatus === 'Quitado' || isAsaasPaidStatus(chargeRec.asaasStatus))
+      ) {
+        res.status(409).json({ error: 'Pedidos pagos não podem ser excluídos.' });
+        return;
+      }
+
+      const orderDoc = await firestoreRestGetDoc('orders', orderId, idToken).catch(() => null);
+      const isParticipant =
+        Boolean(cancelRec?.participantUids.includes(actorUid)) ||
+        Boolean(
+          chargeRec &&
+            (chargeRec.buyerId === actorUid ||
+              chargeRec.resellerId === actorUid ||
+              chargeRec.factoryIds.includes(actorUid))
+        ) ||
+        Boolean(
+          orderDoc &&
+            (orderDoc.buyerId === actorUid ||
+              orderDoc.resellerId === actorUid ||
+              (Array.isArray(orderDoc.factoryIds) &&
+                orderDoc.factoryIds.map((x) => String(x)).includes(actorUid)))
+        );
+
+      if (!isParticipant && (cancelRec || chargeRec || orderDoc)) {
+        res.status(403).json({ error: 'Sem permissão para limpar este pedido.' });
+        return;
+      }
+
+      if (orderDoc) {
+        const status = String(orderDoc.status || '');
+        const paid =
+          isAsaasPaidStatus(String(orderDoc.asaasChargeStatus || '')) ||
+          status === 'dispatched' ||
+          status === 'completed';
+        if (status !== 'cancelled' || paid) {
+          res.status(409).json({ error: 'Somente pedidos cancelados após 24h podem ser removidos.' });
+          return;
+        }
+        const cancelledAtMs = Number(orderDoc.cancelledAtMs || cancelRec?.cancelledAtMs || 0);
+        if (cancelledAtMs > 0 && Date.now() - cancelledAtMs < CANCELLED_ORDER_RETENTION_MS) {
+          res.status(409).json({ error: 'Pedido cancelado ainda dentro do prazo de 24 horas.' });
+          return;
+        }
+      } else if (
+        cancelRec &&
+        cancelRec.cancelledAtMs > 0 &&
+        Date.now() - cancelRec.cancelledAtMs < CANCELLED_ORDER_RETENTION_MS
+      ) {
+        res.status(409).json({ error: 'Pedido cancelado ainda dentro do prazo de 24 horas.' });
+        return;
+      }
+
+      const purged = purgeOrderFromAsaasLedger(orderId);
+      if (purged) saveAsaasLedger();
+      res.json({ ok: true, orderId, purged });
     }
   );
 

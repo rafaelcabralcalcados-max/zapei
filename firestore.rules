@@ -396,6 +396,18 @@ service cloud.firestore {
         || (('factoryShippingReceiptUrl' in data) && data.factoryShippingReceiptUrl is string && data.factoryShippingReceiptUrl.size() > 0);
     }
 
+    function isOrderCancelledPast24h(data) {
+      return data.status == 'cancelled'
+        && !isOrderPaidDoc(data)
+        && (
+          (('cancelledAtMs' in data) && data.cancelledAtMs is number && data.cancelledAtMs > 0
+            && request.time.toMillis() >= data.cancelledAtMs + 86400000)
+          ||
+          (!('cancelledAtMs' in data) && ('updatedAt' in data) && data.updatedAt is timestamp
+            && request.time.toMillis() >= data.updatedAt.toMillis() + 86400000)
+        );
+    }
+
     function isOrderReadyForShippingProof(data) {
       return !(data.status in ['cancelled', 'completed'])
         && isOrderPaidDoc(data)
@@ -1416,7 +1428,12 @@ service cloud.firestore {
               'cancelledByUid', 'asaasChargeStatus', 'updatedAt'
             ]))
         );
-      allow delete: if false;
+      allow delete: if isVerified() && isValidId(orderId)
+        && (existing().buyerId == request.auth.uid
+          || existing().resellerId == request.auth.uid
+          || request.auth.uid in existing().factoryIds
+          || isAdmin())
+        && isOrderCancelledPast24h(existing());
     }
 
     // 6. Split Manufacturer Sub-Orders
@@ -1482,7 +1499,18 @@ service cloud.firestore {
             && getAfter(/databases/$(database)/documents/orders/$(existing().parentOrderId)).data.status == 'completed'
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
         );
-      allow delete: if false;
+      allow delete: if isVerified() && isValidId(subOrderId)
+        && (existing().buyerId == request.auth.uid
+          || existing().resellerId == request.auth.uid
+          || existing().factoryId == request.auth.uid
+          || isAdmin())
+        && existing().status == 'cancelled'
+        && (
+          !exists(/databases/$(database)/documents/orders/$(existing().parentOrderId))
+          || isOrderCancelledPast24h(get(/databases/$(database)/documents/orders/$(existing().parentOrderId)).data)
+          || (('updatedAt' in existing()) && existing().updatedAt is timestamp
+              && request.time.toMillis() >= existing().updatedAt.toMillis() + 86400000)
+        );
     }
 
     // 7. Dual Financial Layer Payments
@@ -1532,7 +1560,19 @@ service cloud.firestore {
               'status', 'asaasChargeStatus', 'updatedAt'
             ]))
         );
-      allow delete: if false;
+      allow delete: if isVerified() && isValidId(paymentId)
+        && (existing().ownerId == request.auth.uid
+          || existing().counterpartyId == request.auth.uid
+          || ('buyerId' in existing() && existing().buyerId == request.auth.uid)
+          || isAdmin())
+        && existing().status != 'Quitado'
+        && (
+          (existing().status == 'Cancelado'
+            && ('updatedAt' in existing()) && existing().updatedAt is timestamp
+            && request.time.toMillis() >= existing().updatedAt.toMillis() + 86400000)
+          || !exists(/databases/$(database)/documents/orders/$(existing().orderId))
+          || isOrderCancelledPast24h(get(/databases/$(database)/documents/orders/$(existing().orderId)).data)
+        );
     }
 
     // 8. Real 1-to-1 Messenger Chats & Messages (Master Gate)
@@ -1606,7 +1646,15 @@ service cloud.firestore {
               && (!('mediaUrl' in incoming()) || incoming().mediaUrl == '')
               && incoming().diff(existing()).affectedKeys().hasOnly(['deletedForAll', 'deletedAtMs', 'text', 'mediaUrl', 'mediaTransitPath', 'audioDuration', 'videoDuration']))
           );
-        allow delete: if false;
+        allow delete: if isVerified() && isValidId(chatId) && isValidId(messageId)
+          && (existing().userA == request.auth.uid || existing().userB == request.auth.uid)
+          && ('orderId' in existing())
+          && existing().orderId is string
+          && isValidId(existing().orderId)
+          && (
+            !exists(/databases/$(database)/documents/orders/$(existing().orderId))
+            || isOrderCancelledPast24h(get(/databases/$(database)/documents/orders/$(existing().orderId)).data)
+          );
       }
     }
 

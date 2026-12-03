@@ -58,6 +58,7 @@ import {
   deleteCallHistoryRecord,
   confirmIncomingThreadMessagesDelivered,
   deleteChatMessagesForAll,
+  deleteOrphanCancelledOrderChatMessages,
   deleteOwnStorefrontByOwner,
   deletePhonebookContact,
   disconnectUserDevice,
@@ -80,6 +81,7 @@ import {
   markOrderCompletedByParticipant,
   persistDeletedForMeOnServer,
   persistExpiredSubscriptionStatus,
+  purgeExpiredCancelledOrderInFirestore,
   registerOrCheckCurrentDevice,
   registerOrUpdateUserProfile,
   rejectDeviceAuthRequest,
@@ -209,6 +211,7 @@ import {
   type PeerChatActivity,
 } from './lib/realtimeClient';
 import {
+  purgeLocalMessagesByOrderIds,
   subscribeLocalChatMessages,
   subscribeLocalChatThreads,
   upsertLocalChatMessagesBatch,
@@ -283,6 +286,7 @@ import {
 import { BACK_PRIORITY, useSystemBackHandler } from './lib/backNavigation';
 import { calculateOrderSplit } from './lib/splitCalculator';
 import {
+  CANCELLED_ORDER_RETENTION_MS,
   canCancelUnpaidOrder,
   cancelOrderAndReleaseStock,
   createAsaasSplitCharge,
@@ -295,9 +299,11 @@ import {
   AsaasChargeError,
   isAsaasChargePaid,
   isAsaasSplitDisabledMessage,
+  isCancelledOrderExpired24h,
   isOrderPaid,
   isOrderStockConfirmedStatus,
   isRealPixCopyPastePayload,
+  purgeCancelledOrderOnServer,
   saveResellerShippingProfile,
   submitOrderDeliveryDetails,
   submitOrderFactoryDeliveryDetails,
@@ -1436,26 +1442,55 @@ export default function App() {
     ];
 
     const storageKey = `chatfi_cancelled_orders_v1_${uid}`;
+    const retentionCutoffNow = Date.now();
     try {
       const raw = localStorage.getItem(storageKey);
       if (raw) {
         const parsed = JSON.parse(raw) as Record<string, CancelledOrderOverride>;
         if (parsed && typeof parsed === 'object') {
-          setLocalCancelledOrders(parsed);
+          const fresh: Record<string, CancelledOrderOverride> = {};
+          let prunedAny = false;
+          for (const [oid, ov] of Object.entries(parsed)) {
+            const cancelledMs = typeof ov?.cancelledAtMs === 'number' ? ov.cancelledAtMs : 0;
+            if (cancelledMs > 0 && retentionCutoffNow - cancelledMs >= CANCELLED_ORDER_RETENTION_MS) {
+              prunedAny = true;
+              continue;
+            }
+            fresh[oid] = ov;
+          }
+          setLocalCancelledOrders(fresh);
+          if (prunedAny) {
+            if (Object.keys(fresh).length === 0) {
+              localStorage.removeItem(storageKey);
+            } else {
+              localStorage.setItem(storageKey, JSON.stringify(fresh));
+            }
+          }
         }
       }
     } catch {
       // ignore invalid cache
     }
     void fetchCancelledOrderOverrides().then((overrides) => {
-      if (overrides.length === 0) return;
+      const nowMs = Date.now();
       setLocalCancelledOrders((prev) => {
-        const next = { ...prev };
+        const next: Record<string, CancelledOrderOverride> = {};
+        for (const [oid, ov] of Object.entries(prev)) {
+          const cancelledMs = typeof ov?.cancelledAtMs === 'number' ? ov.cancelledAtMs : 0;
+          if (cancelledMs > 0 && nowMs - cancelledMs >= CANCELLED_ORDER_RETENTION_MS) continue;
+          next[oid] = ov;
+        }
         for (const ov of overrides) {
+          const cancelledMs = typeof ov?.cancelledAtMs === 'number' ? ov.cancelledAtMs : 0;
+          if (cancelledMs > 0 && nowMs - cancelledMs >= CANCELLED_ORDER_RETENTION_MS) continue;
           next[ov.orderId] = ov;
         }
         try {
-          localStorage.setItem(storageKey, JSON.stringify(next));
+          if (Object.keys(next).length === 0) {
+            localStorage.removeItem(storageKey);
+          } else {
+            localStorage.setItem(storageKey, JSON.stringify(next));
+          }
         } catch {
           // ignore storage quota
         }
@@ -2907,6 +2942,48 @@ export default function App() {
     }
   }, [profile?.uid, ordersLiveSyncedUid, orders, localDeliveryOrders]);
 
+  const [retentionClockMs, setRetentionClockMs] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      setRetentionClockMs(Date.now());
+    }, 15 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const expiredCancelledOrderIds = useMemo(() => {
+    const expired = new Set<string>();
+    const checkOrder = (o: MixedOrder) => {
+      if (localPaidOrders[o.id]) return;
+      const ov = localCancelledOrders[o.id];
+      const candidate: MixedOrder =
+        ov && o.status !== 'cancelled' && !isOrderPaid(o)
+          ? {
+              ...o,
+              status: 'cancelled',
+              cancelledAtMs: ov.cancelledAtMs || o.cancelledAtMs,
+            }
+          : o;
+      if (isCancelledOrderExpired24h(candidate, retentionClockMs)) {
+        expired.add(o.id);
+      }
+    };
+    for (const o of orders) checkOrder(o);
+    for (const o of olderOrders) checkOrder(o);
+    for (const o of adminOrders) checkOrder(o);
+    for (const [oid, ov] of Object.entries(localCancelledOrders)) {
+      if (localPaidOrders[oid]) continue;
+      if (
+        typeof ov?.cancelledAtMs === 'number' &&
+        ov.cancelledAtMs > 0 &&
+        retentionClockMs - ov.cancelledAtMs >= CANCELLED_ORDER_RETENTION_MS
+      ) {
+        expired.add(oid);
+      }
+    }
+    return expired;
+  }, [orders, olderOrders, adminOrders, localCancelledOrders, localPaidOrders, retentionClockMs]);
+
   const effectiveOrders = useMemo(() => {
     const combinedOrders = (() => {
       if (olderOrders.length === 0) return orders;
@@ -2917,212 +2994,483 @@ export default function App() {
         (a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)
       );
     })();
-    const hasCancelled = Object.keys(localCancelledOrders).length > 0;
-    const hasPaid = Object.keys(localPaidOrders).length > 0;
-    const hasDelivery = Object.keys(localDeliveryOrders).length > 0;
     const uid = profile?.uid;
-    if (!hasCancelled && !hasPaid && !hasDelivery && !uid) return combinedOrders;
-    return combinedOrders.map((o) => {
-      const ov = localCancelledOrders[o.id];
-      const paidOv = localPaidOrders[o.id];
-      const isOrderPaidKnown =
-        Boolean(paidOv) ||
-        isAsaasChargePaid(o.asaasChargeStatus) ||
-        o.resellerShareReleaseStatus === 'held' ||
-        o.resellerShareReleaseStatus === 'released_on_receipt' ||
-        o.resellerShareReleaseStatus === 'released_on_delivery' ||
-        o.status === 'logistics_sent' ||
-        o.status === 'dispatched' ||
-        o.status === 'completed';
-
-      if (
-        ov &&
-        !(o.status === 'cancelled' && o.stockRestored) &&
-        !isOrderPaidKnown
-      ) {
-        return {
-          ...o,
-          status: 'cancelled' as const,
-          stockRestored: true,
-          cancelledAtMs: ov.cancelledAtMs || o.cancelledAtMs || Date.now(),
-          cancelReason: ov.cancelReason || o.cancelReason,
-          asaasChargeStatus: ov.asaasChargeStatus || o.asaasChargeStatus || 'CANCELLED',
-          subOrders: o.subOrders.map((s) => ({ ...s, status: 'cancelled' as const })),
-        };
-      }
-      let nextOrder = o;
-      if (paidOv && o.status !== 'cancelled' && !isAsaasChargePaid(o.asaasChargeStatus)) {
-        nextOrder = {
-          ...nextOrder,
-          asaasChargeId: paidOv.chargeId || nextOrder.asaasChargeId,
-          asaasChargeStatus: paidOv.asaasStatus || 'CONFIRMED',
-        };
-      }
-      const delOv = localDeliveryOrders[o.id];
-      if (delOv && o.status !== 'cancelled') {
-        const shouldApplyCustomer =
-          Boolean(delOv.deliveryAddress?.trim()) &&
-          (!nextOrder.deliveryAddress?.trim() ||
-            !nextOrder.volumeMarkingNote?.trim() ||
-            (delOv.deliveryAddressSubmittedAtMs || 0) >
-              (nextOrder.deliveryAddressSubmittedAtMs || 0));
-        const shouldApplyFactory =
-          Boolean(delOv.factoryDeliveryAddress?.trim()) &&
-          (!nextOrder.factoryDeliveryAddress?.trim() ||
-            !nextOrder.factoryVolumeMarkingNote?.trim() ||
-            (delOv.factoryDeliverySubmittedAtMs || 0) >
-              (nextOrder.factoryDeliverySubmittedAtMs || 0));
-        const shouldApplyFactoryProof =
-          Boolean(delOv.factoryShippingReceiptUrl?.trim()) &&
-          (!nextOrder.factoryShippingReceiptUrl?.trim() ||
-            (delOv.factoryShippingDispatchedAtMs || 0) >
-              (nextOrder.factoryShippingDispatchedAtMs || 0));
-        const shouldApplyCustomerProof =
-          (Boolean(delOv.shippingReceiptUrl?.trim()) &&
-            (!nextOrder.shippingReceiptUrl?.trim() ||
-              (delOv.shippingDispatchedAtMs || 0) >
-                (nextOrder.shippingDispatchedAtMs || 0))) ||
-          (Boolean(delOv.customerDispatched) &&
-            nextOrder.status !== 'dispatched' &&
-            nextOrder.status !== 'completed');
+    return combinedOrders
+      .map((o) => {
+        const ov = localCancelledOrders[o.id];
+        const paidOv = localPaidOrders[o.id];
+        const isOrderPaidKnown =
+          Boolean(paidOv) ||
+          isAsaasChargePaid(o.asaasChargeStatus) ||
+          o.resellerShareReleaseStatus === 'held' ||
+          o.resellerShareReleaseStatus === 'released_on_receipt' ||
+          o.resellerShareReleaseStatus === 'released_on_delivery' ||
+          o.status === 'logistics_sent' ||
+          o.status === 'dispatched' ||
+          o.status === 'completed';
 
         if (
-          shouldApplyCustomer ||
-          shouldApplyFactory ||
-          shouldApplyFactoryProof ||
-          shouldApplyCustomerProof
+          ov &&
+          !(o.status === 'cancelled' && o.stockRestored) &&
+          !isOrderPaidKnown
+        ) {
+          return {
+            ...o,
+            status: 'cancelled' as const,
+            stockRestored: true,
+            cancelledAtMs: ov.cancelledAtMs || o.cancelledAtMs || Date.now(),
+            cancelReason: ov.cancelReason || o.cancelReason,
+            asaasChargeStatus: ov.asaasChargeStatus || o.asaasChargeStatus || 'CANCELLED',
+            subOrders: o.subOrders.map((s) => ({ ...s, status: 'cancelled' as const })),
+          };
+        }
+        let nextOrder = o;
+        if (paidOv && o.status !== 'cancelled' && !isAsaasChargePaid(o.asaasChargeStatus)) {
+          nextOrder = {
+            ...nextOrder,
+            asaasChargeId: paidOv.chargeId || nextOrder.asaasChargeId,
+            asaasChargeStatus: paidOv.asaasStatus || 'CONFIRMED',
+          };
+        }
+        const delOv = localDeliveryOrders[o.id];
+        if (delOv && o.status !== 'cancelled') {
+          const shouldApplyCustomer =
+            Boolean(delOv.deliveryAddress?.trim()) &&
+            (!nextOrder.deliveryAddress?.trim() ||
+              !nextOrder.volumeMarkingNote?.trim() ||
+              (delOv.deliveryAddressSubmittedAtMs || 0) >
+                (nextOrder.deliveryAddressSubmittedAtMs || 0));
+          const shouldApplyFactory =
+            Boolean(delOv.factoryDeliveryAddress?.trim()) &&
+            (!nextOrder.factoryDeliveryAddress?.trim() ||
+              !nextOrder.factoryVolumeMarkingNote?.trim() ||
+              (delOv.factoryDeliverySubmittedAtMs || 0) >
+                (nextOrder.factoryDeliverySubmittedAtMs || 0));
+          const shouldApplyFactoryProof =
+            Boolean(delOv.factoryShippingReceiptUrl?.trim()) &&
+            (!nextOrder.factoryShippingReceiptUrl?.trim() ||
+              (delOv.factoryShippingDispatchedAtMs || 0) >
+                (nextOrder.factoryShippingDispatchedAtMs || 0));
+          const shouldApplyCustomerProof =
+            (Boolean(delOv.shippingReceiptUrl?.trim()) &&
+              (!nextOrder.shippingReceiptUrl?.trim() ||
+                (delOv.shippingDispatchedAtMs || 0) >
+                  (nextOrder.shippingDispatchedAtMs || 0))) ||
+            (Boolean(delOv.customerDispatched) &&
+              nextOrder.status !== 'dispatched' &&
+              nextOrder.status !== 'completed');
+
+          if (
+            shouldApplyCustomer ||
+            shouldApplyFactory ||
+            shouldApplyFactoryProof ||
+            shouldApplyCustomerProof
+          ) {
+            nextOrder = {
+              ...nextOrder,
+              ...(shouldApplyCustomer
+                ? {
+                    deliveryAddress: delOv.deliveryAddress,
+                    volumeMarkingNote: delOv.volumeMarkingNote,
+                    deliveryAddressSubmittedAtMs: delOv.deliveryAddressSubmittedAtMs,
+                  }
+                : {}),
+              ...(shouldApplyFactory
+                ? {
+                    factoryDeliveryMode: delOv.factoryDeliveryMode,
+                    factoryDeliveryAddress: delOv.factoryDeliveryAddress,
+                    factoryVolumeMarkingNote: delOv.factoryVolumeMarkingNote,
+                    factoryDeliverySubmittedAtMs: delOv.factoryDeliverySubmittedAtMs,
+                  }
+                : {}),
+              ...(shouldApplyFactoryProof
+                ? {
+                    factoryShippingReceiptNote: delOv.factoryShippingReceiptNote,
+                    factoryShippingReceiptUrl: delOv.factoryShippingReceiptUrl,
+                    factoryShippingDispatchedAtMs: delOv.factoryShippingDispatchedAtMs,
+                  }
+                : {}),
+              ...(shouldApplyCustomerProof
+                ? {
+                    ...(delOv.shippingReceiptNote
+                      ? { shippingReceiptNote: delOv.shippingReceiptNote }
+                      : {}),
+                    ...(delOv.shippingReceiptUrl
+                      ? { shippingReceiptUrl: delOv.shippingReceiptUrl }
+                      : {}),
+                    ...(delOv.shippingDispatchedAtMs
+                      ? { shippingDispatchedAtMs: delOv.shippingDispatchedAtMs }
+                      : {}),
+                    ...(delOv.customerDispatched &&
+                    nextOrder.status !== 'dispatched' &&
+                    nextOrder.status !== 'completed'
+                      ? { status: 'dispatched' as const }
+                      : {}),
+                  }
+                : {}),
+            };
+          }
+        }
+
+        // Enforce strict client-side address & proof isolation:
+        // 1) A partner advertiser who is neither buyer nor reseller never sees customer address
+        //    (and in reseller_address mode never sees customer-leg receipt).
+        if (
+          uid &&
+          nextOrder.factoryIds.includes(uid) &&
+          nextOrder.resellerId !== uid &&
+          nextOrder.buyerId !== uid
         ) {
           nextOrder = {
             ...nextOrder,
-            ...(shouldApplyCustomer
+            deliveryAddress: undefined,
+            volumeMarkingNote: undefined,
+            deliveryAddressSubmittedAtMs: undefined,
+            ...(nextOrder.factoryDeliveryMode !== 'customer_address'
               ? {
-                  deliveryAddress: delOv.deliveryAddress,
-                  volumeMarkingNote: delOv.volumeMarkingNote,
-                  deliveryAddressSubmittedAtMs: delOv.deliveryAddressSubmittedAtMs,
-                }
-              : {}),
-            ...(shouldApplyFactory
-              ? {
-                  factoryDeliveryMode: delOv.factoryDeliveryMode,
-                  factoryDeliveryAddress: delOv.factoryDeliveryAddress,
-                  factoryVolumeMarkingNote: delOv.factoryVolumeMarkingNote,
-                  factoryDeliverySubmittedAtMs: delOv.factoryDeliverySubmittedAtMs,
-                }
-              : {}),
-            ...(shouldApplyFactoryProof
-              ? {
-                  factoryShippingReceiptNote: delOv.factoryShippingReceiptNote,
-                  factoryShippingReceiptUrl: delOv.factoryShippingReceiptUrl,
-                  factoryShippingDispatchedAtMs: delOv.factoryShippingDispatchedAtMs,
-                }
-              : {}),
-            ...(shouldApplyCustomerProof
-              ? {
-                  ...(delOv.shippingReceiptNote
-                    ? { shippingReceiptNote: delOv.shippingReceiptNote }
-                    : {}),
-                  ...(delOv.shippingReceiptUrl
-                    ? { shippingReceiptUrl: delOv.shippingReceiptUrl }
-                    : {}),
-                  ...(delOv.shippingDispatchedAtMs
-                    ? { shippingDispatchedAtMs: delOv.shippingDispatchedAtMs }
-                    : {}),
-                  ...(delOv.customerDispatched &&
-                  nextOrder.status !== 'dispatched' &&
-                  nextOrder.status !== 'completed'
-                    ? { status: 'dispatched' as const }
-                    : {}),
+                  shippingReceiptNote: undefined,
+                  shippingReceiptUrl: undefined,
+                  shippingDispatchedAtMs: undefined,
                 }
               : {}),
           };
         }
-      }
 
-      // Enforce strict client-side address & proof isolation:
-      // 1) A partner advertiser who is neither buyer nor reseller never sees customer address
-      //    (and in reseller_address mode never sees customer-leg receipt).
-      if (
-        uid &&
-        nextOrder.factoryIds.includes(uid) &&
-        nextOrder.resellerId !== uid &&
-        nextOrder.buyerId !== uid
-      ) {
-        nextOrder = {
-          ...nextOrder,
-          deliveryAddress: undefined,
-          volumeMarkingNote: undefined,
-          deliveryAddressSubmittedAtMs: undefined,
-          ...(nextOrder.factoryDeliveryMode !== 'customer_address'
-            ? {
-                shippingReceiptNote: undefined,
-                shippingReceiptUrl: undefined,
-                shippingDispatchedAtMs: undefined,
-              }
-            : {}),
-        };
-      }
+        // 2) When reseller chose an address different from the customer's address, the final buyer
+        //    never sees the advertiser->reseller shipping proof until the reseller dispatches leg 2.
+        const orderHasPartnerFactory = nextOrder.factoryIds.some(
+          (fid) => fid && fid !== nextOrder.resellerId
+        );
+        if (
+          uid &&
+          nextOrder.buyerId === uid &&
+          nextOrder.resellerId !== uid &&
+          orderHasPartnerFactory &&
+          nextOrder.factoryDeliveryMode !== 'customer_address'
+        ) {
+          const customerLegDone =
+            nextOrder.status === 'dispatched' || nextOrder.status === 'completed';
+          nextOrder = {
+            ...nextOrder,
+            factoryShippingReceiptNote: undefined,
+            factoryShippingReceiptUrl: undefined,
+            factoryShippingDispatchedAtMs: undefined,
+            subOrders: nextOrder.subOrders.map((sub) => ({
+              ...sub,
+              receiptNote: undefined,
+              receiptUrl: undefined,
+              receiptAttached: false,
+              status:
+                sub.status === 'dispatched' && !customerLegDone
+                  ? ('logistics_sent' as const)
+                  : sub.status,
+            })),
+          };
+        }
 
-      // 2) When reseller chose an address different from the customer's address, the final buyer
-      //    never sees the advertiser->reseller shipping proof until the reseller dispatches leg 2.
-      const orderHasPartnerFactory = nextOrder.factoryIds.some(
-        (fid) => fid && fid !== nextOrder.resellerId
+        return nextOrder;
+      })
+      .filter(
+        (o) =>
+          !deletedOrderIds.has(o.id) &&
+          !expiredCancelledOrderIds.has(o.id) &&
+          !isCancelledOrderExpired24h(o, retentionClockMs)
       );
-      if (
-        uid &&
-        nextOrder.buyerId === uid &&
-        nextOrder.resellerId !== uid &&
-        orderHasPartnerFactory &&
-        nextOrder.factoryDeliveryMode !== 'customer_address'
-      ) {
-        const customerLegDone =
-          nextOrder.status === 'dispatched' || nextOrder.status === 'completed';
-        nextOrder = {
-          ...nextOrder,
-          factoryShippingReceiptNote: undefined,
-          factoryShippingReceiptUrl: undefined,
-          factoryShippingDispatchedAtMs: undefined,
-          subOrders: nextOrder.subOrders.map((sub) => ({
-            ...sub,
-            receiptNote: undefined,
-            receiptUrl: undefined,
-            receiptAttached: false,
-            status:
-              sub.status === 'dispatched' && !customerLegDone
-                ? ('logistics_sent' as const)
-                : sub.status,
-          })),
-        };
-      }
-
-      return nextOrder;
-    });
-  }, [orders, olderOrders, localCancelledOrders, localPaidOrders, localDeliveryOrders, profile?.uid]);
+  }, [
+    orders,
+    olderOrders,
+    localCancelledOrders,
+    localPaidOrders,
+    localDeliveryOrders,
+    profile?.uid,
+    deletedOrderIds,
+    expiredCancelledOrderIds,
+    retentionClockMs,
+  ]);
 
   const effectivePayments = useMemo(() => {
-    const hasCancelled = Object.keys(localCancelledOrders).length > 0;
-    const hasPaid = Object.keys(localPaidOrders).length > 0;
-    if (!hasCancelled && !hasPaid) return payments;
-    return payments.map((p) => {
-      const ov = localCancelledOrders[p.orderId];
-      if (ov && p.status !== 'Cancelado') {
-        return {
-          ...p,
-          status: 'Cancelado' as const,
-          asaasChargeStatus: ov.asaasChargeStatus || p.asaasChargeStatus || 'CANCELLED',
-        };
+    return payments
+      .filter(
+        (p) =>
+          p.status === 'Quitado' ||
+          (!deletedOrderIds.has(p.orderId) && !expiredCancelledOrderIds.has(p.orderId))
+      )
+      .map((p) => {
+        const ov = localCancelledOrders[p.orderId];
+        if (ov && p.status !== 'Cancelado') {
+          return {
+            ...p,
+            status: 'Cancelado' as const,
+            asaasChargeStatus: ov.asaasChargeStatus || p.asaasChargeStatus || 'CANCELLED',
+          };
+        }
+        const paidOv = localPaidOrders[p.orderId];
+        if (paidOv && p.status !== 'Cancelado' && p.status !== 'Quitado') {
+          return {
+            ...p,
+            status: 'Quitado' as const,
+            asaasChargeId: paidOv.chargeId || p.asaasChargeId,
+            asaasChargeStatus: paidOv.asaasStatus || 'CONFIRMED',
+          };
+        }
+        return p;
+      });
+  }, [payments, localCancelledOrders, localPaidOrders, deletedOrderIds, expiredCancelledOrderIds]);
+
+  const effectiveAdminOrders = useMemo(
+    () =>
+      adminOrders.filter(
+        (o) =>
+          !deletedOrderIds.has(o.id) &&
+          !expiredCancelledOrderIds.has(o.id) &&
+          !isCancelledOrderExpired24h(o, retentionClockMs)
+      ),
+    [adminOrders, deletedOrderIds, expiredCancelledOrderIds, retentionClockMs]
+  );
+
+  const effectiveAdminPayments = useMemo(
+    () =>
+      adminPayments.filter(
+        (p) =>
+          p.status === 'Quitado' ||
+          (!deletedOrderIds.has(p.orderId) && !expiredCancelledOrderIds.has(p.orderId))
+      ),
+    [adminPayments, deletedOrderIds, expiredCancelledOrderIds]
+  );
+
+  // Automatic 24-hour hard-delete sweep for cancelled (unpaid) orders:
+  // Permanently removes every trace across Firestore (orders, sub_orders, payments, chat messages),
+  // server Asaas ledger, local IndexedDB chat store, and browser caches.
+  const purgedCancelledOrdersRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const uid = profile?.uid;
+    if (!uid || ordersLiveSyncedUid !== uid || paidOverridesReadyUid !== uid) return;
+
+    const candidatesMap = new Map<string, MixedOrder>();
+    for (const o of orders) candidatesMap.set(o.id, o);
+    for (const o of olderOrders) {
+      if (!candidatesMap.has(o.id)) candidatesMap.set(o.id, o);
+    }
+    for (const o of adminOrders) {
+      if (!candidatesMap.has(o.id)) candidatesMap.set(o.id, o);
+    }
+
+    const toPurge: MixedOrder[] = [];
+    for (const o of candidatesMap.values()) {
+      if (purgedCancelledOrdersRef.current.has(o.id)) continue;
+      if (localPaidOrders[o.id]) continue;
+      if (isCancelledOrderExpired24h(o, retentionClockMs)) {
+        toPurge.push(o);
       }
-      const paidOv = localPaidOrders[p.orderId];
-      if (paidOv && p.status !== 'Cancelado' && p.status !== 'Quitado') {
-        return {
-          ...p,
-          status: 'Quitado' as const,
-          asaasChargeId: paidOv.chargeId || p.asaasChargeId,
-          asaasChargeStatus: paidOv.asaasStatus || 'CONFIRMED',
-        };
+    }
+
+    const staleLocalOverrides: CancelledOrderOverride[] = [];
+    for (const [oid, ov] of Object.entries(localCancelledOrders)) {
+      if (candidatesMap.has(oid) || localPaidOrders[oid]) continue;
+      if (
+        typeof ov?.cancelledAtMs === 'number' &&
+        ov.cancelledAtMs > 0 &&
+        retentionClockMs - ov.cancelledAtMs >= CANCELLED_ORDER_RETENTION_MS
+      ) {
+        staleLocalOverrides.push(ov);
       }
-      return p;
-    });
-  }, [payments, localCancelledOrders, localPaidOrders]);
+    }
+
+    if (toPurge.length === 0 && staleLocalOverrides.length === 0) return;
+
+    const cancelledStorageKey = `chatfi_cancelled_orders_v1_${uid}`;
+    const deliveryStorageKey = `chatfi_delivery_orders_v1_${uid}`;
+
+    if (staleLocalOverrides.length > 0) {
+      const staleIds = staleLocalOverrides.map((ov) => ov.orderId);
+      const staleCodes = staleLocalOverrides
+        .map((ov) => ov.orderCode)
+        .filter((c): c is string => Boolean(c));
+      setLocalCancelledOrders((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const oid of staleIds) {
+          if (next[oid]) {
+            delete next[oid];
+            changed = true;
+          }
+        }
+        if (changed) {
+          try {
+            if (Object.keys(next).length === 0) {
+              localStorage.removeItem(cancelledStorageKey);
+            } else {
+              localStorage.setItem(cancelledStorageKey, JSON.stringify(next));
+            }
+          } catch {
+            // ignore storage errors
+          }
+        }
+        return changed ? next : prev;
+      });
+      void purgeLocalMessagesByOrderIds(uid, staleIds, staleCodes).catch(() => {});
+      for (const oid of staleIds) {
+        void purgeCancelledOrderOnServer(oid).catch(() => {});
+      }
+    }
+
+    for (const order of toPurge) {
+      purgedCancelledOrdersRef.current.add(order.id);
+      void (async () => {
+        try {
+          await Promise.allSettled([
+            purgeExpiredCancelledOrderInFirestore({ order, myUid: uid }),
+            purgeCancelledOrderOnServer(order.id),
+            purgeLocalMessagesByOrderIds(
+              uid,
+              [order.id],
+              order.orderCode ? [order.orderCode] : []
+            ),
+          ]);
+        } finally {
+          setDeletedOrderIds((prev) => {
+            if (prev.has(order.id)) return prev;
+            const next = new Set(prev);
+            next.add(order.id);
+            return next;
+          });
+          setOrders((prev) => {
+            const next = prev.filter((item) => item.id !== order.id);
+            if (next.length !== prev.length) {
+              if (next.length === 0) {
+                void clearCachedOrdersSnapshot(uid);
+              } else {
+                void writeCachedOrdersSnapshot(uid, next);
+              }
+            }
+            return next.length === prev.length ? prev : next;
+          });
+          setOlderOrders((prev) => {
+            const next = prev.filter((item) => item.id !== order.id);
+            return next.length === prev.length ? prev : next;
+          });
+          setAdminOrders((prev) => {
+            const next = prev.filter((item) => item.id !== order.id);
+            return next.length === prev.length ? prev : next;
+          });
+          setPayments((prev) => {
+            const next = prev.filter(
+              (p) => p.status === 'Quitado' || p.orderId !== order.id
+            );
+            return next.length === prev.length ? prev : next;
+          });
+          setAdminPayments((prev) => {
+            const next = prev.filter(
+              (p) => p.status === 'Quitado' || p.orderId !== order.id
+            );
+            return next.length === prev.length ? prev : next;
+          });
+          setActiveMessages((prev) => {
+            const next = prev.filter((m) => m.orderId !== order.id);
+            return next.length === prev.length ? prev : next;
+          });
+          setOlderChatMessages((prev) => {
+            const next = prev.filter((m) => m.orderId !== order.id);
+            return next.length === prev.length ? prev : next;
+          });
+          for (const [cid, list] of chatMessagesCacheRef.current.entries()) {
+            const filtered = list.filter((m) => m.orderId !== order.id);
+            if (filtered.length !== list.length) {
+              chatMessagesCacheRef.current.set(cid, filtered);
+            }
+          }
+          setLocalCancelledOrders((prev) => {
+            if (!prev[order.id]) return prev;
+            const next = { ...prev };
+            delete next[order.id];
+            try {
+              if (Object.keys(next).length === 0) {
+                localStorage.removeItem(cancelledStorageKey);
+              } else {
+                localStorage.setItem(cancelledStorageKey, JSON.stringify(next));
+              }
+            } catch {
+              // ignore storage errors
+            }
+            return next;
+          });
+          setLocalDeliveryOrders((prev) => {
+            if (!prev[order.id]) return prev;
+            const next = { ...prev };
+            delete next[order.id];
+            try {
+              if (Object.keys(next).length === 0) {
+                localStorage.removeItem(deliveryStorageKey);
+              } else {
+                localStorage.setItem(deliveryStorageKey, JSON.stringify(next));
+              }
+            } catch {
+              // ignore storage errors
+            }
+            return next;
+          });
+        }
+      })();
+    }
+  }, [
+    profile?.uid,
+    ordersLiveSyncedUid,
+    paidOverridesReadyUid,
+    orders,
+    olderOrders,
+    adminOrders,
+    localCancelledOrders,
+    localPaidOrders,
+    retentionClockMs,
+  ]);
+
+  // Also hard-delete orphaned chat messages linked to cancelled orders that were already purged by another participant
+  const purgedOrphanChatOrderIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const uid = profile?.uid;
+    if (!uid || !activeChatLoadedId) return;
+    if (deletedOrderIds.size === 0 && expiredCancelledOrderIds.size === 0) return;
+
+    const orphanOrderIds = new Set<string>();
+    const orphanOrderCodes = new Set<string>();
+    const scanMessages = (list: ChatMessage[]) => {
+      for (const m of list) {
+        if (!m.orderId) continue;
+        if (!deletedOrderIds.has(m.orderId) && !expiredCancelledOrderIds.has(m.orderId)) {
+          continue;
+        }
+        const dedupKey = `${activeChatLoadedId}::${m.orderId}`;
+        if (purgedOrphanChatOrderIdsRef.current.has(dedupKey)) continue;
+        purgedOrphanChatOrderIdsRef.current.add(dedupKey);
+        orphanOrderIds.add(m.orderId);
+        if (m.orderCode) orphanOrderCodes.add(m.orderCode);
+      }
+    };
+    scanMessages(activeMessages);
+    if (localActiveChatId === activeChatLoadedId) {
+      scanMessages(localActiveMessages);
+    }
+
+    if (orphanOrderIds.size === 0) return;
+    const idsList = Array.from(orphanOrderIds);
+    const codesList = Array.from(orphanOrderCodes);
+    void Promise.allSettled([
+      deleteOrphanCancelledOrderChatMessages({
+        chatId: activeChatLoadedId,
+        myUid: uid,
+        orderIds: idsList,
+      }),
+      purgeLocalMessagesByOrderIds(uid, idsList, codesList),
+    ]);
+  }, [
+    profile?.uid,
+    activeChatLoadedId,
+    activeMessages,
+    localActiveChatId,
+    localActiveMessages,
+    deletedOrderIds,
+    expiredCancelledOrderIds,
+  ]);
 
   // 3a. Ensure every logged-in user (including accounts created earlier) is findable by name or Virtual Line
   const syncedDirectoryKeyRef = useRef<string>('');
@@ -8698,6 +9046,12 @@ export default function App() {
     return Array.from(byId.values())
       .filter((m) => {
         if (deletedForMeIds.has(m.id)) return false;
+        if (
+          m.orderId &&
+          (expiredCancelledOrderIds.has(m.orderId) || deletedOrderIds.has(m.orderId))
+        ) {
+          return false;
+        }
         if (clearedCutoff > 0 && (m.createdAtMs || 0) <= clearedCutoff) return false;
         if (blockedSet.has(m.senderId)) {
           const blockedAt = chatPrefs.blockedAtByUid?.[m.senderId] || 0;
@@ -8733,6 +9087,8 @@ export default function App() {
     selectedPeer,
     deletedForMeIds,
     deletedForAllMap,
+    expiredCancelledOrderIds,
+    deletedOrderIds,
     chatPrefs.clearedAtByChatId,
     chatPrefs.blockedUids,
     chatPrefs.blockedAtByUid,
@@ -12677,8 +13033,8 @@ export default function App() {
                 adminEmail={profile.email || authUser?.email || undefined}
                 adminVirtualLine={profile.virtualLine}
                 users={adminUsers}
-                orders={adminOrders}
-                payments={adminPayments}
+                orders={effectiveAdminOrders}
+                payments={effectiveAdminPayments}
                 supportTickets={adminTickets}
                 deliveryReports={deliveryReports}
                 commercialBans={commercialBans}

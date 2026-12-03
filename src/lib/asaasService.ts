@@ -880,4 +880,48 @@ export async function verifySubscriptionAsaasPayment(
   return data as SubscriptionVerifyResult;
 }
 
+export const CANCELLED_ORDER_RETENTION_MS = 24 * 60 * 60 * 1000;
 
+export function isCancelledOrderExpired24h(
+  order?: {
+    status?: string;
+    cancelledAtMs?: number;
+    createdAtMs?: number;
+    asaasChargeStatus?: string;
+    resellerShareReleaseStatus?: string;
+    shippingReceiptUrl?: string;
+    factoryShippingReceiptUrl?: string;
+  } | null,
+  nowMs: number = Date.now()
+): boolean {
+  if (!order || order.status !== 'cancelled') return false;
+  if (isOrderPaid(order)) return false;
+  const refMs =
+    typeof order.cancelledAtMs === 'number' && order.cancelledAtMs > 0
+      ? order.cancelledAtMs
+      : typeof order.createdAtMs === 'number' && order.createdAtMs > 0
+        ? order.createdAtMs
+        : 0;
+  if (refMs <= 0) return false;
+  return nowMs - refMs >= CANCELLED_ORDER_RETENTION_MS;
+}
+
+export async function purgeCancelledOrderOnServer(orderId: string): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !orderId) return false;
+  try {
+    const idToken = await user.getIdToken();
+    const res = await fetch(
+      `/api/orders/${encodeURIComponent(orderId)}/purge-cancelled`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+        },
+      }
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}

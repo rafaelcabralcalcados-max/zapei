@@ -6737,6 +6737,127 @@ export async function markOrderCompletedByParticipant(params: {
   return parentUpdated;
 }
 
+export async function purgeExpiredCancelledOrderInFirestore(params: {
+  order: MixedOrder;
+  myUid: string;
+}): Promise<boolean> {
+  const { order, myUid } = params;
+  if (!order?.id || !myUid || order.status !== 'cancelled') return false;
+
+  // 1. Delete sub_orders belonging to this cancelled order
+  for (const sub of order.subOrders) {
+    if (!sub?.id) continue;
+    await deleteDoc(doc(db, 'sub_orders', sub.id)).catch(() => {});
+  }
+
+  // 2. Delete financial layer payments linked to this cancelled order
+  await deleteDoc(doc(db, 'payments', `pay_rb_${order.id}`)).catch(() => {});
+  for (const sub of order.subOrders) {
+    if (!sub?.id) continue;
+    await deleteDoc(doc(db, 'payments', `pay_fr_${sub.id}`)).catch(() => {});
+  }
+
+  // 3. Delete any chat messages (order_card / milestone) referencing this cancelled order in participant chats
+  const otherPeers = Array.from(
+    new Set(
+      [order.buyerId, order.resellerId, ...(order.factoryIds || [])].filter(
+        (uid): uid is string => Boolean(uid && uid !== myUid)
+      )
+    )
+  );
+
+  for (const peerUid of otherPeers) {
+    const chatId = getDeterministicChatId(myUid, peerUid);
+    const [sortedA] = [myUid, peerUid].sort();
+    const userField = sortedA === myUid ? 'userA' : 'userB';
+    try {
+      const msgSnap = await getDocs(
+        query(collection(db, 'chats', chatId, 'messages'), where(userField, '==', myUid))
+      ).catch(() => null);
+      if (msgSnap && !msgSnap.empty) {
+        const remainingMsgs: Array<{ text: string; createdAtMs: number }> = [];
+        let deletedAny = false;
+        for (const msgDoc of msgSnap.docs) {
+          const d = msgDoc.data() as Record<string, unknown>;
+          if (String(d.orderId || '') === order.id) {
+            await deleteDoc(msgDoc.ref).catch(() => {});
+            deletedAny = true;
+          } else if (d.deletedForAll !== true) {
+            const ts = d.createdAt as { toMillis?: () => number } | undefined;
+            remainingMsgs.push({
+              text: String(d.text || '').trim(),
+              createdAtMs: typeof ts?.toMillis === 'function' ? ts.toMillis() : 0,
+            });
+          }
+        }
+        if (deletedAny && order.orderCode) {
+          const chatRef = doc(db, 'chats', chatId);
+          const chatSnap = await getDoc(chatRef).catch(() => null);
+          const chatData = chatSnap?.exists()
+            ? (chatSnap.data() as Record<string, unknown>)
+            : null;
+          const currentLastMsg = String(chatData?.lastMessage || '');
+          if (currentLastMsg.includes(order.orderCode)) {
+            remainingMsgs.sort((a, b) => b.createdAtMs - a.createdAtMs);
+            const fallbackLast = remainingMsgs[0]?.text?.slice(0, 140) || 'Conversa';
+            await updateDoc(chatRef, {
+              lastMessage: fallbackLast,
+              updatedAt: serverTimestamp(),
+            }).catch(() => {});
+          }
+        }
+      }
+    } catch {
+      // Ignore chats the user does not have access to
+    }
+  }
+
+  // 4. Delete the parent cancelled order document itself
+  let parentDeleted = false;
+  try {
+    await deleteDoc(doc(db, 'orders', order.id));
+    parentDeleted = true;
+  } catch {
+    parentDeleted = false;
+  }
+  return parentDeleted;
+}
+
+export async function deleteOrphanCancelledOrderChatMessages(params: {
+  chatId: string;
+  myUid: string;
+  orderIds: string[];
+}): Promise<number> {
+  const { chatId, myUid, orderIds } = params;
+  if (!chatId || !myUid || orderIds.length === 0) return 0;
+  const targetSet = new Set(orderIds.filter(Boolean));
+  const parts = chatId.split('__');
+  const userField = parts[0] === myUid ? 'userA' : 'userB';
+  let removed = 0;
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'chats', chatId, 'messages'), where(userField, '==', myUid))
+    ).catch(() => null);
+    if (!snap || snap.empty) return 0;
+    for (const msgDoc of snap.docs) {
+      const d = msgDoc.data() as Record<string, unknown>;
+      const oid = String(d.orderId || '');
+      if (oid && targetSet.has(oid)) {
+        try {
+          await deleteDoc(msgDoc.ref);
+          removed += 1;
+        } catch {
+          // Rule blocks deleting messages for orders that still exist and are < 24h cancelled
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return removed;
+}
+
+
 export async function submitCommercialReview(params: {
   orderId: string;
   orderCode: string;
