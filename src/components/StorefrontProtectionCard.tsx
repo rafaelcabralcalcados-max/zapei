@@ -71,36 +71,34 @@ export const StorefrontProtectionCard: React.FC<StorefrontProtectionCardProps> =
         </div>
         <div className="min-w-0 flex-1">
           <h3 className="text-sm font-bold text-slate-900">
-            Proteção de Vitrine · Nenhuma vitrine é apagada automaticamente
+            Proteção da sua vitrine
           </h3>
           <p className="mt-1 text-xs leading-relaxed text-slate-700">
-            No ChatFi, suas vitrines e anúncios permanecem sempre protegidos e vinculados à sua conta:
+            Sua vitrine e seus anúncios nunca são apagados sozinhos.
           </p>
           <ul className="mt-2 space-y-1 text-xs text-slate-700">
             <li className="flex items-start gap-1.5">
               <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0E7A34]" />
               <span>
-                <strong>Troca de aparelho celular:</strong> entrar em outro celular ou assumir um novo aparelho principal preserva integralmente sua vitrine.
+                <strong>Troca de aparelho:</strong> ao entrar em outro celular, sua vitrine continua salva na sua conta.
               </span>
             </li>
             <li className="flex items-start gap-1.5">
               <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0E7A34]" />
               <span>
-                <strong>Restauração de backup:</strong> importar ou restaurar um arquivo{' '}
-                <code>.chatfi.json</code> recupera apenas conversas/mídias locais e nunca apaga nem sobrescreve vitrines existentes.
+                <strong>Backup:</strong> restaurar um backup traz apenas suas conversas e fotos/mídias, sem apagar sua vitrine.
               </span>
             </li>
             <li className="flex items-start gap-1.5">
               <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0E7A34]" />
               <span>
-                <strong>Desvincular parceria:</strong> encerrar ou remover uma parceria apenas{' '}
-                <strong>desvincula</strong> o relacionamento comercial, sem apagar a vitrine de nenhum participante.
+                <strong>Parcerias:</strong> encerrar uma parceria apenas separa os perfis, sem excluir a vitrine de ninguém.
               </span>
             </li>
             <li className="flex items-start gap-1.5">
               <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0E7A34]" />
               <span>
-                <strong>Exclusão exclusiva pelo dono:</strong> somente o próprio dono da vitrine pode excluí-la, mediante confirmação explícita.
+                <strong>Controle total:</strong> só você pode excluir sua vitrine, com confirmação.
               </span>
             </li>
           </ul>
