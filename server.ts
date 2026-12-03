@@ -2635,6 +2635,7 @@ async function startServer(): Promise<void> {
   }
 
   type FirestoreRestValue = {
+    nullValue?: null;
     stringValue?: string;
     integerValue?: string;
     doubleValue?: number;
@@ -2645,6 +2646,7 @@ async function startServer(): Promise<void> {
 
   const decodeFirestoreValue = (val: FirestoreRestValue | undefined): unknown => {
     if (!val || typeof val !== 'object') return undefined;
+    if ('nullValue' in val) return null;
     if ('stringValue' in val) return val.stringValue ?? '';
     if ('booleanValue' in val) return Boolean(val.booleanValue);
     if ('doubleValue' in val) return Number(val.doubleValue ?? 0);
@@ -2733,13 +2735,31 @@ async function startServer(): Promise<void> {
   };
 
   const encodeFirestoreRestValue = (val: unknown): FirestoreRestValue => {
+    if (val === null || val === undefined) return { nullValue: null };
     if (typeof val === 'boolean') return { booleanValue: val };
     if (typeof val === 'number') {
+      if (!Number.isFinite(val)) return { integerValue: '0' };
       return Number.isInteger(val)
         ? { integerValue: String(val) }
         : { doubleValue: val };
     }
-    return { stringValue: String(val ?? '') };
+    if (Array.isArray(val)) {
+      return {
+        arrayValue: {
+          values: val.map((item) => encodeFirestoreRestValue(item)),
+        },
+      };
+    }
+    if (typeof val === 'object') {
+      const fields: Record<string, FirestoreRestValue> = {};
+      for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+        if (v !== undefined) {
+          fields[k] = encodeFirestoreRestValue(v);
+        }
+      }
+      return { mapValue: { fields } };
+    }
+    return { stringValue: String(val) };
   };
 
   const firestoreRestCommit = async (
@@ -2771,6 +2791,8 @@ async function startServer(): Promise<void> {
     factoryName: string;
     factoryCost: number;
     status: string;
+    receiptAttached: boolean;
+    receiptUrl: string;
     items: Array<{
       productId: string;
       productName: string;
@@ -2801,6 +2823,8 @@ async function startServer(): Promise<void> {
       factoryName: String(d.factoryName || 'Fábrica'),
       factoryCost: Number(d.factoryCost || 0),
       status: String(d.status || 'pending_inquiry'),
+      receiptAttached: Boolean(d.receiptAttached),
+      receiptUrl: String(d.receiptUrl || ''),
       items,
       updateTime,
     };
@@ -3119,6 +3143,8 @@ async function startServer(): Promise<void> {
             factoryName: 'Fábrica',
             factoryCost: factoryCostTotal,
             status: currentOrderStatus,
+            receiptAttached: false,
+            receiptUrl: '',
             items: [],
           },
         ];
@@ -5933,17 +5959,64 @@ async function startServer(): Promise<void> {
       }
 
       const existingRec = asaasLedger.deliveryByOrderId[orderId];
+      const effFactoryMode: 'reseller_address' | 'customer_address' =
+        existingRec?.factoryDeliveryMode ||
+        (orderData.factoryDeliveryMode === 'customer_address'
+          ? 'customer_address'
+          : 'reseller_address');
+      const isDirectOrMirrored =
+        !hasPartnerFactory || effFactoryMode === 'customer_address';
       const dispatchedAtMs = Number(
         orderData.shippingDispatchedAtMs ||
           existingRec?.shippingDispatchedAtMs ||
+          (isDirectOrMirrored
+            ? orderData.factoryShippingDispatchedAtMs ||
+              existingRec?.factoryShippingDispatchedAtMs
+            : 0) ||
           0
       );
-      const isCustomerDispatched =
+      let isCustomerDispatched =
         currentStatus === 'dispatched' ||
         currentStatus === 'completed' ||
         Boolean(String(orderData.shippingReceiptUrl || '').trim()) ||
+        Boolean(Number(orderData.shippingDispatchedAtMs || 0) > 0) ||
         Boolean(existingRec?.customerDispatched) ||
-        Boolean(existingRec?.shippingReceiptUrl?.trim());
+        Boolean(existingRec?.shippingReceiptUrl?.trim()) ||
+        (isDirectOrMirrored &&
+          (Boolean(String(orderData.factoryShippingReceiptUrl || '').trim()) ||
+            Boolean(existingRec?.factoryShippingReceiptUrl?.trim())));
+
+      if (!isCustomerDispatched && isDirectOrMirrored) {
+        const subQueryField: 'buyerId' | 'resellerId' | 'factoryId' =
+          buyerId === actorUid
+            ? 'buyerId'
+            : resellerId === actorUid
+              ? 'resellerId'
+              : factoryIds.includes(actorUid)
+                ? 'factoryId'
+                : 'buyerId';
+        const subQueryUid =
+          subQueryField === 'buyerId' && isAdminEmailActor && buyerId
+            ? buyerId
+            : actorUid;
+        const queriedSubs = await firestoreRestQuerySubOrdersForActor(
+          orderId,
+          subQueryField,
+          subQueryUid,
+          idToken
+        ).catch(() => [] as QueriedSubOrder[]);
+        if (
+          queriedSubs.some(
+            (s) =>
+              s.status === 'dispatched' ||
+              s.status === 'completed' ||
+              s.receiptAttached ||
+              Boolean(s.receiptUrl.trim())
+          )
+        ) {
+          isCustomerDispatched = true;
+        }
+      }
 
       if (!isCustomerDispatched) {
         res.status(400).json({
@@ -6071,7 +6144,7 @@ async function startServer(): Promise<void> {
       }
 
       let syncedToFirestore = false;
-      const commitRes = await firestoreRestCommit(
+      let commitRes = await firestoreRestCommit(
         [
           {
             update: {
@@ -6086,6 +6159,51 @@ async function startServer(): Promise<void> {
         ],
         idToken
       );
+
+      if (!commitRes.ok && (commitRes.status === 400 || commitRes.status === 403)) {
+        const minimalFields: Record<string, FirestoreRestValue> = {
+          status: encodeFirestoreRestValue('completed'),
+        };
+        const minimalPaths = ['status'];
+        if (!alreadyReleased) {
+          minimalFields.resellerShareReleaseStatus = encodeFirestoreRestValue(nextReleaseStatus);
+          minimalFields.resellerShareReleasedAtMs = encodeFirestoreRestValue(nextReleasedAtMs);
+          minimalFields.resellerShareReleasedByUid = encodeFirestoreRestValue(nextReleasedByUid);
+          minimalPaths.push(
+            'resellerShareReleaseStatus',
+            'resellerShareReleasedAtMs',
+            'resellerShareReleasedByUid'
+          );
+        }
+        commitRes = await firestoreRestCommit(
+          [
+            {
+              update: {
+                name: `${docBase}/orders/${orderId}`,
+                fields: minimalFields,
+              },
+              updateMask: { fieldPaths: minimalPaths },
+              updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+            },
+          ],
+          idToken
+        );
+        if (!commitRes.ok && !alreadyReleased) {
+          commitRes = await firestoreRestCommit(
+            [
+              {
+                update: {
+                  name: `${docBase}/orders/${orderId}`,
+                  fields: { status: encodeFirestoreRestValue('completed') },
+                },
+                updateMask: { fieldPaths: ['status'] },
+                updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+              },
+            ],
+            idToken
+          );
+        }
+      }
 
       if (commitRes.ok) {
         syncedToFirestore = true;

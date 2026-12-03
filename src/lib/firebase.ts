@@ -6858,7 +6858,9 @@ export async function markOrderCompletedByParticipant(params: {
   if (params.orderId) {
     try {
       const orderRef = doc(db, 'orders', params.orderId);
-      const orderSnap = await getDoc(orderRef).catch(() => null);
+      const orderSnap = await getDocFromServer(orderRef).catch(() =>
+        getDoc(orderRef).catch(() => null)
+      );
       const existingData = orderSnap?.exists()
         ? (orderSnap.data() as Record<string, unknown>)
         : null;
@@ -6912,8 +6914,25 @@ export async function markOrderCompletedByParticipant(params: {
           })
         );
 
-        await updateDoc(orderRef, updatePayload);
-        parentUpdated = true;
+        try {
+          await updateDoc(orderRef, updatePayload);
+          parentUpdated = true;
+        } catch (primaryErr) {
+          const primaryCode = getErrorCodeString(primaryErr);
+          if (primaryCode === 'permission-denied') {
+            try {
+              await updateDoc(orderRef, {
+                status: 'completed',
+                updatedAt: serverTimestamp(),
+              });
+              parentUpdated = true;
+            } catch {
+              parentUpdated = false;
+            }
+          } else {
+            throw primaryErr;
+          }
+        }
       }
     } catch (error) {
       const code = getErrorCodeString(error);

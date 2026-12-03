@@ -2736,20 +2736,27 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                           order.factoryDeliveryMode === 'customer_address';
                         const hasDispatchedSub =
                           isDirectOrMirrored &&
-                          order.subOrders.some(
-                            (s) => s.status === 'dispatched' || s.status === 'completed'
-                          );
+                          (Boolean(order.factoryShippingReceiptUrl?.trim()) ||
+                            order.subOrders.some(
+                              (s) =>
+                                s.status === 'dispatched' ||
+                                s.status === 'completed' ||
+                                s.receiptAttached
+                            ));
+                        const isCustomerDispatched =
+                          order.status === 'dispatched' ||
+                          Boolean(order.shippingReceiptUrl?.trim()) ||
+                          Boolean(order.shippingDispatchedAtMs) ||
+                          hasDispatchedSub;
                         const canConfirmDelivered =
                           Boolean(onConfirmOrderDelivered) &&
                           order.status !== 'completed' &&
                           order.status !== 'cancelled' &&
-                          (order.status === 'dispatched' || hasDispatchedSub);
+                          isCustomerDispatched;
                         const canReviewOrder =
                           Boolean(onSubmitReview) &&
                           order.status !== 'cancelled' &&
-                          (order.status === 'dispatched' ||
-                            order.status === 'completed' ||
-                            hasDispatchedSub);
+                          (order.status === 'completed' || isCustomerDispatched);
                         const canReportOrder =
                           Boolean(onSubmitDeliveryReport) &&
                           order.status !== 'cancelled' &&
@@ -2792,6 +2799,12 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                                       await onConfirmOrderDelivered(order);
                                       setOrderNotice(
                                         `Entrega do pedido ${order.orderCode} confirmada. Agora você pode avaliá-lo com estrelas.`
+                                      );
+                                    } catch (err) {
+                                      setOrderNotice(
+                                        err instanceof Error && err.message
+                                          ? err.message
+                                          : 'Não foi possível confirmar o recebimento agora.'
                                       );
                                     } finally {
                                       setConfirmDeliveryOrderId(null);

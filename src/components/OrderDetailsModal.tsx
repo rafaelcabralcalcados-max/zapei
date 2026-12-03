@@ -145,6 +145,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
   const [blockReasonDraft, setBlockReasonDraft] = useState('');
   const [blockFeedbackError, setBlockFeedbackError] = useState('');
   const [liftConfirmUid, setLiftConfirmUid] = useState<string | null>(null);
+  const [confirmDeliveryError, setConfirmDeliveryError] = useState('');
   const receiptFileInputRef = useRef<HTMLInputElement | null>(null);
 
   React.useEffect(() => {
@@ -167,6 +168,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
     }
     setEditingFactoryDelivery(false);
     setFactoryFormError('');
+    setConfirmDeliveryError('');
     setBlockPromptOpen(false);
     setSelectedBanTargetUid('');
     setBlockReasonDraft('');
@@ -1844,24 +1846,38 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                   )}
 
                   {isBuyer && isCustomerDispatched && !isCompleted && onConfirmDelivered && (
-                    <button
-                      type="button"
-                      disabled={busyAction === 'deliver'}
-                      onClick={async () => {
-                        setBusyAction('deliver');
-                        try {
-                          await onConfirmDelivered(order);
-                        } finally {
-                          setBusyAction(null);
-                        }
-                      }}
-                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#0E7A34] px-3.5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-[#0B5D27] disabled:opacity-60"
-                    >
-                      <CheckCircle2 className="h-4 w-4" />
-                      {busyAction === 'deliver'
-                        ? 'Confirmando recebimento...'
-                        : 'Confirmar recebimento do pedido'}
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        disabled={busyAction === 'deliver'}
+                        onClick={async () => {
+                          setBusyAction('deliver');
+                          setConfirmDeliveryError('');
+                          try {
+                            await onConfirmDelivered(order);
+                          } catch (err) {
+                            setConfirmDeliveryError(
+                              err instanceof Error && err.message
+                                ? err.message
+                                : 'Não foi possível confirmar o recebimento agora.'
+                            );
+                          } finally {
+                            setBusyAction(null);
+                          }
+                        }}
+                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#0E7A34] px-3.5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-[#0B5D27] disabled:opacity-60"
+                      >
+                        <CheckCircle2 className="h-4 w-4" />
+                        {busyAction === 'deliver'
+                          ? 'Confirmando recebimento...'
+                          : 'Confirmar recebimento do pedido'}
+                      </button>
+                      {confirmDeliveryError && (
+                        <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-semibold text-rose-700">
+                          {confirmDeliveryError}
+                        </p>
+                      )}
+                    </>
                   )}
 
                   {isBuyer && isCustomerDispatched && !isCompleted && (

@@ -7736,12 +7736,17 @@ export default function App() {
       if (!profile) return false;
       if (order.status === 'completed') return true;
       const subOrderIds = order.subOrders.map((s) => s.id);
-      const firestoreOk = await markOrderCompletedByParticipant({
-        orderId: order.id,
-        subOrderIds,
-        actorName: profile.name,
-        autoCompletedAfter20Days: options?.autoCompletedAfter20Days,
-      });
+      let firestoreOk = false;
+      try {
+        firestoreOk = await markOrderCompletedByParticipant({
+          orderId: order.id,
+          subOrderIds,
+          actorName: profile.name,
+          autoCompletedAfter20Days: options?.autoCompletedAfter20Days,
+        });
+      } catch {
+        firestoreOk = false;
+      }
       let serverOverride: DeliveryOrderOverride | null = null;
       if (!firestoreOk || Boolean(localDeliveryOrders[order.id])) {
         try {
@@ -8817,9 +8822,12 @@ export default function App() {
         }
         showToast(`Recebimento do pedido ${order.orderCode} confirmado! Pedido concluído.`);
       } catch (err) {
-        showToast(
-          formatUserFacingFirestoreError(err, 'Não foi possível confirmar o recebimento agora.')
+        const errMsg = formatUserFacingFirestoreError(
+          err,
+          'Não foi possível confirmar o recebimento agora.'
         );
+        showToast(errMsg);
+        throw new Error(errMsg);
       }
     },
     [profile, confirmOrderDeliveryWithFallback, showToast]
@@ -10325,7 +10333,7 @@ export default function App() {
 
         {/* Toast Notification */}
         {toastMessage && (
-          <div className="fixed left-3 right-3 sm:left-auto sm:right-4 top-[calc(env(safe-area-inset-top,0px)+12px)] z-[110] sm:max-w-sm rounded-xl border border-emerald-200 bg-[#0E7A34] px-4 py-2.5 text-xs font-semibold text-white shadow-lg">
+          <div className="fixed left-3 right-3 sm:left-auto sm:right-4 top-[calc(env(safe-area-inset-top,0px)+12px)] z-[150] sm:max-w-sm rounded-xl border border-emerald-200 bg-[#0E7A34] px-4 py-2.5 text-xs font-semibold text-white shadow-lg">
             {toastMessage}
           </div>
         )}

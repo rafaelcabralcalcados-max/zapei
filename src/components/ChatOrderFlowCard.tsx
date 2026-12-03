@@ -211,6 +211,7 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
   const [compressingReceipt, setCompressingReceipt] = useState(false);
   const [submittingReceipt, setSubmittingReceipt] = useState(false);
   const [confirmingDelivery, setConfirmingDelivery] = useState(false);
+  const [confirmDeliveryError, setConfirmDeliveryError] = useState('');
   const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
   const [brokenReceiptUrls, setBrokenReceiptUrls] = useState<Record<string, boolean>>({});
   const receiptFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -1875,26 +1876,40 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
                       !isCompleted &&
                       isBuyer &&
                       onConfirmDelivered && (
-                        <button
-                          type="button"
-                          disabled={confirmingDelivery}
-                          onClick={async () => {
-                            setConfirmingDelivery(true);
-                            try {
-                              await onConfirmDelivered(order);
-                            } finally {
-                              setConfirmingDelivery(false);
-                            }
-                          }}
-                          className="inline-flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-lg bg-[#0E7A34] px-3 text-[11px] font-bold text-white transition hover:bg-[#0B5D27] disabled:opacity-60"
-                        >
-                          {confirmingDelivery ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <CheckCircle2 className="h-3.5 w-3.5" />
+                        <>
+                          <button
+                            type="button"
+                            disabled={confirmingDelivery}
+                            onClick={async () => {
+                              setConfirmingDelivery(true);
+                              setConfirmDeliveryError('');
+                              try {
+                                await onConfirmDelivered(order);
+                              } catch (err) {
+                                setConfirmDeliveryError(
+                                  err instanceof Error && err.message
+                                    ? err.message
+                                    : 'Não foi possível confirmar o recebimento agora.'
+                                );
+                              } finally {
+                                setConfirmingDelivery(false);
+                              }
+                            }}
+                            className="inline-flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-lg bg-[#0E7A34] px-3 text-[11px] font-bold text-white transition hover:bg-[#0B5D27] disabled:opacity-60"
+                          >
+                            {confirmingDelivery ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                            )}
+                            {confirmingDelivery ? 'Confirmando...' : 'Confirmar recebimento'}
+                          </button>
+                          {confirmDeliveryError && (
+                            <p className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[10px] font-semibold text-rose-700">
+                              {confirmDeliveryError}
+                            </p>
                           )}
-                          {confirmingDelivery ? 'Confirmando...' : 'Confirmar recebimento'}
-                        </button>
+                        </>
                       )}
 
                     {order && isBuyer && isCustomerDispatchedOrDone && !isCompleted && (
