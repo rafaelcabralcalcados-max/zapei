@@ -14,6 +14,7 @@ import {
   RefreshCw,
   Send,
   ShieldCheck,
+  Star,
   Store,
   Tag,
   Truck,
@@ -39,6 +40,8 @@ interface OrderDetailsModalProps {
   onPayOrder?: (order: MixedOrder) => Promise<void> | void;
   onRefreshPaymentStatus?: (order: MixedOrder) => Promise<void> | void;
   onConfirmDelivered?: (order: MixedOrder) => Promise<void> | void;
+  onRateOrder?: (order: MixedOrder) => void;
+  existingReviewStars?: number | null;
   onSubmitFactoryDeliveryDetails?: (
     order: MixedOrder,
     payload: {
@@ -87,6 +90,8 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
   onPayOrder,
   onRefreshPaymentStatus,
   onConfirmDelivered,
+  onRateOrder,
+  existingReviewStars = null,
   onSubmitFactoryDeliveryDetails,
   onSubmitShippingReceipt,
 }) => {
@@ -1354,6 +1359,35 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                       {busyAction === 'deliver'
                         ? 'Confirmando recebimento...'
                         : 'Confirmar recebimento do pedido'}
+                    </button>
+                  )}
+
+                  {isBuyer && isCustomerDispatched && !isCompleted && (
+                    <p className="text-[11px] leading-snug text-slate-500">
+                      Se não houver confirmação ou contestação em até 20 dias após o envio, o pedido será finalizado automaticamente e liberado para avaliação por estrelas.
+                    </p>
+                  )}
+
+                  {isBuyer && (isCompleted || isCustomerDispatched) && onRateOrder && (
+                    <button
+                      type="button"
+                      onClick={() => onRateOrder(order)}
+                      className={`inline-flex w-full items-center justify-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs font-bold transition ${
+                        existingReviewStars
+                          ? 'border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                          : isCompleted
+                            ? 'bg-amber-500 text-white shadow-sm hover:bg-amber-600'
+                            : 'border border-amber-300 bg-white text-amber-800 hover:bg-amber-50'
+                      }`}
+                    >
+                      <Star
+                        className={`h-4 w-4 ${
+                          existingReviewStars || isCompleted ? 'fill-current' : ''
+                        }`}
+                      />
+                      {existingReviewStars
+                        ? `Sua avaliação: ${existingReviewStars} ★ · Editar estrelas`
+                        : 'Dar estrelas ao pedido (1 a 5 ★)'}
                     </button>
                   )}
                 </div>

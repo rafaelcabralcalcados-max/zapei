@@ -2558,7 +2558,8 @@ export type OrderChatMilestone =
   | 'factory_delivery_submitted'
   | 'factory_shipping_dispatched'
   | 'shipping_dispatched'
-  | 'order_completed';
+  | 'order_completed'
+  | 'auto_completed_20d';
 
 /**
  * Idempotently re-surfaces an order card at the bottom of a conversation when a real
@@ -6642,18 +6643,11 @@ export async function verifyAndBindCpfForCommercialRole(params: {
 export async function markOrderCompletedByParticipant(params: {
   orderId: string;
   subOrderId?: string;
+  subOrderIds?: string[];
   actorName?: string;
-}): Promise<void> {
-  if (params.subOrderId) {
-    try {
-      await updateDoc(doc(db, 'sub_orders', params.subOrderId), {
-        status: 'completed',
-        updatedAt: serverTimestamp(),
-      });
-    } catch {
-      // Buyer may only update parent order when applicable
-    }
-  }
+  autoCompletedAfter20Days?: boolean;
+}): Promise<boolean> {
+  let parentUpdated = false;
   if (params.orderId) {
     try {
       const orderRef = doc(db, 'orders', params.orderId);
@@ -6661,46 +6655,59 @@ export async function markOrderCompletedByParticipant(params: {
       const existingData = orderSnap?.exists()
         ? (orderSnap.data() as Record<string, unknown>)
         : null;
-      const existingHistory = Array.isArray(existingData?.orderAgreementHistory)
-        ? (existingData.orderAgreementHistory as OrderAgreementHistoryEntry[])
-        : [];
-      const currentRelease = existingData?.resellerShareReleaseStatus as
-        | ResellerShareReleaseStatus
-        | undefined;
-      const nowMs = Date.now();
-      const actorUid = auth.currentUser?.uid || String(existingData?.buyerId || '');
-      const actorName = params.actorName || String(existingData?.buyerName || 'Cliente');
+      if (existingData?.status === 'completed') {
+        parentUpdated = true;
+      } else {
+        const existingHistory = Array.isArray(existingData?.orderAgreementHistory)
+          ? (existingData.orderAgreementHistory as OrderAgreementHistoryEntry[])
+          : [];
+        const currentRelease = existingData?.resellerShareReleaseStatus as
+          | ResellerShareReleaseStatus
+          | undefined;
+        const nowMs = Date.now();
+        const actorUid = auth.currentUser?.uid || String(existingData?.buyerId || '');
+        const actorName = params.actorName || String(existingData?.buyerName || 'Cliente');
+        const actorRole: 'buyer' | 'reseller' | 'manufacturer' =
+          existingData?.buyerId === actorUid
+            ? 'buyer'
+            : existingData?.resellerId === actorUid
+              ? 'reseller'
+              : 'manufacturer';
 
-      const updatePayload: Record<string, unknown> = {
-        status: 'completed',
-        updatedAt: serverTimestamp(),
-      };
+        const updatePayload: Record<string, unknown> = {
+          status: 'completed',
+          updatedAt: serverTimestamp(),
+        };
 
-      const alreadyReleased =
-        currentRelease === 'released_on_receipt' || currentRelease === 'released_on_delivery';
-      if (!alreadyReleased) {
-        updatePayload.resellerShareReleaseStatus = 'released_on_delivery';
-        updatePayload.resellerShareReleasedAtMs = nowMs;
-        if (actorUid) {
-          updatePayload.resellerShareReleasedByUid = actorUid;
+        const alreadyReleased =
+          currentRelease === 'released_on_receipt' || currentRelease === 'released_on_delivery';
+        if (!alreadyReleased) {
+          updatePayload.resellerShareReleaseStatus = 'released_on_delivery';
+          updatePayload.resellerShareReleasedAtMs = nowMs;
+          if (actorUid) {
+            updatePayload.resellerShareReleasedByUid = actorUid;
+          }
         }
+
+        updatePayload.orderAgreementHistory = appendAgreementHistory(
+          existingHistory,
+          createAgreementHistoryEntry({
+            actorUid: actorUid || 'buyer',
+            actorRole,
+            actorName,
+            eventType: 'delivery_confirmed',
+            timestampMs: nowMs,
+            summary: params.autoCompletedAfter20Days
+              ? 'Pedido finalizado automaticamente após 20 dias do envio sem contestação do cliente.'
+              : alreadyReleased
+                ? 'Cliente confirmou recebimento do produto em mãos (parcela do vendedor já liberada anteriormente).'
+                : 'Cliente confirmou recebimento do produto em mãos e liberou a parcela do vendedor.',
+          })
+        );
+
+        await updateDoc(orderRef, updatePayload);
+        parentUpdated = true;
       }
-
-      updatePayload.orderAgreementHistory = appendAgreementHistory(
-        existingHistory,
-        createAgreementHistoryEntry({
-          actorUid: actorUid || 'buyer',
-          actorRole: 'buyer',
-          actorName,
-          eventType: 'delivery_confirmed',
-          timestampMs: nowMs,
-          summary: alreadyReleased
-            ? 'Cliente confirmou recebimento do produto em mãos (parcela do vendedor já liberada anteriormente).'
-            : 'Cliente confirmou recebimento do produto em mãos e liberou a parcela do vendedor.',
-        })
-      );
-
-      await updateDoc(orderRef, updatePayload);
     } catch (error) {
       const code = getErrorCodeString(error);
       if (code !== 'permission-denied') {
@@ -6708,6 +6715,26 @@ export async function markOrderCompletedByParticipant(params: {
       }
     }
   }
+
+  const allSubOrderIds = Array.from(
+    new Set([
+      ...(params.subOrderId ? [params.subOrderId] : []),
+      ...(Array.isArray(params.subOrderIds) ? params.subOrderIds : []),
+    ].filter((id) => typeof id === 'string' && id.trim().length > 0))
+  );
+
+  for (const subId of allSubOrderIds) {
+    try {
+      await updateDoc(doc(db, 'sub_orders', subId), {
+        status: 'completed',
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // Sub-order may already be completed or managed by another participant
+    }
+  }
+
+  return parentUpdated;
 }
 
 export async function submitCommercialReview(params: {

@@ -289,6 +289,8 @@ interface ChatThreadViewProps {
     payload: { receiptNote: string; receiptUrl: string; leg?: 'factory' | 'customer' }
   ) => Promise<void>;
   onConfirmOrderDeliveredInChat?: (order: MixedOrder) => Promise<void>;
+  onRateOrderInChat?: (order: MixedOrder) => void;
+  reviewedOrderStarsByOrderId?: Map<string, number>;
   onPreviewAvatar?: (target: AvatarPreviewTarget) => void;
   prefilledDraft?: { id: string; text: string } | null;
   isPeerBlocked?: boolean;
@@ -948,6 +950,8 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   resellerSavedVolumeNote,
   onSubmitOrderReceiptInChat,
   onConfirmOrderDeliveredInChat,
+  onRateOrderInChat,
+  reviewedOrderStarsByOrderId,
   onPreviewAvatar,
   prefilledDraft,
   isPeerBlocked = false,
@@ -1150,6 +1154,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   const userManuallyScrolledRef = useRef<boolean>(false);
   const lastUserUpIntentAtRef = useRef<number>(0);
   const touchStartYRef = useRef<number | null>(null);
+  const isUserTouchingRef = useRef<boolean>(false);
   const lastScrollTopRef = useRef<number>(0);
   const lastScrollHeightRef = useRef<number>(0);
   const lastChatKeyRef = useRef<string | null>(null);
@@ -1397,7 +1402,8 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   }, []);
 
   const handleMessagesTouchStart = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
-    // Do NOT cancel bottom-pinning on a simple tap; wait for an actual upward scroll swipe.
+    // Track active touch so resize/hydration events never fight the user's finger.
+    isUserTouchingRef.current = true;
     if (e.touches.length > 0) {
       touchStartYRef.current = e.touches[0].clientY;
     }
@@ -1407,14 +1413,18 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     if (touchStartYRef.current === null || e.touches.length === 0) return;
     const currentY = e.touches[0].clientY;
     // Dragging finger downward scrolls the chat upward to read older messages.
-    if (currentY - touchStartYRef.current > 10) {
+    if (currentY - touchStartYRef.current > 6) {
       lastUserUpIntentAtRef.current = Date.now();
       programmaticScrollUntilRef.current = 0;
       initialPinUntilRef.current = 0;
+      userManuallyScrolledRef.current = true;
+      isNearBottomRef.current = false;
+      setShowScrollToBottom(true);
     }
   }, []);
 
   const handleMessagesTouchEnd = useCallback(() => {
+    isUserTouchingRef.current = false;
     touchStartYRef.current = null;
   }, []);
 
@@ -1442,7 +1452,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     lastScrollTopRef.current = currentTop;
     lastScrollHeightRef.current = currentHeight;
 
-    const scrolledUp = currentTop < prevTop - 6;
+    const scrolledUp = currentTop < prevTop - 1;
     if (
       scrolledUp &&
       currentTop <= 36 &&
@@ -1456,8 +1466,8 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     }
 
     const distanceFromBottom = currentHeight - currentTop - el.clientHeight;
-    const nearBottom = distanceFromBottom <= 80;
-    if (nearBottom && !pendingPrependRef.current) {
+    const nearBottom = distanceFromBottom <= 24;
+    if (nearBottom && !scrolledUp && !isUserTouchingRef.current && !pendingPrependRef.current) {
       programmaticScrollUntilRef.current = 0;
       isNearBottomRef.current = true;
       userManuallyScrolledRef.current = false;
@@ -1467,16 +1477,18 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     }
 
     const now = Date.now();
-    const recentUpIntent = now - lastUserUpIntentAtRef.current < 1200;
+    const recentUpIntent = now - lastUserUpIntentAtRef.current < 1500;
     const heightGrew = currentHeight > prevHeight + 2;
 
-    // If the user hasn't explicitly scrolled upward and scrollHeight simply grew
-    // (Firestore hydration, images/stickers/PDFs/order cards decoding), stay pinned at the bottom!
+    // Only keep bottom pinned on passive content height growth when the user is NOT touching or scrolling up.
     if (
       !pendingPrependRef.current &&
+      !isUserTouchingRef.current &&
       !userManuallyScrolledRef.current &&
       !scrolledUp &&
-      (heightGrew || isNearBottomRef.current)
+      !recentUpIntent &&
+      heightGrew &&
+      isNearBottomRef.current
     ) {
       el.scrollTop = el.scrollHeight;
       lastScrollTopRef.current = el.scrollTop;
@@ -1484,10 +1496,13 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       return;
     }
 
-    // During initial chat-open hydration or an active programmatic scroll, ignore layout drift
-    // unless the user genuinely scrolled upward.
-    if (now < programmaticScrollUntilRef.current || now < initialPinUntilRef.current) {
-      if (scrolledUp && recentUpIntent) {
+    // During initial chat-open hydration or an active programmatic scroll, ignore passive drift
+    // unless the user is touching or scrolled upward.
+    if (
+      !isUserTouchingRef.current &&
+      (now < programmaticScrollUntilRef.current || now < initialPinUntilRef.current)
+    ) {
+      if (scrolledUp || recentUpIntent) {
         programmaticScrollUntilRef.current = 0;
         initialPinUntilRef.current = 0;
         userManuallyScrolledRef.current = true;
@@ -1495,7 +1510,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
         setShowScrollToBottom(true);
         return;
       }
-      if (!scrolledUp) {
+      if (heightGrew) {
         el.scrollTop = el.scrollHeight;
         lastScrollTopRef.current = el.scrollTop;
         lastScrollHeightRef.current = el.scrollHeight;
@@ -1503,36 +1518,23 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       }
     }
 
-    // Genuine upward scroll by user (including scrollbar drag or keyboard navigation)
-    if (scrolledUp || userManuallyScrolledRef.current) {
+    // Genuine upward scroll by user (touch drag, wheel, scrollbar drag, or keyboard navigation)
+    if (scrolledUp || recentUpIntent || userManuallyScrolledRef.current || distanceFromBottom > 24) {
       userManuallyScrolledRef.current = true;
       isNearBottomRef.current = false;
       setShowScrollToBottom(true);
-      return;
     }
-
-    // Fallback when still pinned at bottom without upward movement
-    if (isNearBottomRef.current) {
-      el.scrollTop = el.scrollHeight;
-      lastScrollTopRef.current = el.scrollTop;
-      lastScrollHeightRef.current = el.scrollHeight;
-      return;
-    }
-
-    userManuallyScrolledRef.current = true;
-    isNearBottomRef.current = false;
-    setShowScrollToBottom(true);
   }, [hasOlderMessages, loadingOlderMessages, onLoadOlderMessages, triggerLoadOlderMessages]);
 
   // Keep bottom pinned when media, order cards, fonts, or viewport finish sizing
-  // whenever the user hasn't manually scrolled upward.
+  // whenever the user isn't touching the screen or manually scrolled upward.
   useEffect(() => {
     const contentEl = messagesContentRef.current;
     const containerEl = messagesContainerRef.current;
     if (!contentEl || !containerEl) return undefined;
 
     const pinIfAllowed = () => {
-      if (userManuallyScrolledRef.current) return;
+      if (isUserTouchingRef.current || userManuallyScrolledRef.current) return;
       if (!isNearBottomRef.current && Date.now() >= initialPinUntilRef.current) return;
       containerEl.scrollTop = containerEl.scrollHeight;
       lastScrollTopRef.current = containerEl.scrollTop;
@@ -1693,20 +1695,26 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       return undefined;
     }
 
-    // While user is still pinned at the bottom (never scrolled up), keep every hydration wave
-    // (media URLs resolving, order cards updating) instantly pinned to the very bottom.
-    if (!userManuallyScrolledRef.current && (isNearBottomRef.current || Date.now() < initialPinUntilRef.current)) {
+    // While user is still pinned at the bottom (never scrolled up and not actively touching),
+    // keep hydration waves during initial open pinned and smooth-scroll on genuinely new messages.
+    if (
+      !isUserTouchingRef.current &&
+      !userManuallyScrolledRef.current &&
+      (isNearBottomRef.current || Date.now() < initialPinUntilRef.current)
+    ) {
+      const inInitialOpenWindow = Date.now() < initialPinUntilRef.current || prevCount === 0;
       if (!hasNewMessages) {
-        snapToBottomImmediate();
+        if (inInitialOpenWindow) {
+          snapToBottomImmediate();
+        }
         return undefined;
       }
-      const inInitialOpenWindow = Date.now() < initialPinUntilRef.current || prevCount === 0;
       if (inInitialOpenWindow) {
         return scheduleBottomSettle(true);
       }
       // Chat is already open and settled: snap smoothly on incoming/outgoing live message
       const rafId = window.requestAnimationFrame(() => {
-        if (!userManuallyScrolledRef.current) {
+        if (!userManuallyScrolledRef.current && !isUserTouchingRef.current) {
           scrollToBottom('smooth');
         }
       });
@@ -5618,6 +5626,10 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                       onSubmitFactoryDeliveryDetails={onSubmitOrderFactoryDeliveryInChat}
                       onSubmitShippingReceipt={onSubmitOrderReceiptInChat}
                       onConfirmDelivered={onConfirmOrderDeliveredInChat}
+                      onRateOrder={onRateOrderInChat}
+                      existingReviewStars={
+                        msg.orderId ? (reviewedOrderStarsByOrderId?.get(msg.orderId) ?? null) : null
+                      }
                       onNotify={onNotify}
                     />
                   ) : msg.type === 'poll' ? (

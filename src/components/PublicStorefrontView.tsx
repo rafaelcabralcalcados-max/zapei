@@ -1802,16 +1802,57 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                                 </p>
                               </div>
                             </div>
-                            {canBuyerCancel && (
-                              <button
-                                type="button"
-                                onClick={() => setConfirmCancelOrderId(order.id)}
-                                className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-red-200 bg-white px-3 text-[11px] font-semibold text-red-700 hover:bg-red-50"
-                              >
-                                <XCircle className="h-3.5 w-3.5" />
-                                Cancelar pedido
-                              </button>
-                            )}
+                            {canBuyerCancel &&
+                              (confirmCancelOrderId === order.id ? (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={cancelLoadingOrderId === order.id}
+                                    onClick={async () => {
+                                      if (!onCancelOrder) return;
+                                      setCancelLoadingOrderId(order.id);
+                                      try {
+                                        await onCancelOrder(order.id, 'buyer_cancelled');
+                                        setConfirmCancelOrderId(null);
+                                        setOrderNotice(
+                                          `Compra ${order.orderCode} cancelada e estoque liberado.`
+                                        );
+                                      } catch (err) {
+                                        setOrderNotice(
+                                          err instanceof Error
+                                            ? err.message
+                                            : 'Não foi possível cancelar o pedido.'
+                                        );
+                                      } finally {
+                                        setCancelLoadingOrderId(null);
+                                      }
+                                    }}
+                                    className="inline-flex min-h-[34px] items-center gap-1 rounded-xl bg-red-600 px-3 text-[11px] font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                                  >
+                                    <XCircle className="h-3.5 w-3.5" />
+                                    {cancelLoadingOrderId === order.id
+                                      ? 'Cancelando...'
+                                      : 'Confirmar Cancelamento'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={cancelLoadingOrderId === order.id}
+                                    onClick={() => setConfirmCancelOrderId(null)}
+                                    className="inline-flex min-h-[34px] items-center rounded-xl border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                                  >
+                                    Manter Compra
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmCancelOrderId(order.id)}
+                                  className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-red-200 bg-white px-3 text-[11px] font-semibold text-red-700 hover:bg-red-50"
+                                >
+                                  <XCircle className="h-3.5 w-3.5" />
+                                  Cancelar pedido
+                                </button>
+                              ))}
                           </div>
                         )}
 

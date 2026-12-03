@@ -415,6 +415,10 @@ import {
   type PublicStorefrontOwner,
 } from './components/PublicStorefrontView';
 import { ResellerPanel } from './components/ResellerPanel';
+import {
+  StarReviewModal,
+  type ReviewModalTarget,
+} from './components/RatingAndReportModal';
 import { SettingsView } from './components/SettingsView';
 import {
   ShareTargetModal,
@@ -631,6 +635,7 @@ export default function App() {
   const [payments, setPayments] = useState<DualPaymentRecord[]>([]);
   const [supportTickets, setSupportTickets] = useState<SupportTicket[]>([]);
   const [writtenReviews, setWrittenReviews] = useState<CommercialReview[]>([]);
+  const [chatReviewTarget, setChatReviewTarget] = useState<ReviewModalTarget | null>(null);
   const [receivedReviews, setReceivedReviews] = useState<CommercialReview[]>([]);
   const [deliveryReports, setDeliveryReports] = useState<DeliveryReport[]>([]);
   const [adminTickets, setAdminTickets] = useState<SupportTicket[]>([]);
@@ -5857,6 +5862,50 @@ export default function App() {
     [profile, showToast]
   );
 
+  const buyerReviewedStarsByOrderId = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!profile?.uid) return map;
+    for (const rev of writtenReviews) {
+      if (rev.reviewerId === profile.uid && rev.orderId && typeof rev.stars === 'number') {
+        map.set(rev.orderId, rev.stars);
+      }
+    }
+    return map;
+  }, [writtenReviews, profile?.uid]);
+
+  const handleOpenOrderReviewModal = useCallback(
+    (order: MixedOrder) => {
+      if (!profile || order.buyerId !== profile.uid) return;
+      const targetUid = order.resellerId || order.factoryIds[0] || '';
+      if (!targetUid || targetUid === profile.uid) return;
+      const isDirectManufacturer =
+        order.factoryIds.length > 0 && order.factoryIds.includes(targetUid);
+      const targetRole: TargetCommercialRole = isDirectManufacturer ? 'manufacturer' : 'reseller';
+      const targetDir = directoryByUid.get(targetUid);
+      const targetName =
+        order.storefrontName ||
+        targetDir?.storefrontName ||
+        targetDir?.displayName ||
+        'Vitrine ChatFi';
+      const existingReview = writtenReviews.find(
+        (r) =>
+          r.orderId === order.id &&
+          r.reviewerId === profile.uid &&
+          r.targetUid === targetUid
+      );
+      setChatReviewTarget({
+        orderId: order.id,
+        orderCode: order.orderCode,
+        targetUid,
+        targetName,
+        targetRole,
+        reviewerRole: 'buyer',
+        existingReview,
+      });
+    },
+    [profile, directoryByUid, writtenReviews]
+  );
+
   const handleSubmitDeliveryReport = useCallback(
     async (params: {
       orderId: string;
@@ -6620,8 +6669,14 @@ export default function App() {
           textPrefix: 'Comprovante de envio anexado',
         },
         order_completed: {
-          label: 'Concluído · recebimento confirmado',
-          textPrefix: 'Recebimento confirmado',
+          label: 'Concluído · recebimento confirmado · avalie ★',
+          textPrefix:
+            'Recebimento confirmado! Obrigado pela compra — aproveite para avaliar o pedido com 1 a 5 estrelas.',
+        },
+        auto_completed_20d: {
+          label: 'Finalizado (20 dias) · avalie com estrelas ★',
+          textPrefix:
+            'Olá! Já se passaram 20 dias desde o envio. O pedido foi recebido com sucesso? Como o prazo de 20 dias foi concluído sem contestação, finalizamos o pedido automaticamente. Aproveite para dar de 1 a 5 estrelas!',
         },
       };
 
@@ -6737,6 +6792,13 @@ export default function App() {
                 }`
               : '';
 
+        const messageBody =
+          milestone === 'auto_completed_20d'
+            ? target.isPartnerFactoryChat
+              ? `Atualização pedido ${order.orderCode}: Pedido finalizado automaticamente após 20 dias do envio sem contestação do cliente.`
+              : `Pedido ${order.orderCode} — Olá! Já se passaram 20 dias desde o envio. O pedido foi recebido com sucesso? Como o prazo de 20 dias foi concluído sem contestação, finalizamos o pedido automaticamente. Toque abaixo para dar de 1 a 5 estrelas!`
+            : `Atualização pedido ${order.orderCode}: ${meta.textPrefix}${deliveryDetailSnippet}`;
+
         void sendOrderUpdateCardOnce({
           myUid: profile.uid,
           myName: myDisplayName,
@@ -6745,10 +6807,7 @@ export default function App() {
           orderId: order.id,
           orderCode: order.orderCode,
           milestone,
-          text: `Atualização pedido ${order.orderCode}: ${meta.textPrefix}${deliveryDetailSnippet}`.slice(
-            0,
-            950
-          ),
+          text: messageBody.slice(0, 950),
           orderSummary: `${meta.label} · ${formatBRL(total)}`.slice(0, 235),
           orderTotal: total,
           orderStatusLabel: meta.label,
@@ -6827,10 +6886,90 @@ export default function App() {
         void notifyOrderMilestoneInChats(order, 'shipping_dispatched');
       }
       if (!prevSnap.completed && currentSnap.completed) {
-        void notifyOrderMilestoneInChats(order, 'order_completed');
+        if (!autoCompleted20dTriggeredRef.current.has(order.id)) {
+          void notifyOrderMilestoneInChats(order, 'order_completed');
+        }
       }
     }
   }, [effectiveOrders, profile?.uid, ordersLiveSyncedUid, notifyOrderMilestoneInChats]);
+
+  // Automatic 20-day finalization for dispatched orders without customer confirmation:
+  // after 20 full days from shippingDispatchedAtMs, marks the order completed (enforced by
+  // Firestore server clock) and sends an idempotent automatic message asking if the order
+  // was received successfully and inviting the customer to give 1–5 stars.
+  const autoCompleted20dInFlightRef = useRef<Set<string>>(new Set());
+  const autoCompleted20dTriggeredRef = useRef<Set<string>>(new Set());
+  const [autoCompleteClockTick, setAutoCompleteClockTick] = useState<number>(0);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        setAutoCompleteClockTick((t) => t + 1);
+      }
+    }, 15 * 60 * 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    if (!profile?.uid || !isOnline || ordersLiveSyncedUid !== profile.uid) return;
+    const TWENTY_DAYS_MS = 20 * 24 * 60 * 60 * 1000;
+    const nowMs = Date.now();
+
+    for (const order of effectiveOrders) {
+      if (order.status !== 'dispatched') continue;
+      const dispatchedAtMs =
+        typeof order.shippingDispatchedAtMs === 'number' && order.shippingDispatchedAtMs > 0
+          ? order.shippingDispatchedAtMs
+          : 0;
+      if (!dispatchedAtMs || nowMs < dispatchedAtMs + TWENTY_DAYS_MS) continue;
+
+      const isParticipant =
+        order.buyerId === profile.uid ||
+        order.resellerId === profile.uid ||
+        order.factoryIds.includes(profile.uid);
+      if (!isParticipant) continue;
+
+      if (
+        autoCompleted20dInFlightRef.current.has(order.id) ||
+        autoCompleted20dTriggeredRef.current.has(order.id)
+      ) {
+        continue;
+      }
+
+      autoCompleted20dInFlightRef.current.add(order.id);
+      autoCompleted20dTriggeredRef.current.add(order.id);
+
+      void (async () => {
+        try {
+          const completedOk = await markOrderCompletedByParticipant({
+            orderId: order.id,
+            subOrderIds: order.subOrders.map((s) => s.id),
+            actorName: profile.name,
+            autoCompletedAfter20Days: true,
+          });
+          if (completedOk) {
+            await notifyOrderMilestoneInChats(
+              { ...order, status: 'completed' },
+              'auto_completed_20d'
+            );
+          } else {
+            autoCompleted20dTriggeredRef.current.delete(order.id);
+          }
+        } catch {
+          autoCompleted20dTriggeredRef.current.delete(order.id);
+        } finally {
+          autoCompleted20dInFlightRef.current.delete(order.id);
+        }
+      })();
+    }
+  }, [
+    effectiveOrders,
+    profile,
+    isOnline,
+    ordersLiveSyncedUid,
+    autoCompleteClockTick,
+    notifyOrderMilestoneInChats,
+  ]);
 
   // Self-heal any live order whose sub-orders are all confirmed while parent status lagged at pending_inquiry
   useEffect(() => {
@@ -7762,10 +7901,11 @@ export default function App() {
       try {
         await markOrderCompletedByParticipant({
           orderId: order.id,
+          subOrderIds: order.subOrders.map((s) => s.id),
           actorName: profile.name,
         });
         void notifyOrderMilestoneInChats({ ...order, status: 'completed' }, 'order_completed');
-        showToast(`Recebimento do pedido ${order.orderCode} confirmado!`);
+        showToast(`Recebimento do pedido ${order.orderCode} confirmado! Avalie com estrelas.`);
       } catch (err) {
         showToast(
           formatUserFacingFirestoreError(err, 'Não foi possível confirmar o recebimento agora.')
@@ -11495,6 +11635,8 @@ export default function App() {
                     }
                     onSubmitOrderReceiptInChat={handleSubmitOrderReceiptInChat}
                     onConfirmOrderDeliveredInChat={handleConfirmOrderDeliveredInChat}
+                    onRateOrderInChat={handleOpenOrderReviewModal}
+                    reviewedOrderStarsByOrderId={buyerReviewedStarsByOrderId}
                     isPeerBlocked={chatPrefs.blockedUids.includes(selectedPeer.uid)}
                     isChatMuted={chatPrefs.mutedChatIds.includes(
                       getDeterministicChatId(profile.uid, selectedPeer.uid)
@@ -13447,8 +13589,17 @@ export default function App() {
         onPayOrder={(order) => handlePayOrderInChat(order)}
         onRefreshPaymentStatus={handleRefreshOrderPaymentInChat}
         onConfirmDelivered={handleConfirmOrderDeliveredInChat}
+        onRateOrder={handleOpenOrderReviewModal}
+        existingReviewStars={
+          inspectedOrderId ? (buyerReviewedStarsByOrderId.get(inspectedOrderId) ?? null) : null
+        }
         onSubmitFactoryDeliveryDetails={handleSubmitOrderFactoryDeliveryInChat}
         onSubmitShippingReceipt={handleSubmitOrderReceiptInChat}
+      />
+      <StarReviewModal
+        target={chatReviewTarget}
+        onClose={() => setChatReviewTarget(null)}
+        onSubmitReview={handleSubmitCommercialReview}
       />
       <AsaasChargeModal
         isOpen={Boolean(chatOrderModalCharge)}

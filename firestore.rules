@@ -399,7 +399,7 @@ service cloud.firestore {
     function isOrderReadyForShippingProof(data) {
       return data.status in ['confirmed', 'partial_confirmed', 'logistics_sent', 'dispatched']
         && ('asaasChargeStatus' in data)
-        && data.asaasChargeStatus in ['RECEIVED', 'CONFIRMED', 'RECEIVED_IN_CASH', 'PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED', 'Quitado', 'QUITADO', 'PAID']
+        && data.asaasChargeStatus in ['RECEIVED', 'CONFIRMED', 'RECEIVED_IN_CASH', 'PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED', 'PAYMENT_ANTICIPATED', 'Quitado', 'QUITADO', 'PAID']
         && (
           (('deliveryAddress' in data) && data.deliveryAddress is string && data.deliveryAddress.size() >= 8
             && ('volumeMarkingNote' in data) && data.volumeMarkingNote is string && data.volumeMarkingNote.size() >= 2)
@@ -1390,6 +1390,20 @@ service cloud.firestore {
               'status', 'resellerShareReleaseStatus', 'resellerShareReleasedAtMs',
               'resellerShareReleasedByUid', 'orderAgreementHistory', 'updatedAt'
             ])) ||
+          // Action: Automatic finalization 20 days after dispatch without customer confirmation
+          ((existing().buyerId == request.auth.uid
+              || existing().resellerId == request.auth.uid
+              || request.auth.uid in existing().factoryIds)
+            && existing().status == 'dispatched'
+            && ('shippingDispatchedAtMs' in existing())
+            && existing().shippingDispatchedAtMs is number
+            && existing().shippingDispatchedAtMs > 0
+            && request.time.toMillis() >= existing().shippingDispatchedAtMs + 1728000000
+            && incoming().status == 'completed'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'resellerShareReleaseStatus', 'resellerShareReleasedAtMs',
+              'resellerShareReleasedByUid', 'orderAgreementHistory', 'updatedAt'
+            ])) ||
           // Action: Buyer, Reseller, or Participating Manufacturer cancels unpaid order and marks stockRestored atomically
           ((existing().buyerId == request.auth.uid
               || existing().resellerId == request.auth.uid
@@ -1460,6 +1474,15 @@ service cloud.firestore {
             && !isOrderPaidDoc(get(/databases/$(database)/documents/orders/$(existing().parentOrderId)).data)
             && incoming().status == 'cancelled'
             && getAfter(/databases/$(database)/documents/orders/$(existing().parentOrderId)).data.status == 'cancelled'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          // Action: Sync sub-order completion when parent order is completed (buyer confirmation or 20-day auto-completion)
+          ((existing().buyerId == request.auth.uid
+              || existing().resellerId == request.auth.uid
+              || existing().factoryId == request.auth.uid
+              || request.auth.uid in get(/databases/$(database)/documents/orders/$(existing().parentOrderId)).data.factoryIds)
+            && existing().status == 'dispatched'
+            && incoming().status == 'completed'
+            && getAfter(/databases/$(database)/documents/orders/$(existing().parentOrderId)).data.status == 'completed'
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
         );
       allow delete: if false;

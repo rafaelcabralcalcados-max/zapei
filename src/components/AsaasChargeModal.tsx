@@ -136,6 +136,71 @@ export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
     };
   }, [isOpen, data, effectivePixQr, effectivePixCopyPaste]);
 
+  // Lightweight event-driven payment check: when the user returns from their bank app
+  // or Asaas invoice tab while the modal is open and unpaid, sync the order automatically
+  // without background polling intervals (zero battery drain).
+  const lastAutoCheckAtRef = React.useRef<number>(0);
+  useEffect(() => {
+    if (!isOpen || !data?.orderId || !data?.chargeId || data.isLoading) return undefined;
+    const alreadyPaid = isAsaasChargePaid(effectiveStatus);
+    if (alreadyPaid) return undefined;
+
+    let cancelled = false;
+    const runSilentVerify = async () => {
+      if (cancelled) return;
+      const now = Date.now();
+      if (now - lastAutoCheckAtRef.current < 4000) return;
+      lastAutoCheckAtRef.current = now;
+      try {
+        const res = await onVerifyStatus(data.orderId);
+        if (!cancelled && res && res.found) {
+          const nextRaw = res.asaasStatus || res.mappedPaymentStatus;
+          setLiveOverride({
+            asaasStatus: nextRaw,
+            invoiceUrl: res.invoiceUrl || effectiveInvoiceUrl,
+            pixQrCode: res.pixQrCode || effectivePixQr,
+            pixCopyPaste: res.pixCopyPaste || effectivePixCopyPaste,
+          });
+          if (isAsaasChargePaid(nextRaw)) {
+            setStatusFeedback('Pagamento confirmado automaticamente! Pedido atualizado.');
+          }
+        }
+      } catch {
+        // Ignore transient network errors on passive return check
+      }
+    };
+
+    const handleReturnToApp = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void runSilentVerify();
+    };
+
+    const delayedTimer = window.setTimeout(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void runSilentVerify();
+      }
+    }, 9000);
+
+    window.addEventListener('focus', handleReturnToApp);
+    document.addEventListener('visibilitychange', handleReturnToApp);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(delayedTimer);
+      window.removeEventListener('focus', handleReturnToApp);
+      document.removeEventListener('visibilitychange', handleReturnToApp);
+    };
+  }, [
+    isOpen,
+    data?.orderId,
+    data?.chargeId,
+    data?.isLoading,
+    effectiveStatus,
+    effectiveInvoiceUrl,
+    effectivePixQr,
+    effectivePixCopyPaste,
+    onVerifyStatus,
+  ]);
+
   if (!isOpen || !data) return null;
 
   const statusInfo = formatAsaasStatusLabel(effectiveStatus);
