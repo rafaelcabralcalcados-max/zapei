@@ -1393,30 +1393,6 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
           </div>
         )}
 
-        {pendingResellers.length > 0 && (
-          <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
-            <div className="flex items-center gap-2">
-              <Clock className="h-4 w-4 shrink-0 text-amber-600" />
-              <span>
-                <strong>
-                  {pendingResellers.length}{' '}
-                  {pendingResellers.length === 1
-                    ? 'vendedor aguarda sua aprovação'
-                    : 'vendedores aguardam sua aprovação'}
-                </strong>{' '}
-                para vender os produtos da sua fábrica.
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setActiveTab('resellers')}
-              className="shrink-0 rounded-lg bg-amber-600 px-3 py-1.5 font-semibold text-white hover:bg-amber-700"
-            >
-              Analisar solicitações
-            </button>
-          </div>
-        )}
-
         {/* Sub-navigation */}
         <div className="mt-4 flex gap-1.5 overflow-x-auto border-t border-slate-100 pt-3">
           {[
@@ -1459,16 +1435,6 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
               </button>
             );
           })}
-        </div>
-
-        {/* Prominent Top Asaas Wallet ID Configuration */}
-        <div className="mt-4 border-t border-slate-100 pt-4">
-          <WalletIdSplitCard
-            compact
-            currentWalletId={profile.asaasWalletId}
-            onSaveWalletId={onSaveWalletId}
-            roleHint="Receba automaticamente o valor das suas vendas via Split Asaas."
-          />
         </div>
       </div>
 
@@ -3819,14 +3785,6 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
           >
             Salvar Configurações
           </button>
-
-          <div className="border-t border-slate-100 pt-4">
-            <WalletIdSplitCard
-              compact
-              currentWalletId={profile.asaasWalletId}
-              onSaveWalletId={onSaveWalletId}
-            />
-          </div>
         </form>
         <div className="mt-4 max-w-xl">
           <StorefrontProtectionCard
