@@ -2967,39 +2967,32 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
                                     </button>
                                   )}
 
-                                  {canRateFactory && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setReviewTarget({
-                                          orderId: order.id,
-                                          orderCode: order.orderCode,
-                                          subOrderId: sub.id,
-                                          targetUid: sub.factoryId,
-                                          targetName: sub.factoryName,
-                                          targetRole: 'manufacturer',
-                                          reviewerRole: 'reseller',
-                                          existingReview: existingFactoryReview,
-                                        })
-                                      }
-                                      className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
-                                        existingFactoryReview
-                                          ? 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100/70'
-                                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                                      }`}
-                                    >
-                                      <Star
-                                        className={`h-3.5 w-3.5 ${
-                                          existingFactoryReview
-                                            ? 'fill-amber-400 text-amber-500'
-                                            : 'text-amber-500'
-                                        }`}
-                                      />
-                                      {existingFactoryReview
-                                        ? `Avaliado: ${existingFactoryReview.stars}★`
-                                        : 'Avaliar Fabricante'}
-                                    </button>
-                                  )}
+                                  {canRateFactory &&
+                                    (existingFactoryReview ? (
+                                      <span className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800">
+                                        <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-500" />
+                                        Avaliado: {existingFactoryReview.stars} ★
+                                      </span>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setReviewTarget({
+                                            orderId: order.id,
+                                            orderCode: order.orderCode,
+                                            subOrderId: sub.id,
+                                            targetUid: sub.factoryId,
+                                            targetName: sub.factoryName,
+                                            targetRole: 'manufacturer',
+                                            reviewerRole: 'reseller',
+                                          })
+                                        }
+                                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition hover:bg-slate-50"
+                                      >
+                                        <Star className="h-3.5 w-3.5 text-amber-500" />
+                                        Avaliar Fabricante
+                                      </button>
+                                    ))}
 
                                   {canReportFactory && (
                                     <button

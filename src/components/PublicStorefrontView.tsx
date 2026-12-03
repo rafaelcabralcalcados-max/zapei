@@ -2775,12 +2775,19 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                         const sellerRole: TargetCommercialRole = isDirectManufacturerSale
                           ? 'manufacturer'
                           : 'reseller';
-                        const existingReview = writtenReviews.find(
-                          (r) =>
-                            r.orderId === order.id &&
-                            r.targetUid === order.resellerId &&
-                            r.targetRole === sellerRole
-                        );
+                        const existingReview =
+                          writtenReviews.find(
+                            (r) =>
+                              r.orderId === order.id &&
+                              r.targetUid === order.resellerId &&
+                              r.targetRole === sellerRole
+                          ) ||
+                          writtenReviews.find(
+                            (r) =>
+                              r.orderId === order.id &&
+                              (r.targetUid === order.resellerId ||
+                                order.factoryIds.includes(r.targetUid))
+                          );
 
                         if (!canConfirmDelivered && !canReviewOrder && !canReportOrder && !onOpenHelp) {
                           return null;
@@ -2822,40 +2829,33 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                                 </button>
                               )}
 
-                              {canReviewOrder && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setReviewTarget({
-                                      orderId: order.id,
-                                      orderCode: order.orderCode,
-                                      subOrderId: order.subOrders[0]?.id,
-                                      targetUid: order.resellerId,
-                                      targetName: order.storefrontName || owner.storefrontName || owner.displayName,
-                                      targetRole: sellerRole,
-                                      reviewerRole: 'buyer',
-                                      canAlsoConfirmDelivery: order.status !== 'completed',
-                                      existingReview,
-                                    })
-                                  }
-                                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
-                                    existingReview
-                                      ? 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100/70'
-                                      : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
-                                  }`}
-                                >
-                                  <Star
-                                    className={`h-3.5 w-3.5 ${
-                                      existingReview
-                                        ? 'fill-amber-400 text-amber-500'
-                                        : 'text-amber-500'
-                                    }`}
-                                  />
-                                  {existingReview
-                                    ? `Sua avaliação: ${existingReview.stars}★`
-                                    : 'Avaliar (Estrelas)'}
-                                </button>
-                              )}
+                              {canReviewOrder &&
+                                (existingReview ? (
+                                  <span className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800">
+                                    <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-500" />
+                                    Avaliado: {existingReview.stars} ★
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setReviewTarget({
+                                        orderId: order.id,
+                                        orderCode: order.orderCode,
+                                        subOrderId: order.subOrders[0]?.id,
+                                        targetUid: order.resellerId,
+                                        targetName: order.storefrontName || owner.storefrontName || owner.displayName,
+                                        targetRole: sellerRole,
+                                        reviewerRole: 'buyer',
+                                        canAlsoConfirmDelivery: order.status !== 'completed',
+                                      })
+                                    }
+                                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-left text-xs font-semibold text-slate-800 transition hover:bg-slate-50"
+                                  >
+                                    <Star className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                                    <span>O quanto está satisfeito com o atendimento?</span>
+                                  </button>
+                                ))}
 
                               {canReportOrder && (
                                 <button

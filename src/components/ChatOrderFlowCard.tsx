@@ -1921,28 +1921,31 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
                     {order &&
                       isBuyer &&
                       (isCompleted || isCustomerDispatchedOrDone) &&
-                      onRateOrder && (
-                        <button
-                          type="button"
-                          onClick={() => onRateOrder(order)}
-                          className={`inline-flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-lg px-3 text-[11px] font-bold transition ${
-                            existingReviewStars
-                              ? 'border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
-                              : isCompleted
+                      (existingReviewStars ? (
+                        <div className="inline-flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50/90 px-3 text-[11px] font-bold text-amber-900">
+                          <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-500" />
+                          <span>Avaliado com {existingReviewStars} ★</span>
+                        </div>
+                      ) : (
+                        onRateOrder && (
+                          <button
+                            type="button"
+                            onClick={() => onRateOrder(order)}
+                            className={`inline-flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-center text-[11px] font-bold leading-tight transition ${
+                              isCompleted
                                 ? 'bg-amber-500 text-white shadow-xs hover:bg-amber-600'
                                 : 'border border-amber-300 bg-white text-amber-800 hover:bg-amber-50'
-                          }`}
-                        >
-                          <Star
-                            className={`h-3.5 w-3.5 ${
-                              existingReviewStars || isCompleted ? 'fill-current' : ''
                             }`}
-                          />
-                          {existingReviewStars
-                            ? `Avaliado com ${existingReviewStars} ★ · Editar estrelas`
-                            : 'Dar estrelas ao pedido (1 a 5 ★)'}
-                        </button>
-                      )}
+                          >
+                            <Star
+                              className={`h-3.5 w-3.5 shrink-0 ${
+                                isCompleted ? 'fill-current' : ''
+                              }`}
+                            />
+                            <span>O quanto está satisfeito com o atendimento?</span>
+                          </button>
+                        )
+                      ))}
                   </div>
                 );
               })()

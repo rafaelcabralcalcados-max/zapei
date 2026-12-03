@@ -156,7 +156,7 @@ export const StarReviewModal: React.FC<StarReviewModalProps> = ({
         <form onSubmit={handleSubmit} className="mt-4 space-y-4">
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-center">
             <p className="text-xs font-semibold text-slate-700">
-              Como foi a entrega e o atendimento deste {roleLabel.toLowerCase()}?
+              O quanto está satisfeito com o atendimento e a entrega deste {roleLabel.toLowerCase()}?
             </p>
             <div className="mt-3 flex items-center justify-center gap-2">
               {([1, 2, 3, 4, 5] as const).map((val) => {

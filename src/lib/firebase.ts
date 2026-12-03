@@ -7251,7 +7251,7 @@ export function subscribeReviewsForTarget(
 export function subscribeMyWrittenReviews(
   reviewerUid: string,
   callback: (reviews: CommercialReview[]) => void,
-  limitCount = 30
+  limitCount = 100
 ): () => void {
   if (!reviewerUid) {
     callback([]);

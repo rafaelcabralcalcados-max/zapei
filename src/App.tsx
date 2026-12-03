@@ -2355,22 +2355,90 @@ export default function App() {
     );
   }, [authUid, profileUid, deviceAuthState, activeTab]);
 
-  // Reviews listeners: attached ONLY when viewing Commercial Hub or a storefront overlay
+  const hasRateableOrCompletedOrder = useMemo(
+    () =>
+      orders.some(
+        (o) =>
+          o.status === 'dispatched' ||
+          o.status === 'completed' ||
+          Boolean(o.shippingReceiptUrl?.trim()) ||
+          Boolean(o.factoryShippingReceiptUrl?.trim()) ||
+          o.subOrders.some((s) => s.status === 'dispatched' || s.status === 'completed')
+      ) ||
+      olderOrders.some(
+        (o) => o.status === 'dispatched' || o.status === 'completed'
+      ) ||
+      Object.values(localDeliveryOrders).some((ov) =>
+        Boolean(ov.customerDispatched || ov.customerCompleted || ov.shippingReceiptUrl)
+      ),
+    [orders, olderOrders, localDeliveryOrders]
+  );
+
+  // Hydrate cached written reviews immediately per authenticated user
+  useEffect(() => {
+    if (!authUid || !profileUid || deviceAuthState !== 'authorized') {
+      setWrittenReviews([]);
+      return;
+    }
+    try {
+      const raw = localStorage.getItem(`chatfi_written_reviews_v1_${authUid}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          setWrittenReviews(parsed as CommercialReview[]);
+        }
+      }
+    } catch {
+      // ignore localStorage read errors
+    }
+  }, [authUid, profileUid, deviceAuthState]);
+
+  // My written reviews listener: active in Commercial Hub, Storefront, or whenever user has dispatched/completed orders in Chats/Details
   useEffect(() => {
     if (
       !authUid ||
       !profileUid ||
       deviceAuthState !== 'authorized' ||
-      (activeTab !== 'commercial' && !activeStorefrontOwner)
+      (activeTab !== 'commercial' &&
+        !activeStorefrontOwner &&
+        !hasRateableOrCompletedOrder &&
+        !inspectedOrderId)
     ) {
       return undefined;
     }
-    const u1 = subscribeMyWrittenReviews(authUid, setWrittenReviews);
-    const u2 = subscribeReviewsForTarget(authUid, setReceivedReviews);
-    return () => {
-      u1();
-      u2();
-    };
+    return subscribeMyWrittenReviews(
+      authUid,
+      (list) => {
+        setWrittenReviews(list);
+        try {
+          localStorage.setItem(`chatfi_written_reviews_v1_${authUid}`, JSON.stringify(list));
+        } catch {
+          // ignore localStorage quota errors
+        }
+      },
+      100
+    );
+  }, [
+    authUid,
+    profileUid,
+    deviceAuthState,
+    activeTab,
+    activeStorefrontOwner,
+    hasRateableOrCompletedOrder,
+    inspectedOrderId,
+  ]);
+
+  // Received reviews listener: attached ONLY when viewing Commercial Hub or own storefront overlay
+  useEffect(() => {
+    if (
+      !authUid ||
+      !profileUid ||
+      deviceAuthState !== 'authorized' ||
+      (activeTab !== 'commercial' && activeStorefrontOwner?.uid !== authUid)
+    ) {
+      return undefined;
+    }
+    return subscribeReviewsForTarget(authUid, setReceivedReviews);
   }, [authUid, profileUid, deviceAuthState, activeTab, activeStorefrontOwner]);
 
   // Support tickets listener: attached ONLY when viewing Settings or Help Center modal
@@ -6625,10 +6693,53 @@ export default function App() {
       confirmDeliveryToo?: boolean;
     }) => {
       if (!profile) return;
-      await submitCommercialReview({
+      const res = await submitCommercialReview({
         ...params,
         reviewerId: profile.uid,
         reviewerName: profile.name,
+      });
+      const nowLabel = new Date().toLocaleString('pt-BR', {
+        dateStyle: 'short',
+        timeStyle: 'short',
+      });
+      const optimisticReview: CommercialReview = {
+        id: res.reviewId,
+        orderId: params.orderId,
+        orderCode: params.orderCode,
+        subOrderId: params.subOrderId,
+        reviewerId: profile.uid,
+        reviewerName: profile.name,
+        reviewerRole: params.reviewerRole,
+        targetUid: params.targetUid,
+        targetName: params.targetName,
+        targetRole: params.targetRole,
+        stars: params.stars,
+        comment: params.comment.trim(),
+        createdAt: nowLabel,
+        updatedAt: nowLabel,
+        createdAtMs: Date.now(),
+      };
+      setWrittenReviews((prev) => {
+        const filtered = prev.filter(
+          (r) =>
+            r.id !== optimisticReview.id &&
+            !(
+              r.orderId === optimisticReview.orderId &&
+              r.reviewerId === optimisticReview.reviewerId &&
+              r.targetUid === optimisticReview.targetUid &&
+              r.targetRole === optimisticReview.targetRole
+            )
+        );
+        const next = [optimisticReview, ...filtered];
+        try {
+          localStorage.setItem(
+            `chatfi_written_reviews_v1_${profile.uid}`,
+            JSON.stringify(next)
+          );
+        } catch {
+          // ignore localStorage quota errors
+        }
+        return next;
       });
       if (params.confirmDeliveryToo && params.reviewerRole === 'buyer') {
         const orderObj = effectiveOrders.find((o) => o.id === params.orderId);
@@ -6670,6 +6781,11 @@ export default function App() {
   const handleOpenOrderReviewModal = useCallback(
     (order: MixedOrder) => {
       if (!profile || order.buyerId !== profile.uid) return;
+      const alreadyRatedStars = buyerReviewedStarsByOrderId.get(order.id);
+      if (alreadyRatedStars) {
+        showToast(`Você já avaliou este pedido com ${alreadyRatedStars} ★.`);
+        return;
+      }
       const targetUid = order.resellerId || order.factoryIds[0] || '';
       if (!targetUid || targetUid === profile.uid) return;
       const isDirectManufacturer =
@@ -6702,7 +6818,7 @@ export default function App() {
         existingReview,
       });
     },
-    [profile, directoryByUid, writtenReviews]
+    [profile, directoryByUid, writtenReviews, buyerReviewedStarsByOrderId, showToast]
   );
 
   const handleSubmitDeliveryReport = useCallback(

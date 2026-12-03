@@ -171,7 +171,7 @@ export const FAQ_BY_PROFILE: Record<FaqProfileTab, SupportFaqItem[]> = {
         'Assim que um pedido é despachado ou concluído, você pode dar de 1 a 5 estrelas e comentar sua experiência. Se houver descumprimento no envio ou má-fé na entrega, use "Registrar ocorrência na entrega" vinculado ao pedido para análise do suporte.',
       steps: [
         'Abra Meus Pedidos dentro da vitrine da loja e localize o pedido.',
-        'Toque em "Avaliar Loja (Estrelas)" após o despacho ou confirmação de recebimento.',
+        'Toque em "O quanto está satisfeito com o atendimento?" após o despacho ou confirmação de recebimento.',
         'Em caso de não entrega, toque em "Registrar ocorrência na entrega" para acionar a análise vinculada ao pedido.',
       ],
     },

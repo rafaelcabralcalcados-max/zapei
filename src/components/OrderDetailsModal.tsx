@@ -1886,28 +1886,31 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                     </p>
                   )}
 
-                  {isBuyer && (isCompleted || isCustomerDispatched) && onRateOrder && (
-                    <button
-                      type="button"
-                      onClick={() => onRateOrder(order)}
-                      className={`inline-flex w-full items-center justify-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs font-bold transition ${
-                        existingReviewStars
-                          ? 'border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
-                          : isCompleted
-                            ? 'bg-amber-500 text-white shadow-sm hover:bg-amber-600'
-                            : 'border border-amber-300 bg-white text-amber-800 hover:bg-amber-50'
-                      }`}
-                    >
-                      <Star
-                        className={`h-4 w-4 ${
-                          existingReviewStars || isCompleted ? 'fill-current' : ''
-                        }`}
-                      />
-                      {existingReviewStars
-                        ? `Sua avaliação: ${existingReviewStars} ★ · Editar estrelas`
-                        : 'Dar estrelas ao pedido (1 a 5 ★)'}
-                    </button>
-                  )}
+                  {isBuyer &&
+                    (isCompleted || isCustomerDispatched) &&
+                    (existingReviewStars ? (
+                      <div className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50/90 px-3.5 py-2.5 text-xs font-bold text-amber-900">
+                        <Star className="h-4 w-4 fill-amber-400 text-amber-500" />
+                        <span>Avaliação enviada: {existingReviewStars} ★</span>
+                      </div>
+                    ) : (
+                      onRateOrder && (
+                        <button
+                          type="button"
+                          onClick={() => onRateOrder(order)}
+                          className={`inline-flex w-full items-center justify-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs font-bold transition ${
+                            isCompleted
+                              ? 'bg-amber-500 text-white shadow-sm hover:bg-amber-600'
+                              : 'border border-amber-300 bg-white text-amber-800 hover:bg-amber-50'
+                          }`}
+                        >
+                          <Star
+                            className={`h-4 w-4 shrink-0 ${isCompleted ? 'fill-current' : ''}`}
+                          />
+                          <span>O quanto está satisfeito com o atendimento?</span>
+                        </button>
+                      )
+                    ))}
                 </div>
               ) : (
                 <div className="flex items-start gap-2 rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2 text-xs text-slate-600">
