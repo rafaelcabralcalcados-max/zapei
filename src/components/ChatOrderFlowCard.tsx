@@ -225,19 +225,39 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
 
   const stockConfirmed = isOrderStockConfirmed(order);
   const paid = isOrderPaidStatus(order);
+  const subLogisticsAddr = (
+    order?.subOrders.find((s) => s.logisticsAddress?.trim())?.logisticsAddress || ''
+  ).trim();
+  const subLogisticsCompany = (
+    order?.subOrders.find((s) => s.logisticsCompany?.trim())?.logisticsCompany || ''
+  ).trim();
   const savedAddress = (
     order?.deliveryAddress ||
-    order?.subOrders.find((s) => s.logisticsAddress)?.logisticsAddress ||
+    subLogisticsAddr ||
     ''
   ).trim();
-  const savedVolumeNote = (order?.volumeMarkingNote || '').trim();
+  const savedVolumeNote = (
+    order?.volumeMarkingNote ||
+    (subLogisticsAddr.length >= 8 ? subLogisticsCompany : '') ||
+    ''
+  ).trim();
   const hasDeliveryAddress = savedAddress.length >= 8;
-  const hasVolumeNote = savedVolumeNote.length >= 2;
+  const hasVolumeNote = savedVolumeNote.length >= 2 || subLogisticsAddr.length >= 8;
 
-  const savedFactoryAddress = (order?.factoryDeliveryAddress || '').trim();
-  const savedFactoryVolumeNote = (order?.factoryVolumeMarkingNote || '').trim();
+  const savedFactoryAddress = (
+    order?.factoryDeliveryAddress ||
+    (order?.factoryDeliveryMode === 'customer_address' ? savedAddress : '') ||
+    subLogisticsAddr ||
+    ''
+  ).trim();
+  const savedFactoryVolumeNote = (
+    order?.factoryVolumeMarkingNote ||
+    (order?.factoryDeliveryMode === 'customer_address' ? savedVolumeNote : '') ||
+    (subLogisticsAddr.length >= 8 ? subLogisticsCompany : '') ||
+    ''
+  ).trim();
   const hasFactoryAddress = savedFactoryAddress.length >= 8;
-  const hasFactoryVolumeNote = savedFactoryVolumeNote.length >= 2;
+  const hasFactoryVolumeNote = savedFactoryVolumeNote.length >= 2 || subLogisticsAddr.length >= 8;
 
   // For partner-reseller orders, the Advertiser sees ONLY factoryDeliveryAddress (Reseller's address by default, or customer's if Reseller explicitly chose so)
   const useFactoryRouting = hasPartnerFactory && (isFactoryOnly || isResellerOnlyPartnerOrder);
@@ -416,14 +436,30 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
     ordersSynced
   );
 
+  const buildProofBlockMessage = () => {
+    const missing: string[] = [];
+    if (!stockConfirmed) missing.push('confirmação de estoque');
+    if (!paid) missing.push('confirmação de pagamento');
+    if (!effectiveRequiredAddressReady) {
+      missing.push(
+        useFactoryRouting
+          ? 'endereço para despacho definido pelo revendedor'
+          : 'endereço de entrega'
+      );
+    }
+    if (!effectiveRequiredVolumeReady) missing.push('observação dos volumes');
+    if (missing.length === 0) {
+      return 'Comprovante já enviado ou pedido finalizado.';
+    }
+    return `Envio da imagem bloqueado — falta: ${missing.join(', ')}.`;
+  };
+
   const handlePickReceiptFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
     if (!canUploadShippingProof) {
-      onNotify?.(
-        'Envio da imagem bloqueado: conclua confirmação de estoque, pagamento, endereço e observação dos volumes primeiro.'
-      );
+      onNotify?.(buildProofBlockMessage());
       return;
     }
     if (file.type && !file.type.startsWith('image/')) {
@@ -558,9 +594,7 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
   const handleSaveShippingReceipt = async () => {
     if (!order || !onSubmitShippingReceipt || submittingReceipt) return;
     if (!canUploadShippingProof) {
-      onNotify?.(
-        'Bloqueado: só é possível enviar a imagem de envio após estoque confirmado, pagamento realizado, endereço e observação dos volumes.'
-      );
+      onNotify?.(buildProofBlockMessage());
       return;
     }
     if (!receiptPreviewUrl) {

@@ -397,15 +397,12 @@ service cloud.firestore {
     }
 
     function isOrderReadyForShippingProof(data) {
-      return data.status in ['confirmed', 'partial_confirmed', 'logistics_sent', 'dispatched']
-        && ('asaasChargeStatus' in data)
-        && data.asaasChargeStatus in ['RECEIVED', 'CONFIRMED', 'RECEIVED_IN_CASH', 'PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED', 'PAYMENT_ANTICIPATED', 'Quitado', 'QUITADO', 'PAID']
+      return !(data.status in ['cancelled', 'completed'])
+        && isOrderPaidDoc(data)
         && (
-          (('deliveryAddress' in data) && data.deliveryAddress is string && data.deliveryAddress.size() >= 8
-            && ('volumeMarkingNote' in data) && data.volumeMarkingNote is string && data.volumeMarkingNote.size() >= 2)
+          (('deliveryAddress' in data) && data.deliveryAddress is string && data.deliveryAddress.size() >= 8)
           ||
-          (('factoryDeliveryAddress' in data) && data.factoryDeliveryAddress is string && data.factoryDeliveryAddress.size() >= 8
-            && ('factoryVolumeMarkingNote' in data) && data.factoryVolumeMarkingNote is string && data.factoryVolumeMarkingNote.size() >= 2)
+          (('factoryDeliveryAddress' in data) && data.factoryDeliveryAddress is string && data.factoryDeliveryAddress.size() >= 8)
         );
     }
 

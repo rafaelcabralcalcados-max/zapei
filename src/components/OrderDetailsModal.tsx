@@ -170,16 +170,34 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
   const paid = isOrderPaid(order);
   const asaasStatusInfo = formatAsaasStatusLabel(order.asaasChargeStatus);
 
-  const savedAddress = order.deliveryAddress?.trim() || '';
-  const savedVolumeNote = order.volumeMarkingNote?.trim() || '';
-  const hasSavedAddress = savedAddress.length >= 8;
-  const hasDeliveryInfo = hasSavedAddress && savedVolumeNote.length >= 2;
+  const subLogisticsAddr =
+    visibleSubOrders.find((s) => s.logisticsAddress?.trim())?.logisticsAddress?.trim() || '';
+  const subLogisticsCompany =
+    visibleSubOrders.find((s) => s.logisticsCompany?.trim())?.logisticsCompany?.trim() || '';
 
-  const savedFactoryAddress = order.factoryDeliveryAddress?.trim() || '';
-  const savedFactoryVolumeNote = order.factoryVolumeMarkingNote?.trim() || '';
+  const savedAddress = (order.deliveryAddress?.trim() || subLogisticsAddr).trim();
+  const savedVolumeNote = (
+    order.volumeMarkingNote?.trim() ||
+    (subLogisticsAddr.length >= 8 ? subLogisticsCompany : '')
+  ).trim();
+  const hasSavedAddress = savedAddress.length >= 8;
+  const hasDeliveryInfo =
+    hasSavedAddress && (savedVolumeNote.length >= 2 || subLogisticsAddr.length >= 8);
+
+  const savedFactoryAddress = (
+    order.factoryDeliveryAddress?.trim() ||
+    (order.factoryDeliveryMode === 'customer_address' ? savedAddress : '') ||
+    subLogisticsAddr
+  ).trim();
+  const savedFactoryVolumeNote = (
+    order.factoryVolumeMarkingNote?.trim() ||
+    (order.factoryDeliveryMode === 'customer_address' ? savedVolumeNote : '') ||
+    (subLogisticsAddr.length >= 8 ? subLogisticsCompany : '')
+  ).trim();
   const hasSavedFactoryAddress = savedFactoryAddress.length >= 8;
   const hasFactoryDeliveryInfo =
-    hasSavedFactoryAddress && savedFactoryVolumeNote.length >= 2;
+    hasSavedFactoryAddress &&
+    (savedFactoryVolumeNote.length >= 2 || subLogisticsAddr.length >= 8);
   const effectiveDeliveryReady =
     hasPartnerFactory && isFactoryOnly
       ? hasFactoryDeliveryInfo
