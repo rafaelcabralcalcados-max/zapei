@@ -445,6 +445,15 @@ export function subscribeFirebaseAuth(callback: (user: User | null) => void): ()
   return onAuthStateChanged(auth, callback);
 }
 
+function formatTimestampClock(ts: Timestamp | undefined): string {
+  if (!ts || typeof ts.toDate !== 'function') return '';
+  const d = ts.toDate();
+  return `${d.getHours().toString().padStart(2, '0')}:${d
+    .getMinutes()
+    .toString()
+    .padStart(2, '0')}`;
+}
+
 function formatTimestampShort(ts: Timestamp | undefined): string {
   if (!ts || typeof ts.toDate !== 'function') return '';
   const d = ts.toDate();
@@ -2163,7 +2172,7 @@ function parseChatMessageSnap(
       senderName: String(d.senderName || ''),
       type: (d.type as ChatMessage['type']) ?? 'text',
       text: String(d.text || ''),
-      timestamp: formatTimestampShort(d.createdAt as Timestamp | undefined) || 'Agora',
+      timestamp: formatTimestampClock(d.createdAt as Timestamp | undefined) || 'Agora',
       createdAtMs: ms,
       mediaUrl: d.mediaUrl ? String(d.mediaUrl) : undefined,
       audioDuration: d.audioDuration ? String(d.audioDuration) : undefined,

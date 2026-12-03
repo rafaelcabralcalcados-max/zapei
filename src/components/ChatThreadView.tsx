@@ -168,6 +168,18 @@ function formatMessageShortDate(ms: number): string {
   return `${dd}/${mm}/${yyyy}`;
 }
 
+function formatMessageClockTime(ms: number | undefined, fallback?: string): string {
+  const cleanFallback = (fallback || '').trim();
+  if (/^\d{1,2}:\d{2}$/.test(cleanFallback)) {
+    return cleanFallback;
+  }
+  if (typeof ms === 'number' && Number.isFinite(ms) && ms > 0) {
+    const d = new Date(ms);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+  return cleanFallback || 'Agora';
+}
+
 function formatChatDaySeparatorLabel(ms: number, nowMs: number): string {
   const msgDate = new Date(ms);
   const nowDate = new Date(nowMs);
@@ -4983,6 +4995,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
               ? formatChatDaySeparatorLabel(msgMs, presenceNowMs)
               : '';
             const msgDateLabel = formatMessageShortDate(msgMs);
+            const msgTimeLabel = formatMessageClockTime(msg.createdAtMs, msg.timestamp);
 
             const isSelected = selectionMode && selectedMsgIds.has(msg.id);
             const isDeletedForAll = Boolean(msg.deletedForAll);
@@ -6037,7 +6050,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                       </span>
                     )}
                     <span className="font-mono tabular-nums whitespace-nowrap">
-                      {msgDateLabel} {msg.timestamp}
+                      {msgDateLabel} {msgTimeLabel}
                     </span>
                     {isMine &&
                       (msg.deliveryStatus === 'pending' || msg.deliveryStatus === 'sending' ? (
@@ -6865,7 +6878,10 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                 </p>
                 <p className="text-[11px] text-white/70">
                   {typeof lightboxMsg.createdAtMs === 'number'
-                    ? `${formatMessageShortDate(lightboxMsg.createdAtMs)} ${lightboxMsg.timestamp}`
+                    ? `${formatMessageShortDate(lightboxMsg.createdAtMs)} ${formatMessageClockTime(
+                        lightboxMsg.createdAtMs,
+                        lightboxMsg.timestamp
+                      )}`
                     : lightboxMsg.timestamp}
                 </p>
               </div>

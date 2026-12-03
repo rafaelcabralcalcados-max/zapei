@@ -89,6 +89,17 @@ export function formatShortTimePt(ms: number): string {
     .padStart(2, '0')}`;
 }
 
+function normalizeMessageClockLabel(label: string | undefined, createdAtMs?: number): string {
+  const trimmed = (label || '').trim();
+  if (/^\d{1,2}:\d{2}$/.test(trimmed)) {
+    return trimmed;
+  }
+  if (typeof createdAtMs === 'number' && Number.isFinite(createdAtMs) && createdAtMs > 0) {
+    return formatShortTimePt(createdAtMs);
+  }
+  return trimmed || 'Agora';
+}
+
 function getThreadsMap(ownerUid: string): Map<string, StoredLocalThread> {
   let map = threadsCacheByOwner.get(ownerUid);
   if (!map) {
@@ -213,8 +224,11 @@ export async function loadLocalChatMessages(
       }
     });
     for (const r of records) {
+      const normalizedTs = normalizeMessageClockLabel(r.timestamp, r.createdAtMs);
+      const cleanRecord =
+        normalizedTs !== r.timestamp ? { ...r, timestamp: normalizedTs } : r;
       if (!map.has(r.id)) {
-        map.set(r.id, r);
+        map.set(r.id, cleanRecord);
       }
     }
   }
@@ -356,13 +370,17 @@ export async function upsertLocalChatMessagesBatch(
     const chatMap = getMessagesMap(ownerUid, message.chatId);
     const existingMsg = chatMap.get(message.id);
 
+    const resolvedCreatedAtMs = existingMsg?.createdAtMs || createdAtMs || Date.now();
     const mergedMsg: StoredLocalMessage = {
       ...(existingMsg || {}),
       ...message,
       storageKey: `${ownerUid}::${message.id}`,
       ownerUid,
-      createdAtMs: existingMsg?.createdAtMs || createdAtMs || Date.now(),
-      timestamp: message.timestamp || existingMsg?.timestamp || formatShortTimePt(createdAtMs),
+      createdAtMs: resolvedCreatedAtMs,
+      timestamp: normalizeMessageClockLabel(
+        message.timestamp || existingMsg?.timestamp,
+        resolvedCreatedAtMs
+      ),
       // Keep mediaDelivered=true sticky once confirmed
       mediaDelivered: existingMsg?.mediaDelivered === true ? true : message.mediaDelivered,
       // Prefer highest deliveryStatus rank
