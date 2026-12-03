@@ -1445,7 +1445,8 @@ service cloud.firestore {
             ])) ||
           // Action: Buyer confirms delivery on a dispatched order
           (existing().buyerId == request.auth.uid
-            && existing().status == 'dispatched'
+            && (existing().status == 'dispatched'
+              || (('shippingReceiptUrl' in existing()) && existing().shippingReceiptUrl is string && existing().shippingReceiptUrl.size() > 0))
             && incoming().status == 'completed'
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'resellerShareReleaseStatus', 'resellerShareReleasedAtMs',
@@ -1546,7 +1547,7 @@ service cloud.firestore {
               || existing().resellerId == request.auth.uid
               || existing().factoryId == request.auth.uid
               || request.auth.uid in get(/databases/$(database)/documents/orders/$(existing().parentOrderId)).data.factoryIds)
-            && existing().status == 'dispatched'
+            && existing().status in ['logistics_sent', 'dispatched']
             && incoming().status == 'completed'
             && getAfter(/databases/$(database)/documents/orders/$(existing().parentOrderId)).data.status == 'completed'
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))

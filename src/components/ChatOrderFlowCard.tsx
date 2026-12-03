@@ -1864,6 +1864,16 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
                       isCustomerDispatchedOrDone &&
                       !isCompleted &&
                       isBuyer &&
+                      existingReviewStars && (
+                        <div className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[10px] leading-snug text-amber-900">
+                          Você já avaliou com <strong>{existingReviewStars} ★</strong>, mas este pedido ainda aparece como <strong>Em trânsito</strong> porque falta tocar em <strong>Confirmar recebimento</strong> abaixo.
+                        </div>
+                      )}
+
+                    {order &&
+                      isCustomerDispatchedOrDone &&
+                      !isCompleted &&
+                      isBuyer &&
                       onConfirmDelivered && (
                         <button
                           type="button"
@@ -1889,7 +1899,7 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
 
                     {order && isBuyer && isCustomerDispatchedOrDone && !isCompleted && (
                       <p className="text-[10px] leading-snug text-slate-500">
-                        Se não houver confirmação ou contestação em até 20 dias após o envio, o pedido será finalizado automaticamente para avaliação.
+                        O pedido segue em &ldquo;Em trânsito&rdquo; até você confirmar o recebimento acima (ou será finalizado automaticamente após 20 dias do envio).
                       </p>
                     )}
 

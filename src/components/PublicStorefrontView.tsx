@@ -2821,6 +2821,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                                       targetName: order.storefrontName || owner.storefrontName || owner.displayName,
                                       targetRole: sellerRole,
                                       reviewerRole: 'buyer',
+                                      canAlsoConfirmDelivery: order.status !== 'completed',
                                       existingReview,
                                     })
                                   }
@@ -3405,7 +3406,9 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
           onSubmitReview={async (params) => {
             await onSubmitReview(params);
             setOrderNotice(
-              `Avaliação de ${params.stars} estrela(s) registrada para ${params.targetName}.`
+              params.confirmDeliveryToo
+                ? `Avaliação de ${params.stars} estrela(s) registrada e recebimento do pedido ${params.orderCode} confirmado!`
+                : `Avaliação de ${params.stars} estrela(s) registrada para ${params.targetName}.`
             );
           }}
         />

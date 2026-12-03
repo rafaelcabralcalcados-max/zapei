@@ -525,6 +525,7 @@ async function fetchSubscriptionsFromFirestore(
 // --- Authenticated Express Request Helper ---
 interface AuthenticatedRequest extends Request {
   verifiedUid?: string;
+  verifiedEmail?: string;
   idToken?: string;
 }
 
@@ -542,6 +543,8 @@ async function requireFirebaseAuth(
   try {
     const decoded = await adminAuth.verifyIdToken(idToken);
     req.verifiedUid = decoded.uid;
+    req.verifiedEmail =
+      typeof decoded.email === 'string' ? decoded.email.trim().toLowerCase() : undefined;
     req.idToken = idToken;
     next();
   } catch (err) {
@@ -2472,6 +2475,12 @@ async function startServer(): Promise<void> {
     shippingReceiptUrl?: string;
     shippingDispatchedAtMs?: number;
     customerDispatched?: boolean;
+    customerCompleted?: boolean;
+    completedAtMs?: number;
+    completedByUid?: string;
+    resellerShareReleaseStatus?: string;
+    resellerShareReleasedAtMs?: number;
+    resellerShareReleasedByUid?: string;
     submittedByUid: string;
     syncedToFirestore: boolean;
   }
@@ -5869,21 +5878,319 @@ async function startServer(): Promise<void> {
     }
   );
 
+  app.post(
+    '/api/orders/:orderId/confirm-delivery',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const actorUid = req.verifiedUid!;
+      const actorEmail = (req.verifiedEmail || '').trim().toLowerCase();
+      const idToken = req.idToken!;
+      const orderId = String(req.params.orderId || '').trim();
+      if (!VALID_UID_REGEX.test(orderId)) {
+        res.status(400).json({ error: 'ID de pedido inválido.' });
+        return;
+      }
+
+      const body = (req.body || {}) as {
+        actorName?: unknown;
+        subOrderIds?: unknown;
+        autoCompletedAfter20Days?: unknown;
+      };
+      const isAuto20Days = body.autoCompletedAfter20Days === true;
+      const isAdminEmailActor =
+        actorEmail === 'rafaelcabraldeoli@gmail.com' ||
+        actorEmail === 'suporte.chatfi@gmail.com';
+
+      const orderMeta = await firestoreRestGetDocWithMeta('orders', orderId, idToken);
+      if (!orderMeta) {
+        res.status(404).json({ error: 'Pedido não encontrado.' });
+        return;
+      }
+
+      const orderData = orderMeta.data;
+      const buyerId = String(orderData.buyerId || '');
+      const resellerId = String(orderData.resellerId || '');
+      const factoryIds = Array.isArray(orderData.factoryIds)
+        ? orderData.factoryIds.map((id) => String(id || '')).filter(Boolean)
+        : [];
+      const hasPartnerFactory = factoryIds.some((fid) => fid && fid !== resellerId);
+      const isParticipant =
+        buyerId === actorUid ||
+        resellerId === actorUid ||
+        factoryIds.includes(actorUid);
+
+      if (buyerId !== actorUid && !(isAuto20Days && isParticipant) && !isAdminEmailActor) {
+        res.status(403).json({
+          error: 'Somente o comprador pode confirmar o recebimento do pedido.',
+        });
+        return;
+      }
+
+      const currentStatus = String(orderData.status || 'pending_inquiry');
+      if (currentStatus === 'cancelled') {
+        res.status(400).json({ error: 'Pedidos cancelados não podem ser confirmados.' });
+        return;
+      }
+
+      const existingRec = asaasLedger.deliveryByOrderId[orderId];
+      const dispatchedAtMs = Number(
+        orderData.shippingDispatchedAtMs ||
+          existingRec?.shippingDispatchedAtMs ||
+          0
+      );
+      const isCustomerDispatched =
+        currentStatus === 'dispatched' ||
+        currentStatus === 'completed' ||
+        Boolean(String(orderData.shippingReceiptUrl || '').trim()) ||
+        Boolean(existingRec?.customerDispatched) ||
+        Boolean(existingRec?.shippingReceiptUrl?.trim());
+
+      if (!isCustomerDispatched) {
+        res.status(400).json({
+          error:
+            'O comprovante de envio ao cliente ainda não foi registrado para este pedido.',
+        });
+        return;
+      }
+
+      if (isAuto20Days && buyerId !== actorUid && !isAdminEmailActor) {
+        const TWENTY_DAYS_MS = 20 * 24 * 60 * 60 * 1000;
+        if (!dispatchedAtMs || Date.now() < dispatchedAtMs + TWENTY_DAYS_MS) {
+          res.status(400).json({
+            error: 'O prazo automático de 20 dias após o envio ainda não foi atingido.',
+          });
+          return;
+        }
+      }
+
+      const nowMs = Date.now();
+      const orderCodeLabel = String(orderData.orderCode || orderId);
+      const participantUids = Array.from(
+        new Set([buyerId, resellerId, ...factoryIds].filter(Boolean))
+      );
+
+      if (currentStatus === 'completed') {
+        const syncedRecord: DeliveryOrderRecord = {
+          ...(existingRec || {}),
+          orderId,
+          orderCode: orderCodeLabel,
+          buyerId,
+          resellerId,
+          hasPartnerFactory,
+          participantUids,
+          customerDispatched: true,
+          customerCompleted: true,
+          completedAtMs: existingRec?.completedAtMs || nowMs,
+          completedByUid: existingRec?.completedByUid || actorUid,
+          resellerShareReleaseStatus: String(
+            orderData.resellerShareReleaseStatus ||
+              existingRec?.resellerShareReleaseStatus ||
+              'released_on_delivery'
+          ),
+          resellerShareReleasedAtMs: Number(
+            orderData.resellerShareReleasedAtMs ||
+              existingRec?.resellerShareReleasedAtMs ||
+              nowMs
+          ),
+          resellerShareReleasedByUid: String(
+            orderData.resellerShareReleasedByUid ||
+              existingRec?.resellerShareReleasedByUid ||
+              actorUid
+          ),
+          submittedByUid: existingRec?.submittedByUid || actorUid,
+          syncedToFirestore: true,
+        };
+        asaasLedger.deliveryByOrderId[orderId] = syncedRecord;
+        saveAsaasLedger();
+        res.json({
+          ok: true,
+          pendingRulesSync: false,
+          ...syncedRecord,
+        });
+        return;
+      }
+
+      const existingHistory = Array.isArray(orderData.orderAgreementHistory)
+        ? [...orderData.orderAgreementHistory]
+        : [];
+      const actorName = String(
+        body.actorName || orderData.buyerName || 'Cliente'
+      )
+        .trim()
+        .slice(0, 80);
+      const actorRole =
+        buyerId === actorUid
+          ? 'buyer'
+          : resellerId === actorUid
+            ? 'reseller'
+            : 'manufacturer';
+      const currentRelease = String(orderData.resellerShareReleaseStatus || '');
+      const alreadyReleased =
+        currentRelease === 'released_on_receipt' ||
+        currentRelease === 'released_on_delivery';
+      const nextReleaseStatus = alreadyReleased
+        ? currentRelease
+        : 'released_on_delivery';
+      const nextReleasedAtMs = alreadyReleased
+        ? Number(orderData.resellerShareReleasedAtMs || nowMs)
+        : nowMs;
+      const nextReleasedByUid = alreadyReleased
+        ? String(orderData.resellerShareReleasedByUid || actorUid)
+        : actorUid;
+
+      const historyEntry = {
+        id: `agr_${nowMs}_${Math.random().toString(36).slice(2, 7)}`,
+        actorUid,
+        actorRole,
+        actorName: actorName || 'Cliente',
+        eventType: 'delivery_confirmed',
+        timestampMs: nowMs,
+        summary: isAuto20Days
+          ? 'Pedido finalizado automaticamente após 20 dias do envio sem contestação do cliente.'
+          : alreadyReleased
+            ? 'Cliente confirmou recebimento do produto em mãos (parcela do vendedor já liberada anteriormente).'
+            : 'Cliente confirmou recebimento do produto em mãos e liberou a parcela do vendedor.',
+      };
+      const nextHistory = [...existingHistory, historyEntry].slice(-30);
+
+      const docBase = `projects/${firebaseProjectId}/databases/${firebaseDatabaseId}/documents`;
+      const commitFields: Record<string, FirestoreRestValue> = {
+        status: encodeFirestoreRestValue('completed'),
+        orderAgreementHistory: encodeFirestoreRestValue(nextHistory),
+      };
+      const commitPaths = ['status', 'orderAgreementHistory'];
+      if (!alreadyReleased) {
+        commitFields.resellerShareReleaseStatus = encodeFirestoreRestValue(nextReleaseStatus);
+        commitFields.resellerShareReleasedAtMs = encodeFirestoreRestValue(nextReleasedAtMs);
+        commitFields.resellerShareReleasedByUid = encodeFirestoreRestValue(nextReleasedByUid);
+        commitPaths.push(
+          'resellerShareReleaseStatus',
+          'resellerShareReleasedAtMs',
+          'resellerShareReleasedByUid'
+        );
+      }
+
+      let syncedToFirestore = false;
+      const commitRes = await firestoreRestCommit(
+        [
+          {
+            update: {
+              name: `${docBase}/orders/${orderId}`,
+              fields: commitFields,
+            },
+            updateMask: {
+              fieldPaths: commitPaths,
+            },
+            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+          },
+        ],
+        idToken
+      );
+
+      if (commitRes.ok) {
+        syncedToFirestore = true;
+        const subIds = Array.isArray(body.subOrderIds)
+          ? body.subOrderIds
+              .map((s) => String(s || '').trim())
+              .filter((s) => VALID_UID_REGEX.test(s))
+              .slice(0, 10)
+          : [];
+        if (subIds.length > 0) {
+          await firestoreRestCommit(
+            subIds.map((subId) => ({
+              update: {
+                name: `${docBase}/sub_orders/${subId}`,
+                fields: {
+                  status: encodeFirestoreRestValue('completed'),
+                },
+              },
+              updateMask: { fieldPaths: ['status'] },
+              updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+            })),
+            idToken
+          ).catch(() => {});
+        }
+      } else {
+        console.warn(
+          `[orders-confirm-delivery] Firestore commit returned ${commitRes.status} for ${orderId}; persisted completion in server ledger.`
+        );
+      }
+
+      const nextRecord: DeliveryOrderRecord = {
+        ...(existingRec || {}),
+        orderId,
+        orderCode: orderCodeLabel,
+        buyerId,
+        resellerId,
+        hasPartnerFactory,
+        participantUids,
+        customerDispatched: true,
+        customerCompleted: true,
+        completedAtMs: nowMs,
+        completedByUid: actorUid,
+        resellerShareReleaseStatus: nextReleaseStatus,
+        resellerShareReleasedAtMs: nextReleasedAtMs,
+        resellerShareReleasedByUid: nextReleasedByUid,
+        submittedByUid: existingRec?.submittedByUid || actorUid,
+        syncedToFirestore,
+      };
+      asaasLedger.deliveryByOrderId[orderId] = nextRecord;
+      saveAsaasLedger();
+
+      const notifyTargets = [resellerId, ...(hasPartnerFactory ? factoryIds : [])].filter(
+        (u) => Boolean(u) && u !== actorUid
+      );
+      for (const targetUid of Array.from(new Set(notifyTargets))) {
+        void dispatchPushToUser(
+          targetUid,
+          {
+            type: 'new_message',
+            senderId: actorUid,
+            senderName: `Pedido ${orderCodeLabel}`,
+            body: `Recebimento do pedido ${orderCodeLabel} confirmado pelo cliente!`,
+            messageType: 'text',
+            messageId: `delivery-confirmed-${orderId}-${nowMs}`,
+          },
+          { ttl: 3600, urgency: 'normal' },
+          idToken
+        ).catch(() => {});
+      }
+
+      res.json({
+        ok: true,
+        pendingRulesSync: !syncedToFirestore,
+        orderId,
+        orderCode: orderCodeLabel,
+        customerDispatched: true,
+        customerCompleted: true,
+        completedAtMs: nowMs,
+        completedByUid: actorUid,
+        resellerShareReleaseStatus: nextReleaseStatus,
+        resellerShareReleasedAtMs: nextReleasedAtMs,
+        resellerShareReleasedByUid: nextReleasedByUid,
+      });
+    }
+  );
+
   app.get(
     '/api/orders/delivery-overrides',
     requireFirebaseAuth,
     (req: AuthenticatedRequest, res: Response) => {
       const actorUid = req.verifiedUid!;
+      const actorEmail = (req.verifiedEmail || '').trim().toLowerCase();
+      const isSupportAdmin =
+        actorEmail === 'rafaelcabraldeoli@gmail.com' ||
+        actorEmail === 'suporte.chatfi@gmail.com';
       const overrides = Object.values(asaasLedger.deliveryByOrderId)
-        .filter((rec) => rec.participantUids.includes(actorUid))
+        .filter((rec) => isSupportAdmin || rec.participantUids.includes(actorUid))
         .map((rec) => {
           const effBuyerId = rec.buyerId || rec.participantUids[0];
           const effResellerId =
             rec.resellerId || (rec.participantUids.length >= 2 ? rec.participantUids[1] : undefined);
           const isPartnerFactoryOnly =
-            actorUid !== effBuyerId && actorUid !== effResellerId;
+            !isSupportAdmin && actorUid !== effBuyerId && actorUid !== effResellerId;
           const isBuyerOnly =
-            actorUid === effBuyerId && actorUid !== effResellerId;
+            !isSupportAdmin && actorUid === effBuyerId && actorUid !== effResellerId;
 
           if (isPartnerFactoryOnly) {
             return {
@@ -5896,6 +6203,8 @@ async function startServer(): Promise<void> {
               factoryShippingReceiptNote: rec.factoryShippingReceiptNote,
               factoryShippingReceiptUrl: rec.factoryShippingReceiptUrl,
               factoryShippingDispatchedAtMs: rec.factoryShippingDispatchedAtMs,
+              customerCompleted: rec.customerCompleted,
+              completedAtMs: rec.completedAtMs,
               syncedToFirestore: rec.syncedToFirestore,
             };
           }
@@ -5912,6 +6221,12 @@ async function startServer(): Promise<void> {
               shippingReceiptUrl: rec.shippingReceiptUrl,
               shippingDispatchedAtMs: rec.shippingDispatchedAtMs,
               customerDispatched: rec.customerDispatched,
+              customerCompleted: rec.customerCompleted,
+              completedAtMs: rec.completedAtMs,
+              completedByUid: rec.completedByUid,
+              resellerShareReleaseStatus: rec.resellerShareReleaseStatus,
+              resellerShareReleasedAtMs: rec.resellerShareReleasedAtMs,
+              resellerShareReleasedByUid: rec.resellerShareReleasedByUid,
               syncedToFirestore: rec.syncedToFirestore,
             };
           }

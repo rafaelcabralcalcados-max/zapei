@@ -1837,6 +1837,12 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                     </p>
                   )}
 
+                  {isBuyer && isCustomerDispatched && !isCompleted && existingReviewStars && (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-snug text-amber-900">
+                      Você já avaliou este pedido com <strong>{existingReviewStars} ★</strong>, mas o status continua <strong>Em trânsito</strong> porque falta confirmar o recebimento no botão verde abaixo.
+                    </div>
+                  )}
+
                   {isBuyer && isCustomerDispatched && !isCompleted && onConfirmDelivered && (
                     <button
                       type="button"
@@ -1860,7 +1866,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
 
                   {isBuyer && isCustomerDispatched && !isCompleted && (
                     <p className="text-[11px] leading-snug text-slate-500">
-                      Se não houver confirmação ou contestação em até 20 dias após o envio, o pedido será finalizado automaticamente e liberado para avaliação por estrelas.
+                      O pedido permanece como &ldquo;Em trânsito&rdquo; até você tocar em &ldquo;Confirmar recebimento do pedido&rdquo; acima (ou após 20 dias do envio sem contestação).
                     </p>
                   )}
 

@@ -288,6 +288,12 @@ export interface DeliveryOrderOverride {
   shippingReceiptUrl?: string;
   shippingDispatchedAtMs?: number;
   customerDispatched?: boolean;
+  customerCompleted?: boolean;
+  completedAtMs?: number;
+  completedByUid?: string;
+  resellerShareReleaseStatus?: string;
+  resellerShareReleasedAtMs?: number;
+  resellerShareReleasedByUid?: string;
   mirroredToCustomer?: boolean;
   pendingRulesSync?: boolean;
 }
@@ -414,6 +420,47 @@ export async function submitOrderShippingProof(
     shippingDispatchedAtMs: data.shippingDispatchedAtMs,
     customerDispatched: data.customerDispatched,
     mirroredToCustomer: data.mirroredToCustomer,
+    pendingRulesSync: data.pendingRulesSync,
+  };
+}
+
+export async function confirmOrderDeliveryOnServer(
+  orderId: string,
+  payload?: {
+    actorName?: string;
+    subOrderIds?: string[];
+    autoCompletedAfter20Days?: boolean;
+  }
+): Promise<DeliveryOrderOverride> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Sessão inválida. Faça login novamente.');
+  }
+  const idToken = await user.getIdToken();
+  const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/confirm-delivery`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify(payload || {}),
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<DeliveryOrderOverride> & {
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error || `Falha ao confirmar recebimento (${res.status}).`);
+  }
+  return {
+    orderId: data.orderId || orderId,
+    orderCode: data.orderCode,
+    customerDispatched: true,
+    customerCompleted: true,
+    completedAtMs: data.completedAtMs || Date.now(),
+    completedByUid: data.completedByUid,
+    resellerShareReleaseStatus: data.resellerShareReleaseStatus,
+    resellerShareReleasedAtMs: data.resellerShareReleasedAtMs,
+    resellerShareReleasedByUid: data.resellerShareReleasedByUid,
     pendingRulesSync: data.pendingRulesSync,
   };
 }

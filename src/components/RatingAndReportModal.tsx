@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { CheckCircle2, FileWarning, Star, X } from 'lucide-react';
 import type { CommercialReview, TargetCommercialRole } from '../types/zapei';
 import { DELIVERY_REPORT_REASONS } from '../lib/supportConfig';
@@ -11,6 +11,7 @@ export interface ReviewModalTarget {
   targetName: string;
   targetRole: TargetCommercialRole;
   reviewerRole: 'buyer' | 'reseller';
+  canAlsoConfirmDelivery?: boolean;
   existingReview?: CommercialReview;
 }
 
@@ -38,6 +39,7 @@ interface StarReviewModalProps {
     reviewerRole: 'buyer' | 'reseller';
     stars: 1 | 2 | 3 | 4 | 5;
     comment: string;
+    confirmDeliveryToo?: boolean;
   }) => Promise<void>;
 }
 
@@ -60,13 +62,42 @@ export const StarReviewModal: React.FC<StarReviewModalProps> = ({
   const [comment, setComment] = useState<string>(
     target?.existingReview?.comment ?? ''
   );
+  const [confirmDeliveryToo, setConfirmDeliveryToo] = useState<boolean>(
+    Boolean(target?.canAlsoConfirmDelivery && (target?.existingReview?.stars ?? 5) >= 4)
+  );
+  const [deliveryCheckboxTouched, setDeliveryCheckboxTouched] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => {
+    if (!target) return;
+    const initialStars = target.existingReview?.stars ?? 5;
+    setStars(initialStars);
+    setComment(target.existingReview?.comment ?? '');
+    setConfirmDeliveryToo(Boolean(target.canAlsoConfirmDelivery && initialStars >= 4));
+    setDeliveryCheckboxTouched(false);
+    setErrorMsg('');
+  }, [
+    target?.orderId,
+    target?.targetUid,
+    target?.targetRole,
+    target?.canAlsoConfirmDelivery,
+    target?.existingReview?.stars,
+    target?.existingReview?.comment,
+    target,
+  ]);
 
   if (!target) return null;
 
   const roleLabel =
     target.targetRole === 'manufacturer' ? 'Fabricante' : 'Vendedor';
+
+  const handleSelectStars = (val: 1 | 2 | 3 | 4 | 5) => {
+    setStars(val);
+    if (target.canAlsoConfirmDelivery && !deliveryCheckboxTouched) {
+      setConfirmDeliveryToo(val >= 4);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -83,6 +114,7 @@ export const StarReviewModal: React.FC<StarReviewModalProps> = ({
         reviewerRole: target.reviewerRole,
         stars,
         comment: comment.trim(),
+        confirmDeliveryToo: target.canAlsoConfirmDelivery ? confirmDeliveryToo : false,
       });
       onClose();
     } catch (err) {
@@ -97,7 +129,7 @@ export const StarReviewModal: React.FC<StarReviewModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+    <div className="fixed inset-0 z-[105] flex items-center justify-center bg-slate-900/50 p-4">
       <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-xl">
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -133,7 +165,7 @@ export const StarReviewModal: React.FC<StarReviewModalProps> = ({
                   <button
                     key={val}
                     type="button"
-                    onClick={() => setStars(val)}
+                    onClick={() => handleSelectStars(val)}
                     aria-label={`${val} estrela${val > 1 ? 's' : ''}`}
                     className="rounded-lg p-1.5 transition hover:scale-105 focus:outline-none focus:ring-2 focus:ring-amber-400"
                   >
@@ -169,6 +201,28 @@ export const StarReviewModal: React.FC<StarReviewModalProps> = ({
               {comment.length}/500
             </p>
           </div>
+
+          {target.canAlsoConfirmDelivery && target.reviewerRole === 'buyer' && (
+            <label className="flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2.5 text-left cursor-pointer">
+              <input
+                type="checkbox"
+                checked={confirmDeliveryToo}
+                onChange={(e) => {
+                  setDeliveryCheckboxTouched(true);
+                  setConfirmDeliveryToo(e.target.checked);
+                }}
+                className="mt-0.5 h-4 w-4 rounded border-emerald-400 text-[#0E7A34] focus:ring-[#0E7A34]"
+              />
+              <span className="text-xs leading-snug text-emerald-950">
+                <strong className="block font-bold">
+                  Confirmar também que já recebi o pedido em mãos
+                </strong>
+                <span className="text-[11px] text-emerald-800">
+                  Muda o status do pedido de &ldquo;Em trânsito&rdquo; para &ldquo;Concluído&rdquo;. Se ainda não recebeu, desmarque.
+                </span>
+              </span>
+            </label>
+          )}
 
           {errorMsg && (
             <p className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">

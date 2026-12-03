@@ -290,6 +290,7 @@ import {
   CANCELLED_ORDER_RETENTION_MS,
   canCancelUnpaidOrder,
   cancelOrderAndReleaseStock,
+  confirmOrderDeliveryOnServer,
   createAsaasSplitCharge,
   fetchAsaasOrderStatus,
   fetchCancelledOrderOverrides,
@@ -1564,6 +1565,8 @@ export default function App() {
           const nextFactoryProofTs = ov.factoryShippingDispatchedAtMs || 0;
           const prevCustomerProofTs = cur?.shippingDispatchedAtMs || 0;
           const nextCustomerProofTs = ov.shippingDispatchedAtMs || 0;
+          const prevCompletedTs = cur?.completedAtMs || 0;
+          const nextCompletedTs = ov.completedAtMs || 0;
           if (!cur) {
             next[ov.orderId] = ov;
           } else if (
@@ -1571,9 +1574,11 @@ export default function App() {
             nextFactoryTs >= prevFactoryTs ||
             nextFactoryProofTs >= prevFactoryProofTs ||
             nextCustomerProofTs >= prevCustomerProofTs ||
+            nextCompletedTs >= prevCompletedTs ||
             (ov.factoryDeliveryAddress && !cur.factoryDeliveryAddress) ||
             (ov.factoryShippingReceiptUrl && !cur.factoryShippingReceiptUrl) ||
-            (ov.shippingReceiptUrl && !cur.shippingReceiptUrl)
+            (ov.shippingReceiptUrl && !cur.shippingReceiptUrl) ||
+            (ov.customerCompleted && !cur.customerCompleted)
           ) {
             next[ov.orderId] = {
               ...cur,
@@ -1621,6 +1626,15 @@ export default function App() {
               shippingDispatchedAtMs:
                 Math.max(prevCustomerProofTs, nextCustomerProofTs) || undefined,
               customerDispatched: Boolean(ov.customerDispatched || cur.customerDispatched),
+              customerCompleted: Boolean(ov.customerCompleted || cur.customerCompleted),
+              completedAtMs: Math.max(prevCompletedTs, nextCompletedTs) || undefined,
+              completedByUid: ov.completedByUid || cur.completedByUid,
+              resellerShareReleaseStatus:
+                ov.resellerShareReleaseStatus || cur.resellerShareReleaseStatus,
+              resellerShareReleasedAtMs:
+                ov.resellerShareReleasedAtMs || cur.resellerShareReleasedAtMs,
+              resellerShareReleasedByUid:
+                ov.resellerShareReleasedByUid || cur.resellerShareReleasedByUid,
             };
           }
         }
@@ -2685,7 +2699,9 @@ export default function App() {
               prevOv.shippingReceiptUrl !== ov.shippingReceiptUrl ||
               prevOv.shippingReceiptNote !== ov.shippingReceiptNote ||
               (ov.shippingDispatchedAtMs || 0) > (prevOv.shippingDispatchedAtMs || 0) ||
-              Boolean(ov.customerDispatched) !== Boolean(prevOv.customerDispatched)
+              Boolean(ov.customerDispatched) !== Boolean(prevOv.customerDispatched) ||
+              Boolean(ov.customerCompleted) !== Boolean(prevOv.customerCompleted) ||
+              (ov.completedAtMs || 0) > (prevOv.completedAtMs || 0)
             ) {
               next[ov.orderId] = {
                 ...(prevOv || { orderId: ov.orderId }),
@@ -2693,6 +2709,10 @@ export default function App() {
                 factoryShippingReceiptUrl:
                   ov.factoryShippingReceiptUrl || prevOv?.factoryShippingReceiptUrl,
                 shippingReceiptUrl: ov.shippingReceiptUrl || prevOv?.shippingReceiptUrl,
+                customerDispatched: Boolean(ov.customerDispatched || prevOv?.customerDispatched),
+                customerCompleted: Boolean(ov.customerCompleted || prevOv?.customerCompleted),
+                completedAtMs:
+                  Math.max(ov.completedAtMs || 0, prevOv?.completedAtMs || 0) || undefined,
               };
               changed = true;
             }
@@ -2772,9 +2792,15 @@ export default function App() {
         (!o.factoryDeliveryAddress || !o.factoryVolumeMarkingNote);
       const missingProof =
         (hasPartnerFactory && !o.factoryShippingReceiptUrl) || !o.shippingReceiptUrl;
-      return missingCustomer || missingFactory || missingProof;
+      const awaitingCompletion =
+        o.status === 'dispatched' && !localDeliveryOrders[o.id]?.customerCompleted;
+      return missingCustomer || missingFactory || missingProof || awaitingCompletion;
     });
-    if (!hasPendingAsaasOrder && !hasAwaitingDeliveryOrder) return;
+    const hasAdminAwaitingSync =
+      activeTab === 'admin' &&
+      isSupportAdmin &&
+      adminOrders.some((ao) => ao.status !== 'cancelled' && ao.status !== 'completed');
+    if (!hasPendingAsaasOrder && !hasAwaitingDeliveryOrder && !hasAdminAwaitingSync) return;
     const syncOrderOverrides = (force = false) => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       const now = Date.now();
@@ -2802,7 +2828,7 @@ export default function App() {
           });
         });
       }
-      if (hasAwaitingDeliveryOrder) {
+      if (hasAwaitingDeliveryOrder || hasAdminAwaitingSync) {
         refreshDeliveryOverridesNow(true);
       }
     };
@@ -2830,7 +2856,10 @@ export default function App() {
   }, [
     authUid,
     orders,
+    adminOrders,
+    isSupportAdmin,
     localPaidOrders,
+    localDeliveryOrders,
     refreshDeliveryOverridesNow,
     activeChatLoadedId,
     activeTab,
@@ -3083,12 +3112,15 @@ export default function App() {
             (Boolean(delOv.customerDispatched) &&
               nextOrder.status !== 'dispatched' &&
               nextOrder.status !== 'completed');
+          const shouldApplyCompletion =
+            Boolean(delOv.customerCompleted) && nextOrder.status !== 'completed';
 
           if (
             shouldApplyCustomer ||
             shouldApplyFactory ||
             shouldApplyFactoryProof ||
-            shouldApplyCustomerProof
+            shouldApplyCustomerProof ||
+            shouldApplyCompletion
           ) {
             nextOrder = {
               ...nextOrder,
@@ -3130,6 +3162,26 @@ export default function App() {
                     nextOrder.status !== 'completed'
                       ? { status: 'dispatched' as const }
                       : {}),
+                  }
+                : {}),
+              ...(shouldApplyCompletion
+                ? {
+                    status: 'completed' as const,
+                    ...(delOv.resellerShareReleaseStatus
+                      ? {
+                          resellerShareReleaseStatus:
+                            delOv.resellerShareReleaseStatus as MixedOrder['resellerShareReleaseStatus'],
+                        }
+                      : {}),
+                    ...(delOv.resellerShareReleasedAtMs
+                      ? { resellerShareReleasedAtMs: delOv.resellerShareReleasedAtMs }
+                      : {}),
+                    ...(delOv.resellerShareReleasedByUid
+                      ? { resellerShareReleasedByUid: delOv.resellerShareReleasedByUid }
+                      : {}),
+                    subOrders: nextOrder.subOrders.map((s) =>
+                      s.status === 'cancelled' ? s : { ...s, status: 'completed' as const }
+                    ),
                   }
                 : {}),
             };
@@ -3378,12 +3430,15 @@ export default function App() {
             (Boolean(delOv.customerDispatched) &&
               nextOrder.status !== 'dispatched' &&
               nextOrder.status !== 'completed');
+          const shouldApplyCompletion =
+            Boolean(delOv.customerCompleted) && nextOrder.status !== 'completed';
 
           if (
             shouldApplyCustomer ||
             shouldApplyFactory ||
             shouldApplyFactoryProof ||
-            shouldApplyCustomerProof
+            shouldApplyCustomerProof ||
+            shouldApplyCompletion
           ) {
             nextOrder = {
               ...nextOrder,
@@ -3425,6 +3480,26 @@ export default function App() {
                     nextOrder.status !== 'completed'
                       ? { status: 'dispatched' as const }
                       : {}),
+                  }
+                : {}),
+              ...(shouldApplyCompletion
+                ? {
+                    status: 'completed' as const,
+                    ...(delOv.resellerShareReleaseStatus
+                      ? {
+                          resellerShareReleaseStatus:
+                            delOv.resellerShareReleaseStatus as MixedOrder['resellerShareReleaseStatus'],
+                        }
+                      : {}),
+                    ...(delOv.resellerShareReleasedAtMs
+                      ? { resellerShareReleasedAtMs: delOv.resellerShareReleasedAtMs }
+                      : {}),
+                    ...(delOv.resellerShareReleasedByUid
+                      ? { resellerShareReleasedByUid: delOv.resellerShareReleasedByUid }
+                      : {}),
+                    subOrders: nextOrder.subOrders.map((s) =>
+                      s.status === 'cancelled' ? s : { ...s, status: 'completed' as const }
+                    ),
                   }
                 : {}),
             };
@@ -6532,6 +6607,10 @@ export default function App() {
     [authUser, profile, trialPromptRole, persistProfileUpdate, showToast]
   );
 
+  const confirmOrderDeliveryRef = useRef<
+    ((order: MixedOrder, options?: { autoCompletedAfter20Days?: boolean }) => Promise<boolean>) | null
+  >(null);
+
   const handleSubmitCommercialReview = useCallback(
     async (params: {
       orderId: string;
@@ -6543,6 +6622,7 @@ export default function App() {
       reviewerRole: 'buyer' | 'reseller';
       stars: 1 | 2 | 3 | 4 | 5;
       comment: string;
+      confirmDeliveryToo?: boolean;
     }) => {
       if (!profile) return;
       await submitCommercialReview({
@@ -6550,9 +6630,30 @@ export default function App() {
         reviewerId: profile.uid,
         reviewerName: profile.name,
       });
+      if (params.confirmDeliveryToo && params.reviewerRole === 'buyer') {
+        const orderObj = effectiveOrders.find((o) => o.id === params.orderId);
+        if (orderObj && orderObj.status !== 'completed' && confirmOrderDeliveryRef.current) {
+          try {
+            const ok = await confirmOrderDeliveryRef.current(orderObj);
+            if (ok) {
+              showToast(
+                `Avaliação de ${params.stars} estrela(s) registrada e recebimento do pedido ${params.orderCode} confirmado!`
+              );
+              return;
+            }
+          } catch (confirmErr) {
+            showToast(
+              `Avaliação de ${params.stars} estrela(s) salva, mas não foi possível concluir o recebimento agora: ${
+                confirmErr instanceof Error ? confirmErr.message : 'tente confirmar no pedido.'
+              }`
+            );
+            return;
+          }
+        }
+      }
       showToast(`Avaliação de ${params.stars} estrela(s) registrada!`);
     },
-    [profile, showToast]
+    [profile, showToast, effectiveOrders]
   );
 
   const buyerReviewedStarsByOrderId = useMemo(() => {
@@ -6597,6 +6698,7 @@ export default function App() {
         targetName,
         targetRole,
         reviewerRole: 'buyer',
+        canAlsoConfirmDelivery: order.status !== 'completed',
         existingReview,
       });
     },
@@ -7626,6 +7728,62 @@ export default function App() {
     }
   }, [effectiveOrders, profile?.uid, ordersLiveSyncedUid, notifyOrderMilestoneInChats]);
 
+  const confirmOrderDeliveryWithFallback = useCallback(
+    async (
+      order: MixedOrder,
+      options?: { autoCompletedAfter20Days?: boolean }
+    ): Promise<boolean> => {
+      if (!profile) return false;
+      if (order.status === 'completed') return true;
+      const subOrderIds = order.subOrders.map((s) => s.id);
+      const firestoreOk = await markOrderCompletedByParticipant({
+        orderId: order.id,
+        subOrderIds,
+        actorName: profile.name,
+        autoCompletedAfter20Days: options?.autoCompletedAfter20Days,
+      });
+      let serverOverride: DeliveryOrderOverride | null = null;
+      if (!firestoreOk || Boolean(localDeliveryOrders[order.id])) {
+        try {
+          serverOverride = await confirmOrderDeliveryOnServer(order.id, {
+            actorName: profile.name,
+            subOrderIds,
+            autoCompletedAfter20Days: options?.autoCompletedAfter20Days,
+          });
+        } catch (serverErr) {
+          if (!firestoreOk) {
+            throw serverErr;
+          }
+        }
+      }
+      if (!firestoreOk && !serverOverride) {
+        return false;
+      }
+      if (serverOverride) {
+        recordLocalDeliveryOrder(serverOverride);
+      } else {
+        recordLocalDeliveryOrder({
+          orderId: order.id,
+          orderCode: order.orderCode,
+          customerDispatched: true,
+          customerCompleted: true,
+          completedAtMs: Date.now(),
+          completedByUid: profile.uid,
+        });
+      }
+      await notifyOrderMilestoneInChats(
+        { ...order, status: 'completed' },
+        options?.autoCompletedAfter20Days ? 'auto_completed_20d' : 'order_completed'
+      );
+      return true;
+    },
+    [profile, localDeliveryOrders, recordLocalDeliveryOrder, notifyOrderMilestoneInChats]
+  );
+
+  useEffect(() => {
+    confirmOrderDeliveryRef.current = confirmOrderDeliveryWithFallback;
+  }, [confirmOrderDeliveryWithFallback]);
+
   // Automatic 20-day finalization for dispatched orders without customer confirmation:
   // after 20 full days from shippingDispatchedAtMs, marks the order completed (enforced by
   // Firestore server clock) and sends an idempotent automatic message asking if the order
@@ -7674,18 +7832,9 @@ export default function App() {
 
       void (async () => {
         try {
-          const completedOk = await markOrderCompletedByParticipant({
-            orderId: order.id,
-            subOrderIds: order.subOrders.map((s) => s.id),
-            actorName: profile.name,
+          await confirmOrderDeliveryWithFallback(order, {
             autoCompletedAfter20Days: true,
           });
-          if (completedOk) {
-            await notifyOrderMilestoneInChats(
-              { ...order, status: 'completed' },
-              'auto_completed_20d'
-            );
-          }
         } catch {
           // Keep order.id marked for this session to avoid retry/rollback loops
         } finally {
@@ -7699,7 +7848,7 @@ export default function App() {
     isOnline,
     ordersLiveSyncedUid,
     autoCompleteClockTick,
-    notifyOrderMilestoneInChats,
+    confirmOrderDeliveryWithFallback,
   ]);
 
   // Self-heal any live order whose sub-orders are all confirmed while parent status lagged at pending_inquiry
@@ -8662,20 +8811,18 @@ export default function App() {
     async (order: MixedOrder) => {
       if (!profile) return;
       try {
-        await markOrderCompletedByParticipant({
-          orderId: order.id,
-          subOrderIds: order.subOrders.map((s) => s.id),
-          actorName: profile.name,
-        });
-        void notifyOrderMilestoneInChats({ ...order, status: 'completed' }, 'order_completed');
-        showToast(`Recebimento do pedido ${order.orderCode} confirmado! Avalie com estrelas.`);
+        const ok = await confirmOrderDeliveryWithFallback(order);
+        if (!ok) {
+          throw new Error('Não foi possível confirmar o recebimento agora. Tente novamente.');
+        }
+        showToast(`Recebimento do pedido ${order.orderCode} confirmado! Pedido concluído.`);
       } catch (err) {
         showToast(
           formatUserFacingFirestoreError(err, 'Não foi possível confirmar o recebimento agora.')
         );
       }
     },
-    [profile, showToast, notifyOrderMilestoneInChats]
+    [profile, confirmOrderDeliveryWithFallback, showToast]
   );
 
   const handleUpdateOrderReleasePreference = useCallback(
@@ -13614,12 +13761,7 @@ export default function App() {
           onUpdateBuyerReleaseOption={handleUpdateBuyerReleaseOption}
           onReleaseResellerShareOnReceipt={handleReleaseResellerShareOnReceipt}
           onConfirmOrderDelivered={async (order) => {
-            await markOrderCompletedByParticipant({
-              orderId: order.id,
-              subOrderId: order.subOrders[0]?.id,
-              actorName: profile.name,
-            });
-            showToast(`Entrega do pedido ${order.orderCode} confirmada!`);
+            await handleConfirmOrderDeliveredInChat(order);
           }}
           onSubmitReview={handleSubmitCommercialReview}
           onSubmitDeliveryReport={handleSubmitDeliveryReport}

@@ -2120,6 +2120,11 @@ export function AdminControlCenterView({
                               Comprador: <strong>{order.buyerName || '—'}</strong> · Vitrine:{' '}
                               <strong>{order.storefrontName || '—'}</strong> · {order.createdAt}
                             </p>
+                            {visual.isDispatched && !visual.isCompleted && (
+                              <p className="mt-0.5 text-[10px] font-medium text-teal-800">
+                                Aguardando o comprador tocar em &ldquo;Confirmar recebimento&rdquo; no pedido (ou conclusão automática em 20 dias).
+                              </p>
+                            )}
                             {order.asaasChargeId && (
                               <p className="mt-0.5 font-mono text-[10px] text-slate-400">
                                 Cobrança Asaas: {order.asaasChargeId}
