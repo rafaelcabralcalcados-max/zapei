@@ -67,6 +67,7 @@ import {
   getOrderReservationDeadlineMs,
   isAsaasChargePaid,
   isAsaasSplitDisabledMessage,
+  isOrderStockConfirmedStatus,
   type AsaasOrderStatusResult,
   type CancelOrderResult,
   type CreateAsaasChargeResult,
@@ -1897,6 +1898,7 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
                       ? order.asaasChargeStatus
                       : chargeRes?.status || order.asaasChargeStatus;
                     const isResolvedPaid = isAsaasChargePaid(resolvedStatus);
+                    const isOrderStockConfirmed = isOrderStockConfirmedStatus(order);
                     const resolvedInvoiceUrl = chargeRes?.invoiceUrl || order.asaasInvoiceUrl;
                     const resolvedPixPayload =
                       chargeRes?.pixCopyPaste || order.asaasPixPayload;
@@ -1928,7 +1930,9 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
                               <p className="text-[11px] font-mono text-slate-500">
                                 {resolvedChargeId
                                   ? `ID: ${resolvedChargeId} · Status: ${formatAsaasStatusLabel(resolvedStatus).label}`
-                                  : 'Nenhuma cobrança emitida ainda para este pedido'}
+                                  : isOrderStockConfirmed
+                                    ? 'Estoque confirmado · pronto para emitir cobrança'
+                                    : 'Aguardando confirmação de estoque para liberar cobrança'}
                               </p>
                             </div>
 
@@ -1936,6 +1940,11 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
                               <div className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-[#0E7A34]">
                                 <CheckCircle2 className="h-4 w-4 shrink-0" />
                                 Pago · Pagamento Confirmado
+                              </div>
+                            ) : !isOrderStockConfirmed ? (
+                              <div className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900">
+                                <Clock className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                                Aguardando confirmação de estoque
                               </div>
                             ) : (
                               <div className="flex flex-wrap items-center gap-2">
@@ -4209,8 +4218,35 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
         onRetryGenerate={
           onGenerateAsaasCharge
             ? async ({ orderId, paymentMethod, installments, cpfCnpj }) => {
-                const order = myOrders.find((o) => o.id === orderId);
-                if (!order) return;
+                const order =
+                  myOrders.find((o) => o.id === orderId) ||
+                  orders.find((o) => o.id === orderId);
+                if (!order) {
+                  setActiveModalCharge((prev) =>
+                    prev && prev.orderId === orderId
+                      ? {
+                          ...prev,
+                          isLoading: false,
+                          errorMessage:
+                            'Pedido não encontrado. Feche e tente abrir a cobrança novamente.',
+                        }
+                      : prev
+                  );
+                  return;
+                }
+                if (!isOrderStockConfirmedStatus(order)) {
+                  setActiveModalCharge((prev) =>
+                    prev && prev.orderId === orderId
+                      ? {
+                          ...prev,
+                          isLoading: false,
+                          errorMessage:
+                            'Aguarde a confirmação de disponibilidade em estoque antes de gerar a cobrança.',
+                        }
+                      : prev
+                  );
+                  return;
+                }
                 const retryBreakdown = calculateOrderSplit({
                   orderTotal: order.buyerFinalTotal,
                   factoryCostTotal: order.factoryCostTotal,

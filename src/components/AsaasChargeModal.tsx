@@ -140,6 +140,9 @@ export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
   // or Asaas invoice tab while the modal is open and unpaid, sync the order automatically
   // without background polling intervals (zero battery drain).
   const lastAutoCheckAtRef = React.useRef<number>(0);
+  const onVerifyStatusRef = React.useRef(onVerifyStatus);
+  onVerifyStatusRef.current = onVerifyStatus;
+
   useEffect(() => {
     if (!isOpen || !data?.orderId || !data?.chargeId || data.isLoading) return undefined;
     const alreadyPaid = isAsaasChargePaid(effectiveStatus);
@@ -152,7 +155,7 @@ export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
       if (now - lastAutoCheckAtRef.current < 4000) return;
       lastAutoCheckAtRef.current = now;
       try {
-        const res = await onVerifyStatus(data.orderId);
+        const res = await onVerifyStatusRef.current(data.orderId);
         if (!cancelled && res && res.found) {
           const nextRaw = res.asaasStatus || res.mappedPaymentStatus;
           setLiveOverride({
@@ -198,7 +201,6 @@ export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
     effectiveInvoiceUrl,
     effectivePixQr,
     effectivePixCopyPaste,
-    onVerifyStatus,
   ]);
 
   if (!isOpen || !data) return null;
@@ -270,6 +272,13 @@ export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
 
   const handleRetryClick = async () => {
     if (!onRetryGenerate || isGenerating) return;
+    const cleanedCpf = cpfDraft.replace(/\D/g, '');
+    if (needsCpfPrompt && cleanedCpf.length < 11) {
+      setStatusFeedback(
+        'Informe um CPF (11 números) ou CNPJ (14 números) válido para gerar a cobrança.'
+      );
+      return;
+    }
     setRetrying(true);
     setLiveOverride(null);
     setCopiedPix(false);
@@ -279,8 +288,12 @@ export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
         orderId: data.orderId,
         paymentMethod: retryMethod,
         installments: retryMethod === 'credit_card' ? retryInstallments : 1,
-        cpfCnpj: cpfDraft.replace(/\D/g, '') || undefined,
+        cpfCnpj: cleanedCpf || undefined,
       });
+    } catch (err) {
+      setStatusFeedback(
+        err instanceof Error ? err.message : 'Não foi possível gerar a cobrança agora.'
+      );
     } finally {
       setRetrying(false);
     }
@@ -288,7 +301,7 @@ export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/65 p-3.5 pt-safe pb-safe sm:p-5 backdrop-blur-xs"
+      className="fixed inset-0 z-[105] flex items-center justify-center bg-slate-900/65 p-3.5 pt-safe pb-safe sm:p-5 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-labelledby="asaas-modal-title"
@@ -513,6 +526,12 @@ export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
                         </option>
                       ))}
                     </select>
+                  )}
+
+                  {statusFeedback && (
+                    <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
+                      {statusFeedback}
+                    </div>
                   )}
 
                   <button

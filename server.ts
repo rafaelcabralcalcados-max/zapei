@@ -2950,12 +2950,6 @@ async function startServer(): Promise<void> {
       }
 
       const currentOrderStatus = String(orderData.status || 'pending_inquiry');
-      if (currentOrderStatus === 'pending_inquiry' || currentOrderStatus === 'checking_stock') {
-        res.status(409).json({
-          error: 'Aguarde a confirmação de disponibilidade em estoque antes de realizar o pagamento.',
-        });
-        return;
-      }
       if (currentOrderStatus === 'cancelled' || currentOrderStatus === 'completed') {
         res.status(409).json({
           error: 'Este pedido não está mais disponível para geração de cobrança.',
@@ -2998,6 +2992,54 @@ async function startServer(): Promise<void> {
         idToken
       );
 
+      // Keep server validation aligned with client isOrderStockConfirmedStatus:
+      // allow charge generation if parent status is confirmed OR all sub_orders are already confirmed.
+      const allQueriedSubsConfirmed =
+        subOrders.length > 0 &&
+        subOrders.every(
+          (s) =>
+            s.status !== 'pending_inquiry' &&
+            s.status !== 'checking_stock' &&
+            s.status !== 'cancelled'
+        );
+      const isStockConfirmed =
+        (currentOrderStatus !== 'pending_inquiry' && currentOrderStatus !== 'checking_stock') ||
+        allQueriedSubsConfirmed;
+
+      if (!isStockConfirmed) {
+        res.status(409).json({
+          error:
+            'Aguarde a confirmação de disponibilidade em estoque antes de realizar o pagamento.',
+        });
+        return;
+      }
+
+      if (
+        allQueriedSubsConfirmed &&
+        (currentOrderStatus === 'pending_inquiry' || currentOrderStatus === 'checking_stock') &&
+        actorUid === resellerId &&
+        firebaseProjectId
+      ) {
+        const healedStatus = subOrders.some((s) => s.status === 'partial_confirmed')
+          ? 'partial_confirmed'
+          : 'confirmed';
+        const orderDocName = `projects/${firebaseProjectId}/databases/${firebaseDatabaseId}/documents/orders/${orderId}`;
+        void firestoreRestCommit(
+          [
+            {
+              update: {
+                name: orderDocName,
+                fields: {
+                  status: { stringValue: healedStatus },
+                },
+              },
+              updateMask: { fieldPaths: ['status'] },
+            },
+          ],
+          idToken
+        ).catch(() => {});
+      }
+
       if (subOrders.length === 0 && factoryIds.length > 0) {
         subOrders = [
           {
@@ -3006,7 +3048,7 @@ async function startServer(): Promise<void> {
             factoryId: factoryIds[0],
             factoryName: 'Fábrica',
             factoryCost: factoryCostTotal,
-            status: 'pending_inquiry',
+            status: currentOrderStatus,
             items: [],
           },
         ];

@@ -2040,6 +2040,23 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                                       )
                                     );
                                   } catch (err) {
+                                    if (err instanceof AsaasChargeError && err.alreadyPaid) {
+                                      setActiveModalCharge({
+                                        orderId: order.id,
+                                        orderCode: order.orderCode,
+                                        mode: 'live',
+                                        chargeId: err.chargeId || activeChargeId || '',
+                                        asaasStatus: err.asaasStatus || 'CONFIRMED',
+                                        isLoading: false,
+                                        splitBreakdown: orderBreakdown,
+                                        hideResellerShare: isDirectMfg,
+                                        hideSplitExtract: true,
+                                      });
+                                      setOrderNotice(
+                                        `Pedido ${order.orderCode} já está pago e confirmado pelo Asaas.`
+                                      );
+                                      return;
+                                    }
                                     const message =
                                       err instanceof Error
                                         ? err.message
@@ -3264,8 +3281,22 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         onRetryGenerate={
           onGenerateOrderCharge
             ? async ({ orderId, paymentMethod, installments, cpfCnpj }) => {
-                const order = myBuyerOrders.find((o) => o.id === orderId);
-                if (!order) return;
+                const order =
+                  myBuyerOrders.find((o) => o.id === orderId) ||
+                  orders.find((o) => o.id === orderId);
+                if (!order) {
+                  setActiveModalCharge((prev) =>
+                    prev && prev.orderId === orderId
+                      ? {
+                          ...prev,
+                          isLoading: false,
+                          errorMessage:
+                            'Pedido não encontrado na vitrine. Feche e clique novamente em Gerar Cobrança.',
+                        }
+                      : prev
+                  );
+                  return;
+                }
                 const isDirectMfg =
                   order.factoryIds.length === 1 && order.factoryIds[0] === order.resellerId;
                 const retryBreakdown = calculateOrderSplit({

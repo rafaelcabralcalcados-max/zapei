@@ -176,6 +176,7 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
   onNotify,
 }) => {
   const [confirmingOrder, setConfirmingOrder] = useState(false);
+  const [justConfirmedStock, setJustConfirmedStock] = useState(false);
   const [payingOrder, setPayingOrder] = useState(false);
   const [refreshingPayment, setRefreshingPayment] = useState(false);
   const [addressDraft, setAddressDraft] = useState('');
@@ -317,21 +318,19 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
     }
   }, [order, msg.orderId, ordersSynced, isDeletedOrder, onEnsureOrderLoaded]);
 
+  useEffect(() => {
+    setJustConfirmedStock(false);
+  }, [order?.id]);
+
   const myFactoryStockAlreadyConfirmed = useMemo(() => {
+    if (justConfirmedStock) return true;
     if (!order || !isFactory) return stockConfirmed;
+    if (paid) return true;
     if (myFactorySubOrders.length === 0) return stockConfirmed;
-    const allMineSubsConfirmed = myFactorySubOrders.every(
+    return myFactorySubOrders.every(
       (s) => s.status !== 'pending_inquiry' && s.status !== 'checking_stock'
     );
-    if (order.factoryIds.length <= 1) {
-      return (
-        allMineSubsConfirmed &&
-        order.status !== 'pending_inquiry' &&
-        order.status !== 'checking_stock'
-      );
-    }
-    return allMineSubsConfirmed;
-  }, [order, isFactory, myFactorySubOrders, stockConfirmed]);
+  }, [justConfirmedStock, order, isFactory, paid, myFactorySubOrders, stockConfirmed]);
 
   // Strict prerequisite gate before allowing shipping receipt image upload
   const canUploadFactoryProof =
@@ -778,6 +777,7 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
                 setConfirmingOrder(true);
                 try {
                   await onConfirmOrder(order);
+                  setJustConfirmedStock(true);
                 } finally {
                   setConfirmingOrder(false);
                 }

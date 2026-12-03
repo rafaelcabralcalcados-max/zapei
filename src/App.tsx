@@ -2797,7 +2797,7 @@ export default function App() {
         asaasChargeStatus: paidOv.asaasStatus || 'CONFIRMED',
         ...(shouldMarkHeld ? { resellerShareReleaseStatus: 'held' } : {}),
       }).catch(() => {
-        syncedPaidFirestoreIdsRef.current.delete(order.id);
+        // Keep order.id marked for this session so a rejected write never enters an optimistic-write/rollback pulse loop
       });
       void updateRealPayment(`pay_rb_${order.id}`, {
         ...(profile.uid === order.resellerId ? { status: 'Quitado' as const } : {}),
@@ -5997,11 +5997,11 @@ export default function App() {
         status: newSubStatus,
       });
 
-      // Update Layer 1 payment for this sub-order
+      // Update Layer 1 payment for this sub-order (best-effort so parent order status always updates)
       await updateRealPayment(`pay_fr_${sub.id}`, {
         amount: newFactoryCost,
         ...(newSubStatus === 'cancelled' ? { status: 'Cancelado' as PaymentStatus } : {}),
-      });
+      }).catch(() => {});
 
       // Recompute parent order totals & Split breakdown & Layer 2 payment
       if (parent) {
@@ -6103,6 +6103,22 @@ export default function App() {
                 : o
             )
           );
+          setOlderOrders((prev) =>
+            prev.map((o) =>
+              o.id === parent.id
+                ? {
+                    ...o,
+                    status: nextParentStatus,
+                    factoryCostTotal: totalFactory,
+                    buyerSubtotal: totalBuyerSub,
+                    discountAmount: clampedDiscount,
+                    buyerFinalTotal: finalBuyer,
+                    buyerChargedTotal: nextBreakdown.buyerChargedTotal,
+                    subOrders: mergedSubs,
+                  }
+                : o
+            )
+          );
 
           if (profile && parent.resellerId === profile.uid) {
             await updateRealPayment(`pay_rb_${parent.id}`, {
@@ -6115,7 +6131,7 @@ export default function App() {
               ...(nextParentStatus === 'cancelled'
                 ? { status: 'Cancelado' as PaymentStatus }
                 : {}),
-            });
+            }).catch(() => {});
           }
         }
       }
@@ -6358,6 +6374,7 @@ export default function App() {
   const mirroredOrderFactoryRef = useRef<Set<string>>(new Set());
   const mirroredOrderInFlightRef = useRef<Set<string>>(new Set());
   const mirroredStorageUidRef = useRef<string | null>(null);
+  const mirroredOrderRetryAfterRef = useRef<Map<string, number>>(new Map());
 
   const getMirroredStorageKey = (uid: string) => `chatfi_mirrored_orders_v1_${uid}`;
 
@@ -6439,7 +6456,8 @@ export default function App() {
           }
           if (
             mirroredOrderFactoryRef.current.has(dedupKey) ||
-            mirroredOrderInFlightRef.current.has(dedupKey)
+            mirroredOrderInFlightRef.current.has(dedupKey) ||
+            (mirroredOrderRetryAfterRef.current.get(dedupKey) ?? 0) > Date.now()
           ) {
             continue;
           }
@@ -6505,7 +6523,8 @@ export default function App() {
                 }).catch(() => {});
               }
             } catch {
-              // Transient network error — leave unlocked in localStorage so it retries cleanly when online
+              // Back off for 60s on error to avoid rapid retry loops
+              mirroredOrderRetryAfterRef.current.set(dedupKey, Date.now() + 60_000);
             } finally {
               mirroredOrderInFlightRef.current.delete(dedupKey);
             }
@@ -6521,7 +6540,8 @@ export default function App() {
         }
         if (
           mirroredOrderFactoryRef.current.has(dedupKey) ||
-          mirroredOrderInFlightRef.current.has(dedupKey)
+          mirroredOrderInFlightRef.current.has(dedupKey) ||
+          (mirroredOrderRetryAfterRef.current.get(dedupKey) ?? 0) > Date.now()
         ) {
           continue;
         }
@@ -6591,7 +6611,8 @@ export default function App() {
                 }).catch(() => {});
               }
             } catch {
-              // Transient network error — leave unlocked so it retries cleanly
+              // Back off for 60s on error to avoid rapid retry loops
+              mirroredOrderRetryAfterRef.current.set(dedupKey, Date.now() + 60_000);
             } finally {
               mirroredOrderInFlightRef.current.delete(dedupKey);
             }
@@ -6952,11 +6973,9 @@ export default function App() {
               { ...order, status: 'completed' },
               'auto_completed_20d'
             );
-          } else {
-            autoCompleted20dTriggeredRef.current.delete(order.id);
           }
         } catch {
-          autoCompleted20dTriggeredRef.current.delete(order.id);
+          // Keep order.id marked for this session to avoid retry/rollback loops
         } finally {
           autoCompleted20dInFlightRef.current.delete(order.id);
         }
@@ -6997,7 +7016,7 @@ export default function App() {
         ? 'partial_confirmed'
         : 'confirmed';
       void updateRealOrder(order.id, { status: targetStatus }).catch(() => {
-        reconciledConfirmedOrdersRef.current.delete(order.id);
+        // Keep order.id marked for this session so a rejected write NEVER causes optimistic-write/rollback pulsing
       });
     }
   }, [effectiveOrders, profile?.uid, ordersLiveSyncedUid]);
@@ -7116,9 +7135,16 @@ export default function App() {
     ) => {
       if (!profile) return;
       if (order.status === 'cancelled' || !isOrderStockConfirmedStatus(order)) {
-        showToast(
-          'Pagamento bloqueado: aguarde a confirmação de disponibilidade em estoque.'
+        const blockedMsg =
+          order.status === 'cancelled'
+            ? 'Este pedido foi cancelado e não pode mais ser pago.'
+            : 'Pagamento bloqueado: aguarde a confirmação de disponibilidade em estoque.';
+        setChatOrderModalCharge((prev) =>
+          prev && prev.orderId === order.id
+            ? { ...prev, isLoading: false, errorMessage: blockedMsg }
+            : prev
         );
+        showToast(blockedMsg);
         return;
       }
       const isDirectMfg =
@@ -13607,9 +13633,17 @@ export default function App() {
         onClose={() => setChatOrderModalCharge(null)}
         onCopySuccess={(msg) => showToast(msg)}
         onRetryGenerate={async ({ orderId, paymentMethod, installments, cpfCnpj }) => {
-          const target = ordersById.get(orderId);
+          const target =
+            ordersById.get(orderId) ||
+            effectiveOrders.find((o) => o.id === orderId);
           if (!target) {
-            showToast('Pedido não encontrado para gerar pagamento.');
+            const msg = 'Pedido não encontrado para gerar pagamento. Reabra o pedido e tente novamente.';
+            setChatOrderModalCharge((prev) =>
+              prev && prev.orderId === orderId
+                ? { ...prev, isLoading: false, errorMessage: msg }
+                : prev
+            );
+            showToast(msg);
             return;
           }
           await handlePayOrderInChat(target, {
