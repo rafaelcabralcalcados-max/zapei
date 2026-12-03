@@ -718,6 +718,19 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidRatingAggregateUpdate(data) {
+      return ('ratingAverage' in data) && data.ratingAverage is number && data.ratingAverage >= 0 && data.ratingAverage <= 5
+        && ('ratingCount' in data) && data.ratingCount is number && data.ratingCount >= 0 && data.ratingCount <= 1000000
+        && ('lastRatingReviewId' in data) && isValidId(data.lastRatingReviewId)
+        && data.updatedAt is timestamp;
+    }
+
+    function isOrderEligibleForReview(orderData) {
+      return orderData.status in ['dispatched', 'completed']
+        || ('shippingReceiptUrl' in orderData && orderData.shippingReceiptUrl is string && orderData.shippingReceiptUrl.size() > 0)
+        || ('factoryShippingReceiptUrl' in orderData && orderData.factoryShippingReceiptUrl is string && orderData.factoryShippingReceiptUrl.size() > 0);
+    }
+
     function isValidDeliveryReport(data) {
       return data.keys().hasAll([
           'reportCode', 'orderId', 'orderCode',
@@ -784,6 +797,18 @@ service cloud.firestore {
         && (!('liftNote' in data) || (data.liftNote is string && data.liftNote.size() <= 500))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function uidBanKey(uid) {
+      return 'uid_' + uid;
+    }
+
+    function isUserCommerciallyBanned(uid) {
+      return (exists(/databases/$(database)/documents/commercial_bans/$(uidBanKey(uid)))
+          && get(/databases/$(database)/documents/commercial_bans/$(uidBanKey(uid))).data.status == 'active')
+        || (exists(/databases/$(database)/documents/users/$(uid))
+          && 'commercialBanned' in get(/databases/$(database)/documents/users/$(uid)).data
+          && get(/databases/$(database)/documents/users/$(uid)).data.commercialBanned == true);
     }
 
     function isGroupMember(groupId) {
@@ -967,13 +992,13 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified() && isValidId(userId)
-        && isValidUserPublic(incoming())
         && incoming().uid == existing().uid
-        && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
           // Tier 1: Owner updates profile, commercial mode, or bounded subscription transitions
           (userId == request.auth.uid
+            && isValidUserPublic(incoming())
+            && incoming().createdAt == existing().createdAt
             && (!('commercialBanned' in existing()) || existing().commercialBanned == false || (incoming().commercialBanned == true && incoming().commercialMode == 'buyer' && incoming().hasStorefront == false))
             && (!('commercialBanned' in incoming()) || incoming().commercialBanned == false || (incoming().commercialMode == 'buyer' && incoming().hasStorefront == false))
             && (incoming().commercialMode == 'buyer' || !('commercialMode' in incoming().diff(existing()).affectedKeys()) || ('cpfVerified' in incoming() && incoming().cpfVerified == true))
@@ -1016,14 +1041,21 @@ service cloud.firestore {
               'resellerReleasePreference', 'resellerReleaseNote', 'defaultCarrierDeadlineDays',
               'updatedAt'
             ])) ||
-          // Tier 2: Order-verified reviewer atomically updates star rating aggregate
-          (incoming().diff(existing()).affectedKeys().hasOnly(['ratingAverage', 'ratingCount', 'lastRatingReviewId', 'updatedAt'])
-            && 'lastRatingReviewId' in incoming()
-            && existsAfter(/databases/$(database)/documents/reviews/$(incoming().lastRatingReviewId))
-            && getAfter(/databases/$(database)/documents/reviews/$(incoming().lastRatingReviewId)).data.reviewerId == request.auth.uid
-            && getAfter(/databases/$(database)/documents/reviews/$(incoming().lastRatingReviewId)).data.targetUid == userId) ||
+          // Tier 2: Order-verified reviewer updates star rating aggregate
+          (isValidRatingAggregateUpdate(incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['ratingAverage', 'ratingCount', 'lastRatingReviewId', 'updatedAt'])
+            && (
+              (existsAfter(/databases/$(database)/documents/reviews/$(incoming().lastRatingReviewId))
+                && getAfter(/databases/$(database)/documents/reviews/$(incoming().lastRatingReviewId)).data.reviewerId == request.auth.uid
+                && getAfter(/databases/$(database)/documents/reviews/$(incoming().lastRatingReviewId)).data.targetUid == userId)
+              || (exists(/databases/$(database)/documents/reviews/$(incoming().lastRatingReviewId))
+                && get(/databases/$(database)/documents/reviews/$(incoming().lastRatingReviewId)).data.reviewerId == request.auth.uid
+                && get(/databases/$(database)/documents/reviews/$(incoming().lastRatingReviewId)).data.targetUid == userId)
+            )) ||
           // Tier 3: Support/Admin applies or lifts exclusive commercial ban and manages plan/trial status
           (isAdmin()
+            && isValidUserPublic(incoming())
+            && incoming().createdAt == existing().createdAt
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'commercialBanned', 'commercialBanReason', 'commercialBanAtMs',
               'commercialMode', 'hasStorefront', 'subscriptionStatus', 'trialEndsAt',
@@ -1127,11 +1159,11 @@ service cloud.firestore {
         && incoming().uid == request.auth.uid
         && incoming().updatedAt == request.time;
       allow update: if isVerified() && isValidId(userId)
-        && isValidPublicDirectoryEntry(incoming())
         && incoming().uid == existing().uid
         && incoming().updatedAt == request.time
         && (
           (isOwner(userId)
+            && isValidPublicDirectoryEntry(incoming())
             && (!('commercialBanned' in existing()) || existing().commercialBanned == false || (incoming().commercialBanned == true && incoming().hasStorefront == false && incoming().role == 'normal'))
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'displayNameLower', 'initials', 'statusMessage',
@@ -1140,12 +1172,18 @@ service cloud.firestore {
               'commercialBanned',
               'isOnline', 'lastSeenAt', 'showOnlineStatus', 'showLastSeen', 'updatedAt'
             ])) ||
-          (incoming().diff(existing()).affectedKeys().hasOnly(['ratingAverage', 'ratingCount', 'lastRatingReviewId', 'updatedAt'])
-            && 'lastRatingReviewId' in incoming()
-            && existsAfter(/databases/$(database)/documents/reviews/$(incoming().lastRatingReviewId))
-            && getAfter(/databases/$(database)/documents/reviews/$(incoming().lastRatingReviewId)).data.reviewerId == request.auth.uid
-            && getAfter(/databases/$(database)/documents/reviews/$(incoming().lastRatingReviewId)).data.targetUid == userId) ||
+          (isValidRatingAggregateUpdate(incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['ratingAverage', 'ratingCount', 'lastRatingReviewId', 'updatedAt'])
+            && (
+              (existsAfter(/databases/$(database)/documents/reviews/$(incoming().lastRatingReviewId))
+                && getAfter(/databases/$(database)/documents/reviews/$(incoming().lastRatingReviewId)).data.reviewerId == request.auth.uid
+                && getAfter(/databases/$(database)/documents/reviews/$(incoming().lastRatingReviewId)).data.targetUid == userId)
+              || (exists(/databases/$(database)/documents/reviews/$(incoming().lastRatingReviewId))
+                && get(/databases/$(database)/documents/reviews/$(incoming().lastRatingReviewId)).data.reviewerId == request.auth.uid
+                && get(/databases/$(database)/documents/reviews/$(incoming().lastRatingReviewId)).data.targetUid == userId)
+            )) ||
           (isAdmin()
+            && isValidPublicDirectoryEntry(incoming())
             && incoming().diff(existing()).affectedKeys().hasOnly(['commercialBanned', 'role', 'hasStorefront', 'updatedAt']))
         );
       // Storefront protection: never delete directory docs; owner-only storefront closure updates hasStorefront/role.
@@ -1229,6 +1267,8 @@ service cloud.firestore {
       allow create: if isVerified() && isValidId(connectionId)
         && isValidConnection(incoming())
         && incoming().resellerId == request.auth.uid
+        && !isUserCommerciallyBanned(incoming().resellerId)
+        && !isUserCommerciallyBanned(incoming().factoryId)
         && 'approvalStatus' in incoming()
         && incoming().approvalStatus == 'pending'
         && incoming().createdAt == request.time
@@ -1254,13 +1294,16 @@ service cloud.firestore {
                 && 'approvalStatus' in existing()
                 && existing().approvalStatus == 'rejected'
                 && 'approvalStatus' in incoming()
-                && incoming().approvalStatus == 'pending')
+                && incoming().approvalStatus == 'pending'
+                && !isUserCommerciallyBanned(existing().resellerId)
+                && !isUserCommerciallyBanned(existing().factoryId))
             )) ||
           // Action 2: Manufacturer accepts, rejects, or revokes reseller authorization
           (existing().factoryId == request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly(['approvalStatus', 'paused', 'updatedAt'])
             && 'approvalStatus' in incoming()
-            && incoming().approvalStatus in ['pending', 'approved', 'rejected']) ||
+            && incoming().approvalStatus in ['pending', 'approved', 'rejected']
+            && (incoming().approvalStatus != 'approved' || (!isUserCommerciallyBanned(existing().resellerId) && !isUserCommerciallyBanned(existing().factoryId)))) ||
           // Action 3: Admin override
           (isAdmin()
             && incoming().diff(existing()).affectedKeys().hasOnly(['approvalStatus', 'paused', 'updatedAt']))
@@ -1332,6 +1375,10 @@ service cloud.firestore {
       allow create: if isVerified() && isValidId(orderId)
         && isValidOrder(incoming())
         && incoming().buyerId == request.auth.uid
+        && !isUserCommerciallyBanned(incoming().buyerId)
+        && !isUserCommerciallyBanned(incoming().resellerId)
+        && (incoming().factoryIds.size() == 0
+          || !isUserCommerciallyBanned(incoming().factoryIds[0]))
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified() && isValidId(orderId)
@@ -1827,7 +1874,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && exists(/databases/$(database)/documents/orders/$(incoming().orderId))
         && (
-          get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.status in ['dispatched', 'completed']
+          isOrderEligibleForReview(get(/databases/$(database)/documents/orders/$(incoming().orderId)).data)
           || ('subOrderId' in incoming()
             && incoming().subOrderId.size() > 0
             && exists(/databases/$(database)/documents/sub_orders/$(incoming().subOrderId))
@@ -1837,7 +1884,10 @@ service cloud.firestore {
         && (
           (incoming().reviewerRole == 'buyer'
             && get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.buyerId == request.auth.uid
-            && incoming().targetUid == get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.resellerId) ||
+            && (
+              incoming().targetUid == get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.resellerId
+              || incoming().targetUid in get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.factoryIds
+            )) ||
           (incoming().reviewerRole == 'reseller'
             && get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.resellerId == request.auth.uid
             && incoming().targetRole == 'manufacturer'

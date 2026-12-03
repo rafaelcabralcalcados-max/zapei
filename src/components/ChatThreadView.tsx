@@ -292,7 +292,15 @@ interface ChatThreadViewProps {
   onRateOrderInChat?: (order: MixedOrder) => void;
   reviewedOrderStarsByOrderId?: Map<string, number>;
   onPreviewAvatar?: (target: AvatarPreviewTarget) => void;
-  prefilledDraft?: { id: string; text: string } | null;
+  prefilledDraft?: {
+    id: string;
+    text: string;
+    basePrefix?: string;
+    orderCode?: string;
+    participantLabel?: string;
+    quickReasons?: string[];
+  } | null;
+  onConsumePrefilledDraft?: (draftId: string) => void;
   isPeerBlocked?: boolean;
   isChatMuted?: boolean;
   isChatFavorite?: boolean;
@@ -954,6 +962,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   reviewedOrderStarsByOrderId,
   onPreviewAvatar,
   prefilledDraft,
+  onConsumePrefilledDraft,
   isPeerBlocked = false,
   isChatMuted = false,
   isChatFavorite = false,
@@ -973,6 +982,14 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   groupInfo,
 }) => {
   const [draft, setDraft] = useState('');
+  const [activeOrderPrefillBar, setActiveOrderPrefillBar] = useState<{
+    id: string;
+    basePrefix: string;
+    orderCode: string;
+    participantLabel?: string;
+    quickReasons: string[];
+    selectedReason: string;
+  } | null>(null);
   const [sending, setSending] = useState(false);
   const [recording, setRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
@@ -1032,6 +1049,39 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     if (appliedPrefillIdRef.current === prefilledDraft.id) return;
     appliedPrefillIdRef.current = prefilledDraft.id;
     setDraft(prefilledDraft.text);
+    onConsumePrefilledDraft?.(prefilledDraft.id);
+    if (
+      prefilledDraft.basePrefix &&
+      prefilledDraft.orderCode &&
+      prefilledDraft.quickReasons &&
+      prefilledDraft.quickReasons.length > 0
+    ) {
+      setActiveOrderPrefillBar({
+        id: prefilledDraft.id,
+        basePrefix: prefilledDraft.basePrefix,
+        orderCode: prefilledDraft.orderCode,
+        participantLabel: prefilledDraft.participantLabel,
+        quickReasons: prefilledDraft.quickReasons,
+        selectedReason: prefilledDraft.quickReasons[0] || '',
+      });
+    } else {
+      setActiveOrderPrefillBar(null);
+    }
+    if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        const el = composerInputRef.current;
+        if (!el) return;
+        el.style.height = 'auto';
+        el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
+        el.focus();
+        const len = el.value.length;
+        try {
+          el.setSelectionRange(len, len);
+        } catch {
+          // ignore on unsupported inputs
+        }
+      });
+    }
   }, [prefilledDraft]);
 
   useEffect(() => {
@@ -2903,6 +2953,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
 
     clearTypingIndicator();
     setDraft('');
+    setActiveOrderPrefillBar(null);
     if (composerInputRef.current) {
       composerInputRef.current.style.height = 'auto';
     }
@@ -6292,6 +6343,60 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
           onChange={handleImagePicked}
           className="hidden"
         />
+
+        {activeOrderPrefillBar && !isPeerBlocked && !recording && (
+          <div className="mb-2 rounded-2xl border border-emerald-200/80 bg-emerald-50/70 px-3 py-2">
+            <div className="flex items-center justify-between gap-2">
+              <p className="truncate text-[11px] font-bold text-[#0E7A34]">
+                Pedido {activeOrderPrefillBar.orderCode}
+                {activeOrderPrefillBar.participantLabel
+                  ? ` · ${activeOrderPrefillBar.participantLabel}`
+                  : ''}{' '}
+                · Escolha ou edite o motivo:
+              </p>
+              <button
+                type="button"
+                onClick={() => setActiveOrderPrefillBar(null)}
+                aria-label="Fechar sugestões de motivo"
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-emerald-800/70 hover:bg-emerald-100 hover:text-emerald-950"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {activeOrderPrefillBar.quickReasons.map((reason) => {
+                const isSelected = activeOrderPrefillBar.selectedReason === reason;
+                return (
+                  <button
+                    key={reason}
+                    type="button"
+                    onClick={() => {
+                      const nextText = `${activeOrderPrefillBar.basePrefix}${reason}.`;
+                      setDraft(nextText);
+                      setActiveOrderPrefillBar((prev) =>
+                        prev ? { ...prev, selectedReason: reason } : null
+                      );
+                      window.requestAnimationFrame(() => {
+                        const el = composerInputRef.current;
+                        if (!el) return;
+                        el.style.height = 'auto';
+                        el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
+                        el.focus();
+                      });
+                    }}
+                    className={`rounded-lg border px-2 py-1 text-[10px] font-bold transition ${
+                      isSelected
+                        ? 'border-[#0E7A34] bg-[#0E7A34] text-white'
+                        : 'border-emerald-200 bg-white text-[#0E7A34] hover:bg-emerald-100/70'
+                    }`}
+                  >
+                    {reason}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {isPeerBlocked ? (
           <div className="flex w-full items-center justify-between gap-3 rounded-2xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs">

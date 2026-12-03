@@ -115,14 +115,18 @@ function getOrderOverallBadge(
       className: 'bg-emerald-100 text-[#0E7A34] border-emerald-200',
     };
   }
-  if (overrideDispatched ?? order.status === 'dispatched') {
+  const paid = isOrderPaidStatus(order);
+  const hasDispatched =
+    overrideDispatched ??
+    (order.status === 'dispatched' ||
+      Boolean(order.shippingReceiptUrl?.trim() || order.shippingDispatchedAtMs));
+  if (hasDispatched) {
     return {
-      label: 'Enviado',
-      className: 'bg-emerald-100 text-[#0E7A34] border-emerald-300',
+      label: paid ? 'Pago · Em trânsito' : 'Em trânsito',
+      className: 'bg-teal-50 text-teal-800 border-teal-200',
     };
   }
   const stockOk = isOrderStockConfirmed(order);
-  const paid = isOrderPaidStatus(order);
   const hasAddress = useFactoryAddress
     ? Boolean(order.factoryDeliveryAddress?.trim())
     : Boolean(order.deliveryAddress?.trim());

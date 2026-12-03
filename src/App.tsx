@@ -656,7 +656,12 @@ export default function App() {
   const [helpModalContext, setHelpModalContext] = useState<HelpCenterContext | null>(null);
   const [chatPrefilledDraft, setChatPrefilledDraft] = useState<{
     id: string;
+    peerUid: string;
     text: string;
+    basePrefix?: string;
+    orderCode?: string;
+    participantLabel?: string;
+    quickReasons?: string[];
   } | null>(null);
 
   // Active Chat Thread & Messages
@@ -2870,8 +2875,12 @@ export default function App() {
           asaasChargeStatus: paidOv.asaasStatus || 'CONFIRMED',
         }).catch(() => {});
         if (profile.uid === order.resellerId) {
+          const paidMethod = order.paymentMethod === 'credit_card' ? 'Cartão' : 'À vista';
           for (const sub of order.subOrders) {
             void updateRealPayment(`pay_fr_${sub.id}`, {
+              ...(sub.factoryId === profile.uid
+                ? { status: 'Quitado' as const, method: paidMethod as 'Cartão' | 'À vista' }
+                : {}),
               ...(paidOv.chargeId ? { asaasChargeId: paidOv.chargeId } : {}),
               asaasChargeStatus: paidOv.asaasStatus || 'CONFIRMED',
             }).catch(() => {});
@@ -2879,10 +2888,12 @@ export default function App() {
         }
       } else if (isFactoryParticipant) {
         syncedPaidFirestoreIdsRef.current.add(order.id);
+        const paidMethod = order.paymentMethod === 'credit_card' ? 'Cartão' : 'À vista';
         for (const sub of order.subOrders) {
           if (sub.factoryId !== profile.uid) continue;
           void updateRealPayment(`pay_fr_${sub.id}`, {
             status: 'Quitado' as const,
+            method: paidMethod as 'Cartão' | 'À vista',
             ...(paidOv.chargeId ? { asaasChargeId: paidOv.chargeId } : {}),
             asaasChargeStatus: paidOv.asaasStatus || 'CONFIRMED',
           }).catch(() => {});
@@ -2995,12 +3006,20 @@ export default function App() {
       );
     })();
     const uid = profile?.uid;
+    const paidOrderIdsFromPayments = new Set<string>();
+    for (const p of payments) {
+      if (p.status === 'Quitado' || isAsaasChargePaid(p.asaasChargeStatus)) {
+        paidOrderIdsFromPayments.add(p.orderId);
+      }
+    }
     return combinedOrders
       .map((o) => {
         const ov = localCancelledOrders[o.id];
         const paidOv = localPaidOrders[o.id];
+        const paidFromPayment = paidOrderIdsFromPayments.has(o.id);
         const isOrderPaidKnown =
           Boolean(paidOv) ||
+          paidFromPayment ||
           isAsaasChargePaid(o.asaasChargeStatus) ||
           o.resellerShareReleaseStatus === 'held' ||
           o.resellerShareReleaseStatus === 'released_on_receipt' ||
@@ -3025,11 +3044,15 @@ export default function App() {
           };
         }
         let nextOrder = o;
-        if (paidOv && o.status !== 'cancelled' && !isAsaasChargePaid(o.asaasChargeStatus)) {
+        if (
+          (paidOv || paidFromPayment) &&
+          o.status !== 'cancelled' &&
+          !isAsaasChargePaid(o.asaasChargeStatus)
+        ) {
           nextOrder = {
             ...nextOrder,
-            asaasChargeId: paidOv.chargeId || nextOrder.asaasChargeId,
-            asaasChargeStatus: paidOv.asaasStatus || 'CONFIRMED',
+            asaasChargeId: paidOv?.chargeId || nextOrder.asaasChargeId,
+            asaasChargeStatus: paidOv?.asaasStatus || 'CONFIRMED',
           };
         }
         const delOv = localDeliveryOrders[o.id];
@@ -3168,6 +3191,18 @@ export default function App() {
           };
         }
 
+        if (
+          nextOrder.status !== 'cancelled' &&
+          nextOrder.status !== 'completed' &&
+          nextOrder.status !== 'dispatched' &&
+          Boolean(nextOrder.shippingReceiptUrl?.trim() || nextOrder.shippingDispatchedAtMs)
+        ) {
+          nextOrder = {
+            ...nextOrder,
+            status: 'dispatched' as const,
+          };
+        }
+
         return nextOrder;
       })
       .filter(
@@ -3179,6 +3214,7 @@ export default function App() {
   }, [
     orders,
     olderOrders,
+    payments,
     localCancelledOrders,
     localPaidOrders,
     localDeliveryOrders,
@@ -3189,6 +3225,19 @@ export default function App() {
   ]);
 
   const effectivePayments = useMemo(() => {
+    const orderById = new Map(effectiveOrders.map((o) => [o.id, o]));
+    const paidOrderIds = new Set<string>(Object.keys(localPaidOrders));
+    for (const o of effectiveOrders) {
+      if (o.status !== 'cancelled' && isOrderPaid(o)) {
+        paidOrderIds.add(o.id);
+      }
+    }
+    for (const p of payments) {
+      if (p.status === 'Quitado' || isAsaasChargePaid(p.asaasChargeStatus)) {
+        paidOrderIds.add(p.orderId);
+      }
+    }
+
     return payments
       .filter(
         (p) =>
@@ -3197,7 +3246,8 @@ export default function App() {
       )
       .map((p) => {
         const ov = localCancelledOrders[p.orderId];
-        if (ov && p.status !== 'Cancelado') {
+        const isPaid = paidOrderIds.has(p.orderId);
+        if (ov && p.status !== 'Cancelado' && !isPaid) {
           return {
             ...p,
             status: 'Cancelado' as const,
@@ -3205,38 +3255,290 @@ export default function App() {
           };
         }
         const paidOv = localPaidOrders[p.orderId];
-        if (paidOv && p.status !== 'Cancelado' && p.status !== 'Quitado') {
-          return {
-            ...p,
-            status: 'Quitado' as const,
-            asaasChargeId: paidOv.chargeId || p.asaasChargeId,
-            asaasChargeStatus: paidOv.asaasStatus || 'CONFIRMED',
-          };
+        const linkedOrder = orderById.get(p.orderId);
+        if (isPaid && p.status !== 'Cancelado') {
+          const nextMethod =
+            p.method === 'Notinha' &&
+            (linkedOrder?.paymentMethod === 'pix' ||
+              linkedOrder?.paymentMethod === 'credit_card' ||
+              Boolean(paidOv) ||
+              Boolean(linkedOrder?.asaasChargeId))
+              ? linkedOrder?.paymentMethod === 'credit_card'
+                ? ('Cartão' as const)
+                : ('À vista' as const)
+              : p.method;
+          if (p.status !== 'Quitado' || nextMethod !== p.method || paidOv) {
+            return {
+              ...p,
+              status: 'Quitado' as const,
+              method: nextMethod,
+              asaasChargeId: paidOv?.chargeId || linkedOrder?.asaasChargeId || p.asaasChargeId,
+              asaasChargeStatus:
+                paidOv?.asaasStatus ||
+                linkedOrder?.asaasChargeStatus ||
+                p.asaasChargeStatus ||
+                'CONFIRMED',
+            };
+          }
         }
         return p;
       });
-  }, [payments, localCancelledOrders, localPaidOrders, deletedOrderIds, expiredCancelledOrderIds]);
+  }, [
+    payments,
+    effectiveOrders,
+    localCancelledOrders,
+    localPaidOrders,
+    deletedOrderIds,
+    expiredCancelledOrderIds,
+  ]);
 
-  const effectiveAdminOrders = useMemo(
-    () =>
-      adminOrders.filter(
+  const effectiveAdminOrders = useMemo(() => {
+    const paidFromAdminPayments = new Set<string>();
+    for (const p of adminPayments) {
+      if (p.status === 'Quitado' || isAsaasChargePaid(p.asaasChargeStatus)) {
+        paidFromAdminPayments.add(p.orderId);
+      }
+    }
+    for (const p of payments) {
+      if (p.status === 'Quitado' || isAsaasChargePaid(p.asaasChargeStatus)) {
+        paidFromAdminPayments.add(p.orderId);
+      }
+    }
+
+    return adminOrders
+      .map((o) => {
+        const ov = localCancelledOrders[o.id];
+        const paidOv = localPaidOrders[o.id];
+        const paidFromPayment = paidFromAdminPayments.has(o.id);
+        const isOrderPaidKnown =
+          Boolean(paidOv) ||
+          paidFromPayment ||
+          isAsaasChargePaid(o.asaasChargeStatus) ||
+          o.resellerShareReleaseStatus === 'held' ||
+          o.resellerShareReleaseStatus === 'released_on_receipt' ||
+          o.resellerShareReleaseStatus === 'released_on_delivery' ||
+          o.status === 'logistics_sent' ||
+          o.status === 'dispatched' ||
+          o.status === 'completed';
+
+        if (
+          ov &&
+          !(o.status === 'cancelled' && o.stockRestored) &&
+          !isOrderPaidKnown
+        ) {
+          return {
+            ...o,
+            status: 'cancelled' as const,
+            stockRestored: true,
+            cancelledAtMs: ov.cancelledAtMs || o.cancelledAtMs || Date.now(),
+            cancelReason: ov.cancelReason || o.cancelReason,
+            asaasChargeStatus: ov.asaasChargeStatus || o.asaasChargeStatus || 'CANCELLED',
+            subOrders: o.subOrders.map((s) => ({ ...s, status: 'cancelled' as const })),
+          };
+        }
+
+        let nextOrder = o;
+        if (
+          (paidOv || paidFromPayment) &&
+          nextOrder.status !== 'cancelled' &&
+          !isAsaasChargePaid(nextOrder.asaasChargeStatus)
+        ) {
+          nextOrder = {
+            ...nextOrder,
+            asaasChargeId: paidOv?.chargeId || nextOrder.asaasChargeId,
+            asaasChargeStatus: paidOv?.asaasStatus || 'CONFIRMED',
+          };
+        }
+
+        const delOv = localDeliveryOrders[o.id];
+        if (delOv && nextOrder.status !== 'cancelled') {
+          const shouldApplyCustomer =
+            Boolean(delOv.deliveryAddress?.trim()) &&
+            (!nextOrder.deliveryAddress?.trim() ||
+              !nextOrder.volumeMarkingNote?.trim() ||
+              (delOv.deliveryAddressSubmittedAtMs || 0) >
+                (nextOrder.deliveryAddressSubmittedAtMs || 0));
+          const shouldApplyFactory =
+            Boolean(delOv.factoryDeliveryAddress?.trim()) &&
+            (!nextOrder.factoryDeliveryAddress?.trim() ||
+              !nextOrder.factoryVolumeMarkingNote?.trim() ||
+              (delOv.factoryDeliverySubmittedAtMs || 0) >
+                (nextOrder.factoryDeliverySubmittedAtMs || 0));
+          const shouldApplyFactoryProof =
+            Boolean(delOv.factoryShippingReceiptUrl?.trim()) &&
+            (!nextOrder.factoryShippingReceiptUrl?.trim() ||
+              (delOv.factoryShippingDispatchedAtMs || 0) >
+                (nextOrder.factoryShippingDispatchedAtMs || 0));
+          const shouldApplyCustomerProof =
+            (Boolean(delOv.shippingReceiptUrl?.trim()) &&
+              (!nextOrder.shippingReceiptUrl?.trim() ||
+                (delOv.shippingDispatchedAtMs || 0) >
+                  (nextOrder.shippingDispatchedAtMs || 0))) ||
+            (Boolean(delOv.customerDispatched) &&
+              nextOrder.status !== 'dispatched' &&
+              nextOrder.status !== 'completed');
+
+          if (
+            shouldApplyCustomer ||
+            shouldApplyFactory ||
+            shouldApplyFactoryProof ||
+            shouldApplyCustomerProof
+          ) {
+            nextOrder = {
+              ...nextOrder,
+              ...(shouldApplyCustomer
+                ? {
+                    deliveryAddress: delOv.deliveryAddress,
+                    volumeMarkingNote: delOv.volumeMarkingNote,
+                    deliveryAddressSubmittedAtMs: delOv.deliveryAddressSubmittedAtMs,
+                  }
+                : {}),
+              ...(shouldApplyFactory
+                ? {
+                    factoryDeliveryMode: delOv.factoryDeliveryMode,
+                    factoryDeliveryAddress: delOv.factoryDeliveryAddress,
+                    factoryVolumeMarkingNote: delOv.factoryVolumeMarkingNote,
+                    factoryDeliverySubmittedAtMs: delOv.factoryDeliverySubmittedAtMs,
+                  }
+                : {}),
+              ...(shouldApplyFactoryProof
+                ? {
+                    factoryShippingReceiptNote: delOv.factoryShippingReceiptNote,
+                    factoryShippingReceiptUrl: delOv.factoryShippingReceiptUrl,
+                    factoryShippingDispatchedAtMs: delOv.factoryShippingDispatchedAtMs,
+                  }
+                : {}),
+              ...(shouldApplyCustomerProof
+                ? {
+                    ...(delOv.shippingReceiptNote
+                      ? { shippingReceiptNote: delOv.shippingReceiptNote }
+                      : {}),
+                    ...(delOv.shippingReceiptUrl
+                      ? { shippingReceiptUrl: delOv.shippingReceiptUrl }
+                      : {}),
+                    ...(delOv.shippingDispatchedAtMs
+                      ? { shippingDispatchedAtMs: delOv.shippingDispatchedAtMs }
+                      : {}),
+                    ...(delOv.customerDispatched &&
+                    nextOrder.status !== 'dispatched' &&
+                    nextOrder.status !== 'completed'
+                      ? { status: 'dispatched' as const }
+                      : {}),
+                  }
+                : {}),
+            };
+          }
+        }
+
+        const hasDispatchedEvidence =
+          Boolean(nextOrder.shippingReceiptUrl?.trim() || nextOrder.shippingDispatchedAtMs) ||
+          Boolean(
+            nextOrder.factoryShippingReceiptUrl?.trim() ||
+              nextOrder.factoryShippingDispatchedAtMs
+          ) ||
+          nextOrder.subOrders.some(
+            (s) => s.status === 'dispatched' || s.receiptAttached || Boolean(s.receiptUrl?.trim())
+          );
+
+        if (
+          nextOrder.status !== 'cancelled' &&
+          nextOrder.status !== 'completed' &&
+          nextOrder.status !== 'dispatched' &&
+          hasDispatchedEvidence
+        ) {
+          nextOrder = {
+            ...nextOrder,
+            status: 'dispatched' as const,
+          };
+        }
+
+        return nextOrder;
+      })
+      .filter(
         (o) =>
           !deletedOrderIds.has(o.id) &&
           !expiredCancelledOrderIds.has(o.id) &&
           !isCancelledOrderExpired24h(o, retentionClockMs)
-      ),
-    [adminOrders, deletedOrderIds, expiredCancelledOrderIds, retentionClockMs]
-  );
+      );
+  }, [
+    adminOrders,
+    adminPayments,
+    payments,
+    localCancelledOrders,
+    localPaidOrders,
+    localDeliveryOrders,
+    deletedOrderIds,
+    expiredCancelledOrderIds,
+    retentionClockMs,
+  ]);
 
-  const effectiveAdminPayments = useMemo(
-    () =>
-      adminPayments.filter(
+  const effectiveAdminPayments = useMemo(() => {
+    const adminOrderById = new Map(effectiveAdminOrders.map((o) => [o.id, o]));
+    const paidOrderIds = new Set<string>(Object.keys(localPaidOrders));
+    for (const o of effectiveAdminOrders) {
+      if (o.status !== 'cancelled' && isOrderPaid(o)) {
+        paidOrderIds.add(o.id);
+      }
+    }
+    for (const p of adminPayments) {
+      if (p.status === 'Quitado' || isAsaasChargePaid(p.asaasChargeStatus)) {
+        paidOrderIds.add(p.orderId);
+      }
+    }
+
+    return adminPayments
+      .filter(
         (p) =>
           p.status === 'Quitado' ||
           (!deletedOrderIds.has(p.orderId) && !expiredCancelledOrderIds.has(p.orderId))
-      ),
-    [adminPayments, deletedOrderIds, expiredCancelledOrderIds]
-  );
+      )
+      .map((p) => {
+        const ov = localCancelledOrders[p.orderId];
+        const isPaid = paidOrderIds.has(p.orderId);
+        if (ov && p.status !== 'Cancelado' && !isPaid) {
+          return {
+            ...p,
+            status: 'Cancelado' as const,
+            asaasChargeStatus: ov.asaasChargeStatus || p.asaasChargeStatus || 'CANCELLED',
+          };
+        }
+        const paidOv = localPaidOrders[p.orderId];
+        const linkedOrder = adminOrderById.get(p.orderId);
+        if (isPaid && p.status !== 'Cancelado') {
+          const nextMethod =
+            p.method === 'Notinha' &&
+            (linkedOrder?.paymentMethod === 'pix' ||
+              linkedOrder?.paymentMethod === 'credit_card' ||
+              Boolean(paidOv) ||
+              Boolean(linkedOrder?.asaasChargeId))
+              ? linkedOrder?.paymentMethod === 'credit_card'
+                ? ('Cartão' as const)
+                : ('À vista' as const)
+              : p.method;
+          if (p.status !== 'Quitado' || nextMethod !== p.method || paidOv) {
+            return {
+              ...p,
+              status: 'Quitado' as const,
+              method: nextMethod,
+              asaasChargeId: paidOv?.chargeId || linkedOrder?.asaasChargeId || p.asaasChargeId,
+              asaasChargeStatus:
+                paidOv?.asaasStatus ||
+                linkedOrder?.asaasChargeStatus ||
+                p.asaasChargeStatus ||
+                'CONFIRMED',
+            };
+          }
+        }
+        return p;
+      });
+  }, [
+    adminPayments,
+    effectiveAdminOrders,
+    localCancelledOrders,
+    localPaidOrders,
+    deletedOrderIds,
+    expiredCancelledOrderIds,
+  ]);
 
   // Automatic 24-hour hard-delete sweep for cancelled (unpaid) orders:
   // Permanently removes every trace across Firestore (orders, sub_orders, payments, chat messages),
@@ -5334,6 +5636,7 @@ export default function App() {
       setActiveStorefrontOwner(null);
       setChatPrefilledDraft({
         id: `sup_${Date.now()}`,
+        peerUid: OFFICIAL_SUPPORT_UID,
         text: prefillMessage,
       });
       void openChatWithPeer({
@@ -6282,9 +6585,13 @@ export default function App() {
           r.reviewerId === profile.uid &&
           r.targetUid === targetUid
       );
+      const matchedSub =
+        order.subOrders.find((s) => s.status === 'dispatched' || s.status === 'completed') ||
+        order.subOrders[0];
       setChatReviewTarget({
         orderId: order.id,
         orderCode: order.orderCode,
+        subOrderId: matchedSub?.id,
         targetUid,
         targetName,
         targetRole,
@@ -6724,13 +7031,21 @@ export default function App() {
         }).catch(() => {});
       }
       if (profile?.uid === order.resellerId) {
+        const paidMethod = order.paymentMethod === 'credit_card' ? 'Cartão' : 'À vista';
         await updateRealPayment(`pay_rb_${order.id}`, {
           ...(statusRes.mappedPaymentStatus ? { status: statusRes.mappedPaymentStatus } : {}),
+          ...(confirmedPaid ? { method: paidMethod as 'Cartão' | 'À vista' } : {}),
           ...(statusRes.chargeId ? { asaasChargeId: statusRes.chargeId } : {}),
           ...(nextAsaasStatus ? { asaasChargeStatus: nextAsaasStatus } : {}),
         }).catch(() => {});
         for (const sub of order.subOrders) {
           await updateRealPayment(`pay_fr_${sub.id}`, {
+            ...(sub.factoryId === profile.uid && statusRes.mappedPaymentStatus
+              ? { status: statusRes.mappedPaymentStatus }
+              : {}),
+            ...(sub.factoryId === profile.uid && confirmedPaid
+              ? { method: paidMethod as 'Cartão' | 'À vista' }
+              : {}),
             ...(statusRes.chargeId ? { asaasChargeId: statusRes.chargeId } : {}),
             ...(nextAsaasStatus ? { asaasChargeStatus: nextAsaasStatus } : {}),
           }).catch(() => {});
@@ -6741,10 +7056,12 @@ export default function App() {
           ...(nextAsaasStatus ? { asaasChargeStatus: nextAsaasStatus } : {}),
         }).catch(() => {});
       } else if (profile?.uid && order.factoryIds.includes(profile.uid)) {
+        const paidMethod = order.paymentMethod === 'credit_card' ? 'Cartão' : 'À vista';
         for (const sub of order.subOrders) {
           if (sub.factoryId !== profile.uid) continue;
           await updateRealPayment(`pay_fr_${sub.id}`, {
             ...(statusRes.mappedPaymentStatus ? { status: statusRes.mappedPaymentStatus } : {}),
+            ...(confirmedPaid ? { method: paidMethod as 'Cartão' | 'À vista' } : {}),
             ...(statusRes.chargeId ? { asaasChargeId: statusRes.chargeId } : {}),
             ...(nextAsaasStatus ? { asaasChargeStatus: nextAsaasStatus } : {}),
           }).catch(() => {});
@@ -6758,6 +7075,11 @@ export default function App() {
   const ordersById = useMemo(
     () => new Map(effectiveOrders.map((o) => [o.id, o])),
     [effectiveOrders]
+  );
+
+  const adminOrdersById = useMemo(
+    () => new Map(effectiveAdminOrders.map((o) => [o.id, o])),
+    [effectiveAdminOrders]
   );
 
   const mirroredOrderFactoryRef = useRef<Set<string>>(new Set());
@@ -8750,7 +9072,18 @@ export default function App() {
   const handleRespondResellerRequest = useCallback(
     async (connection: FactoryConnection, decision: 'approved' | 'rejected') => {
       if (!profile) return;
-      await respondToResellerConnection(connection.id, decision);
+      try {
+        await respondToResellerConnection(connection.id, decision);
+      } catch (err) {
+        const msg =
+          decision === 'approved'
+            ? 'Não foi possível aprovar a parceria. Um dos participantes está bloqueado para realizar negócios no ChatFi.'
+            : err instanceof Error
+              ? err.message
+              : 'Não foi possível responder à solicitação.';
+        showToast(msg);
+        return;
+      }
 
       const factoryLabel = profile.factoryName || profile.name;
       const dirSeller = directoryUsers.find((u) => u.uid === connection.resellerId);
@@ -11689,10 +12022,13 @@ export default function App() {
                     onNotify={showToast}
                     onBack={() => setSelectedPeer(null)}
                     prefilledDraft={
-                      selectedPeer.uid === OFFICIAL_SUPPORT_UID
+                      chatPrefilledDraft && chatPrefilledDraft.peerUid === selectedPeer.uid
                         ? chatPrefilledDraft
                         : null
                     }
+                    onConsumePrefilledDraft={(draftId) => {
+                      setChatPrefilledDraft((prev) => (prev?.id === draftId ? null : prev));
+                    }}
                     onSendText={async (text) => {
                       const cleanPushPreview =
                         text.startsWith('» ') && text.includes('\n')
@@ -13038,6 +13374,7 @@ export default function App() {
                 supportTickets={adminTickets}
                 deliveryReports={deliveryReports}
                 commercialBans={commercialBans}
+                onInspectOrder={(order) => setInspectedOrderId(order.id)}
                 onUpdateUserPlan={async (params) => {
                   await updateUserPlanByAdmin(params);
                 }}
@@ -13076,6 +13413,13 @@ export default function App() {
                       : target.commercialMode === 'reseller'
                         ? 'reseller'
                         : 'normal';
+                  if (target.prefillDraft?.text) {
+                    setChatPrefilledDraft({
+                      id: `ord_chat_${Date.now()}_${target.uid}`,
+                      peerUid: target.uid,
+                      ...target.prefillDraft,
+                    });
+                  }
                   void openChatWithPeer({
                     uid: target.uid,
                     name: target.name,
@@ -13311,31 +13655,39 @@ export default function App() {
               ? firstSub.subOrderCode.split('-')[0]
               : `#${Math.floor(1000 + Math.random() * 9000)}`;
 
-            await createRealMixedOrder({
-              orderId,
-              orderCode,
-              buyerId: profile.uid,
-              buyerName: profile.name,
-              resellerId: ownerUid,
-              storefrontName,
-              subOrders,
-              buyerSubtotal,
-              buyerFinalTotal: buyerSubtotal,
-              factoryCostTotal,
-              paymentMethod,
-              installments,
-              buyerChargedTotal: splitBreakdown.buyerChargedTotal,
-              gatewayFee: splitBreakdown.gatewayFee,
-              platformFeeGross: splitBreakdown.platformGrossFee,
-              platformFeeNet: splitBreakdown.platformNetFee,
-              minimumFeeApplied: splitBreakdown.minimumRuleApplied,
-              splitFactoryNet: splitBreakdown.factoryNetTotal,
-              splitResellerNet: splitBreakdown.resellerNetTotal,
-              resellerReleasePreference,
-              resellerReleaseNote,
-              buyerReleaseOption,
-              mutualAwarenessConfirmed,
-            });
+            try {
+              await createRealMixedOrder({
+                orderId,
+                orderCode,
+                buyerId: profile.uid,
+                buyerName: profile.name,
+                resellerId: ownerUid,
+                storefrontName,
+                subOrders,
+                buyerSubtotal,
+                buyerFinalTotal: buyerSubtotal,
+                factoryCostTotal,
+                paymentMethod,
+                installments,
+                buyerChargedTotal: splitBreakdown.buyerChargedTotal,
+                gatewayFee: splitBreakdown.gatewayFee,
+                platformFeeGross: splitBreakdown.platformGrossFee,
+                platformFeeNet: splitBreakdown.platformNetFee,
+                minimumFeeApplied: splitBreakdown.minimumRuleApplied,
+                splitFactoryNet: splitBreakdown.factoryNetTotal,
+                splitResellerNet: splitBreakdown.resellerNetTotal,
+                resellerReleasePreference,
+                resellerReleaseNote,
+                buyerReleaseOption,
+                mutualAwarenessConfirmed,
+              });
+            } catch (err) {
+              const rawMsg = err instanceof Error ? err.message : '';
+              if (rawMsg.toLowerCase().includes('bloquead')) {
+                showToast(rawMsg);
+              }
+              throw err;
+            }
 
             // Send real interactive order card directly to the storefront owner's chat
             if (ownerUid !== profile.uid) {
@@ -14087,7 +14439,11 @@ export default function App() {
         </div>
       )}
       <OrderDetailsModal
-        order={inspectedOrderId ? ordersById.get(inspectedOrderId) ?? null : null}
+        order={
+          inspectedOrderId
+            ? (ordersById.get(inspectedOrderId) ?? adminOrdersById.get(inspectedOrderId) ?? null)
+            : null
+        }
         myUid={profile?.uid || ''}
         resellerSavedAddress={
           resellerShippingProfile?.address || profile?.deliveryAddress || ''
@@ -14105,6 +14461,64 @@ export default function App() {
         }
         onSubmitFactoryDeliveryDetails={handleSubmitOrderFactoryDeliveryInChat}
         onSubmitShippingReceipt={handleSubmitOrderReceiptInChat}
+        isAdmin={isSupportAdmin}
+        commercialBans={commercialBans}
+        onOpenChatWithUser={(target) => {
+          const matchedAdmin = adminUsers.find((u) => u.uid === target.uid);
+          const matchedDir = directoryUsers.find((u) => u.uid === target.uid);
+          const mappedRole: 'normal' | 'reseller' | 'manufacturer' =
+            (matchedAdmin?.commercialMode || target.commercialMode) === 'manufacturer'
+              ? 'manufacturer'
+              : (matchedAdmin?.commercialMode || target.commercialMode) === 'reseller'
+                ? 'reseller'
+                : 'normal';
+          const resolvedName = matchedAdmin?.name || matchedDir?.displayName || target.name;
+          if (target.prefillDraft?.text) {
+            setChatPrefilledDraft({
+              id: `ord_chat_${Date.now()}_${target.uid}`,
+              peerUid: target.uid,
+              ...target.prefillDraft,
+            });
+          }
+          void openChatWithPeer({
+            uid: target.uid,
+            name: resolvedName,
+            initials: matchedAdmin?.initials || getInitials(resolvedName),
+            avatarBg: matchedAdmin?.avatarBg || matchedDir?.avatarColor || '#0E7A34',
+            avatarUrl: matchedAdmin?.avatarUrl || matchedDir?.avatarUrl,
+            phone: matchedAdmin?.phone || matchedAdmin?.virtualLine || matchedDir?.virtualLine || '',
+            virtualLine: matchedAdmin?.virtualLine || matchedDir?.virtualLine,
+            hasStorefront: Boolean(matchedAdmin?.hasStorefront || matchedDir?.hasStorefront),
+            storefrontName: matchedAdmin?.storefrontName || matchedDir?.storefrontName,
+            role: mappedRole,
+            ratingAverage: matchedAdmin?.ratingAverage ?? matchedDir?.ratingAverage,
+            ratingCount: matchedAdmin?.ratingCount ?? matchedDir?.ratingCount,
+          });
+        }}
+        onBanUserCommercial={
+          isSupportAdmin && profile?.uid
+            ? async (params) => {
+                await banUserCommercialRoles({
+                  ...params,
+                  adminUid: profile.uid,
+                });
+                showToast(
+                  `${params.targetName} bloqueado (conta, CPF, telefone e número virtual) para não fazer negócios com ninguém no ChatFi. Nenhuma vitrine foi apagada.`
+                );
+              }
+            : undefined
+        }
+        onLiftCommercialBan={
+          isSupportAdmin && profile?.uid
+            ? async (params) => {
+                await liftCommercialBan({
+                  ...params,
+                  adminUid: profile.uid,
+                });
+                showToast('Bloqueio para negócios removido com sucesso.');
+              }
+            : undefined
+        }
       />
       <StarReviewModal
         target={chatReviewTarget}

@@ -3725,6 +3725,11 @@ export async function createRealFactoryConnection(params: {
   const cleanFactoryName = (params.factory.displayName.trim() || 'Fabricante ChatFi').slice(0, 100);
   const safeDeliveryValue = Math.max(0, Number(params.factory.deliveryPolicy.value) || 0);
 
+  await assertParticipantsNotBannedForBusiness({
+    actorUid: params.resellerId,
+    counterpartyUids: [params.factory.uid],
+  });
+
   try {
     const existingSnap = await getDoc(connRef);
     if (existingSnap.exists()) {
@@ -4591,6 +4596,12 @@ export async function createRealMixedOrder(params: {
   mutualAwarenessConfirmed?: boolean;
 }): Promise<void> {
   const factoryIds = Array.from(new Set(params.subOrders.map((s) => s.factoryId)));
+
+  // Enforce ChatFi commercial ban across buyer, reseller, and factories
+  await assertParticipantsNotBannedForBusiness({
+    actorUid: params.buyerId,
+    counterpartyUids: [params.resellerId, ...factoryIds],
+  });
 
   const nowMs = Date.now();
   const reservationExpiresAtMs = nowMs + 2 * 60 * 60 * 1000;
@@ -6386,18 +6397,53 @@ export async function checkCommercialBanStatus(params: {
     keysToCheck.push({ key: `phone_${resolvedPhoneHash}`, type: 'phone' });
   }
 
-  const vlineHash = await computeVirtualLineSha256(params.virtualLine);
-  if (vlineHash) {
-    keysToCheck.push({ key: `vline_${vlineHash}`, type: 'virtualLine' });
+  let resolvedVlineHash = await computeVirtualLineSha256(params.virtualLine);
+  if (resolvedVlineHash) {
+    keysToCheck.push({ key: `vline_${resolvedVlineHash}`, type: 'virtualLine' });
   }
 
-  // Also inspect private/info for cpfHash if not passed
-  if (!resolvedCpfHash && params.uid) {
+  // Also inspect users/{uid} and private/info for missing CPF, phone, or virtual line hashes
+  if (params.uid && (!resolvedCpfHash || !resolvedPhoneHash || !resolvedVlineHash)) {
     try {
-      const privSnap = await getDoc(doc(db, 'users', params.uid, 'private', 'info'));
-      const privCpf = privSnap.exists() ? String(privSnap.data()?.cpfHash || '') : '';
-      if (/^[a-f0-9]{64}$/.test(privCpf)) {
-        keysToCheck.push({ key: `cpf_${privCpf}`, type: 'cpf' });
+      const [userSnap, privSnap] = await Promise.all([
+        getDoc(doc(db, 'users', params.uid)).catch(() => null),
+        getDoc(doc(db, 'users', params.uid, 'private', 'info')).catch(() => null),
+      ]);
+      const uData = userSnap?.exists() ? userSnap.data() : null;
+      const pData = privSnap?.exists() ? privSnap.data() : null;
+
+      if (!resolvedCpfHash) {
+        const privCpf = pData?.cpfHash ? String(pData.cpfHash) : '';
+        if (/^[a-f0-9]{64}$/.test(privCpf)) {
+          resolvedCpfHash = privCpf;
+          keysToCheck.push({ key: `cpf_${privCpf}`, type: 'cpf' });
+        }
+      }
+      if (!resolvedPhoneHash) {
+        const storedPhoneHash = uData?.phoneHash ? String(uData.phoneHash) : '';
+        if (storedPhoneHash.length >= 16) {
+          resolvedPhoneHash = storedPhoneHash;
+          keysToCheck.push({ key: `phone_${storedPhoneHash}`, type: 'phone' });
+        } else {
+          const rawPhone = String(pData?.phone || uData?.phone || '');
+          if (rawPhone && !isVirtualLinePrefix(rawPhone)) {
+            const computed = await computeContactLookupHash(rawPhone);
+            if (computed) {
+              resolvedPhoneHash = computed;
+              keysToCheck.push({ key: `phone_${computed}`, type: 'phone' });
+            }
+          }
+        }
+      }
+      if (!resolvedVlineHash) {
+        const rawVline = String(uData?.virtualLine || pData?.virtualLine || '');
+        if (rawVline) {
+          const computed = await computeVirtualLineSha256(rawVline);
+          if (computed) {
+            resolvedVlineHash = computed;
+            keysToCheck.push({ key: `vline_${computed}`, type: 'virtualLine' });
+          }
+        }
       }
     } catch {
       // ignore
@@ -6913,40 +6959,54 @@ export async function submitCommercialReview(params: {
     updatedAt: serverTimestamp(),
   };
 
-  const batch = writeBatch(db);
-  if (existingReviewSnap?.exists()) {
-    batch.update(reviewRef, {
-      stars: safeStars,
-      comment: cleanComment,
-      reviewerName: reviewPayload.reviewerName,
-      targetName: reviewPayload.targetName,
-      updatedAt: serverTimestamp(),
-    });
-  } else {
-    batch.set(reviewRef, {
-      ...reviewPayload,
-      createdAt: serverTimestamp(),
-    });
+  try {
+    if (existingReviewSnap?.exists()) {
+      await updateDoc(reviewRef, {
+        stars: safeStars,
+        comment: cleanComment,
+        reviewerName: reviewPayload.reviewerName,
+        targetName: reviewPayload.targetName,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(reviewRef, {
+        ...reviewPayload,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      existingReviewSnap?.exists() ? OperationType.UPDATE : OperationType.CREATE,
+      `reviews/${reviewId}`
+    );
   }
 
+  const aggregateUpdates: Array<Promise<unknown>> = [];
   if (userSnap?.exists()) {
-    batch.update(targetUserRef, {
-      ratingAverage,
-      ratingCount: count,
-      lastRatingReviewId: reviewId,
-      updatedAt: serverTimestamp(),
-    });
+    aggregateUpdates.push(
+      updateDoc(targetUserRef, {
+        ratingAverage,
+        ratingCount: count,
+        lastRatingReviewId: reviewId,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {})
+    );
   }
   if (dirSnap?.exists()) {
-    batch.update(targetDirRef, {
-      ratingAverage,
-      ratingCount: count,
-      lastRatingReviewId: reviewId,
-      updatedAt: serverTimestamp(),
-    });
+    aggregateUpdates.push(
+      updateDoc(targetDirRef, {
+        ratingAverage,
+        ratingCount: count,
+        lastRatingReviewId: reviewId,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {})
+    );
+  }
+  if (aggregateUpdates.length > 0) {
+    await Promise.all(aggregateUpdates);
   }
 
-  await batch.commit();
   return { reviewId, ratingAverage, ratingCount: count };
 }
 
@@ -7300,7 +7360,7 @@ export async function banUserCommercialRoles(params: {
   const cleanReason = params.reason.trim().slice(0, 240);
   const cleanName = (params.targetName.trim() || 'Usuário ChatFi').slice(0, 80);
 
-  // Fetch non-PII identity hashes if available so ban follows CPF + phone + virtualLine
+  // Fetch non-PII identity hashes so ban follows UID + CPF + real phone + virtual line
   let cpfHash = '';
   let phoneHash = '';
   let virtualLineHash = '';
@@ -7315,7 +7375,52 @@ export async function banUserCommercialRoles(params: {
       }
     }
   } catch {
-    // Proceed with UID ban at minimum
+    // Continue to profile/private fallback below
+  }
+
+  // Fallback: read users/{uid}, users/{uid}/private/info, and public_directory/{uid}
+  // so buyers or users without commercial_identity_hashes still get CPF + phone + virtual line locked
+  if (!cpfHash || !phoneHash || !virtualLineHash) {
+    try {
+      const [userSnap, privSnap, pubSnap] = await Promise.all([
+        getDoc(doc(db, 'users', params.targetUid)).catch(() => null),
+        getDoc(doc(db, 'users', params.targetUid, 'private', 'info')).catch(() => null),
+        getDoc(doc(db, 'public_directory', params.targetUid)).catch(() => null),
+      ]);
+      const uData = userSnap?.exists() ? userSnap.data() : null;
+      const pData = privSnap?.exists() ? privSnap.data() : null;
+      const pubData = pubSnap?.exists() ? pubSnap.data() : null;
+
+      if (!cpfHash) {
+        const privCpf = pData?.cpfHash ? String(pData.cpfHash) : '';
+        if (/^[a-f0-9]{64}$/.test(privCpf)) {
+          cpfHash = privCpf;
+        }
+      }
+      if (!phoneHash) {
+        const storedHash = uData?.phoneHash ? String(uData.phoneHash) : '';
+        if (storedHash.length >= 16) {
+          phoneHash = storedHash;
+        } else {
+          const rawPhone = String(pData?.phone || uData?.phone || '');
+          if (rawPhone && !isVirtualLinePrefix(rawPhone)) {
+            const computed = await computeContactLookupHash(rawPhone);
+            if (computed) phoneHash = computed;
+          }
+        }
+      }
+      if (!virtualLineHash) {
+        const rawVline = String(
+          uData?.virtualLine || pData?.virtualLine || pubData?.virtualLine || ''
+        );
+        if (rawVline) {
+          const computed = await computeVirtualLineSha256(rawVline);
+          if (computed) virtualLineHash = computed;
+        }
+      }
+    } catch {
+      // Proceed with whatever identifiers were resolved
+    }
   }
 
   const identifiers: Array<{
@@ -7447,6 +7552,52 @@ export async function liftCommercialBan(params: {
       status: 'Resolvido',
       updatedAt: serverTimestamp(),
     }).catch(() => {});
+  }
+}
+
+// --- VALIDAÇÃO DE BLOQUEIO COMERCIAL GLOBAL PARA NEGÓCIOS NO CHATFI ---
+
+export async function assertParticipantsNotBannedForBusiness(params: {
+  actorUid: string;
+  counterpartyUids: string[];
+}): Promise<void> {
+  const actorUid = (params.actorUid || '').trim();
+  if (actorUid) {
+    const actorBan = await checkCommercialBanStatus({ uid: actorUid });
+    if (actorBan.banned) {
+      throw new Error(
+        'Sua conta (CPF, telefone ou número virtual) está bloqueada para realizar negócios no ChatFi.'
+      );
+    }
+    const actorUserSnap = await getDoc(doc(db, 'users', actorUid)).catch(() => null);
+    if (actorUserSnap?.exists() && actorUserSnap.data()?.commercialBanned === true) {
+      throw new Error(
+        'Sua conta (CPF, telefone ou número virtual) está bloqueada para realizar negócios no ChatFi.'
+      );
+    }
+  }
+
+  const distinctCounterparties = Array.from(
+    new Set(
+      params.counterpartyUids
+        .map((u) => (u || '').trim())
+        .filter((u) => Boolean(u) && u !== actorUid)
+    )
+  );
+
+  for (const uid of distinctCounterparties) {
+    const [banSnap, pubSnap] = await Promise.all([
+      getDoc(doc(db, 'commercial_bans', `uid_${uid}`)).catch(() => null),
+      getDoc(doc(db, 'public_directory', uid)).catch(() => null),
+    ]);
+    if (
+      (banSnap?.exists() && banSnap.data()?.status === 'active') ||
+      (pubSnap?.exists() && pubSnap.data()?.commercialBanned === true)
+    ) {
+      throw new Error(
+        'Este participante está bloqueado para realizar negócios no ChatFi.'
+      );
+    }
   }
 }
 

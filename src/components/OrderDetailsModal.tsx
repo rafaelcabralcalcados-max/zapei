@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import {
+  Ban,
   Building2,
   Camera,
   CheckCircle2,
@@ -8,11 +9,14 @@ import {
   Image as ImageIcon,
   Lock,
   MapPin,
+  MessageSquare,
   Package,
   QrCode,
   Receipt,
   RefreshCw,
+  RotateCcw,
   Send,
+  ShieldAlert,
   ShieldCheck,
   Star,
   Store,
@@ -22,7 +26,12 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import type { MixedOrder } from '../types/zapei';
+import type { CommercialBanRecord, CommercialMode, MixedOrder } from '../types/zapei';
+import {
+  buildOrderChatGreetingPrefill,
+  extractOrderParticipants,
+  type OrderChatPrefillPayload,
+} from '../lib/orderParticipants';
 import {
   formatAsaasStatusLabel,
   isOrderPaid,
@@ -55,6 +64,24 @@ interface OrderDetailsModalProps {
     order: MixedOrder,
     payload: { receiptNote: string; receiptUrl: string; leg?: 'factory' | 'customer' }
   ) => Promise<void>;
+  isAdmin?: boolean;
+  commercialBans?: CommercialBanRecord[];
+  onOpenChatWithUser?: (target: {
+    uid: string;
+    name: string;
+    commercialMode?: CommercialMode;
+    prefillDraft?: OrderChatPrefillPayload;
+  }) => void;
+  onBanUserCommercial?: (params: {
+    targetUid: string;
+    targetName: string;
+    reason: string;
+    orderCode?: string;
+  }) => Promise<void>;
+  onLiftCommercialBan?: (params: {
+    targetUid: string;
+    liftNote: string;
+  }) => Promise<void>;
 }
 
 function formatBRL(value: number): string {
@@ -94,6 +121,11 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
   existingReviewStars = null,
   onSubmitFactoryDeliveryDetails,
   onSubmitShippingReceipt,
+  isAdmin = false,
+  commercialBans = [],
+  onOpenChatWithUser,
+  onBanUserCommercial,
+  onLiftCommercialBan,
 }) => {
   const [zoomReceiptUrl, setZoomReceiptUrl] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -108,6 +140,11 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
   const [receiptError, setReceiptError] = useState('');
   const [compressingReceipt, setCompressingReceipt] = useState(false);
   const [brokenReceiptUrls, setBrokenReceiptUrls] = useState<Record<string, boolean>>({});
+  const [blockPromptOpen, setBlockPromptOpen] = useState(false);
+  const [selectedBanTargetUid, setSelectedBanTargetUid] = useState<string>('');
+  const [blockReasonDraft, setBlockReasonDraft] = useState('');
+  const [blockFeedbackError, setBlockFeedbackError] = useState('');
+  const [liftConfirmUid, setLiftConfirmUid] = useState<string | null>(null);
   const receiptFileInputRef = useRef<HTMLInputElement | null>(null);
 
   React.useEffect(() => {
@@ -130,6 +167,11 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
     }
     setEditingFactoryDelivery(false);
     setFactoryFormError('');
+    setBlockPromptOpen(false);
+    setSelectedBanTargetUid('');
+    setBlockReasonDraft('');
+    setBlockFeedbackError('');
+    setLiftConfirmUid(null);
   }, [
     order?.id,
     order?.factoryDeliveryMode,
@@ -166,8 +208,6 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
   const isCancelled = order.status === 'cancelled';
   const isCompleted = order.status === 'completed';
   const isDispatched = order.status === 'dispatched' || isCompleted;
-  const stockConfirmed = isOrderStockConfirmedStatus(order);
-  const paid = isOrderPaid(order);
   const asaasStatusInfo = formatAsaasStatusLabel(order.asaasChargeStatus);
 
   const subLogisticsAddr =
@@ -247,8 +287,12 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
   ).trim();
   const isCustomerDispatched =
     isDispatched ||
+    Boolean(customerReceiptUrl) ||
+    Boolean(order.shippingDispatchedAtMs) ||
     (isDirectOrMirroredToCustomer &&
-      visibleSubOrders.some((s) => s.status === 'dispatched' || s.status === 'completed'));
+      visibleSubOrders.some(
+        (s) => s.status === 'dispatched' || s.status === 'completed' || s.receiptAttached
+      ));
   const hasCustomerProof = Boolean(customerReceiptUrl) || isCustomerDispatched;
 
   const isEffectiveDispatchedForViewer =
@@ -259,6 +303,12 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
     isFactoryOnly && hasPartnerFactory ? factoryReceiptNote : customerReceiptNote;
   const hasShippingProof =
     isFactoryOnly && hasPartnerFactory ? hasFactoryProof : hasCustomerProof;
+
+  const paid =
+    !isCancelled && (isOrderPaid(order) || isEffectiveDispatchedForViewer || isCompleted);
+  const stockConfirmed =
+    !isCancelled &&
+    (isOrderStockConfirmedStatus(order) || paid || isEffectiveDispatchedForViewer || isCompleted);
 
   const totalBoxes = visibleSubOrders.reduce(
     (sum, sub) => sum + sub.items.reduce((acc, it) => acc + Number(it.boxesRequested || 0), 0),
@@ -311,30 +361,35 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
           label: 'Concluído',
           className: 'bg-emerald-50 text-[#0E7A34] border-emerald-200',
         }
-      : isEffectiveDispatchedForViewer
+      : isEffectiveDispatchedForViewer && paid
         ? {
-            label: 'Enviado',
+            label: 'Pago · Em trânsito',
             className: 'bg-teal-50 text-teal-800 border-teal-200',
           }
-        : paid && effectiveDeliveryReady
+        : isEffectiveDispatchedForViewer
           ? {
-              label: 'Pago · Pronto p/ envio',
-              className: 'bg-emerald-50 text-[#0E7A34] border-emerald-200',
+              label: 'Em trânsito',
+              className: 'bg-teal-50 text-teal-800 border-teal-200',
             }
-          : paid
+          : paid && effectiveDeliveryReady
             ? {
-                label: 'Pago · Confirmado',
+                label: 'Pago · Pronto p/ envio',
                 className: 'bg-emerald-50 text-[#0E7A34] border-emerald-200',
               }
-            : stockConfirmed
+            : paid
               ? {
-                  label: 'Estoque confirmado',
-                  className: 'bg-sky-50 text-sky-800 border-sky-200',
+                  label: 'Pago · Confirmado',
+                  className: 'bg-emerald-50 text-[#0E7A34] border-emerald-200',
                 }
-              : {
-                  label: 'Aguardando estoque',
-                  className: 'bg-amber-50 text-amber-800 border-amber-200',
-                };
+              : stockConfirmed
+                ? {
+                    label: 'Estoque confirmado',
+                    className: 'bg-sky-50 text-sky-800 border-sky-200',
+                  }
+                : {
+                    label: 'Aguardando estoque',
+                    className: 'bg-amber-50 text-amber-800 border-amber-200',
+                  };
 
   const paymentMethodLabel =
     order.paymentMethod === 'credit_card'
@@ -448,6 +503,429 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                 </div>
               )}
             </div>
+
+            {/* Direct chat shortcuts & Mutual Business Block management */}
+            {(() => {
+              const allParticipants = extractOrderParticipants(order);
+              const visibleChatParticipants = allParticipants.filter((p) => {
+                if (isAdmin) return true;
+                if (isFactoryOnly && hasPartnerFactory) {
+                  // Partner advertiser never opens direct chat with reseller's private buyer
+                  return p.uid === order.resellerId;
+                }
+                if (isBuyer && !isReseller && hasPartnerFactory) {
+                  // Final buyer talks to storefront/reseller only (partner factory stays isolated)
+                  return p.uid === order.resellerId;
+                }
+                return true;
+              });
+              const activeBansByUid = new Map<
+                string,
+                {
+                  reason: string;
+                  identifierTypes: Set<'uid' | 'cpf' | 'phone' | 'virtualLine'>;
+                }
+              >();
+              for (const ban of commercialBans) {
+                if (ban.status !== 'active' || !ban.targetUid) continue;
+                const existing = activeBansByUid.get(ban.targetUid);
+                if (existing) {
+                  existing.identifierTypes.add(ban.identifierType);
+                  if (!existing.reason && ban.reason) existing.reason = ban.reason;
+                } else {
+                  activeBansByUid.set(ban.targetUid, {
+                    reason: ban.reason || 'Bloqueado para realizar negócios no ChatFi.',
+                    identifierTypes: new Set([ban.identifierType]),
+                  });
+                }
+              }
+
+              const formatIdentifiers = (
+                types: Set<'uid' | 'cpf' | 'phone' | 'virtualLine'>
+              ): string => {
+                const labels: string[] = [];
+                if (types.has('cpf')) labels.push('CPF');
+                if (types.has('phone')) labels.push('Telefone');
+                if (types.has('virtualLine')) labels.push('Número virtual');
+                if (types.has('uid') || labels.length === 0) labels.push('Conta');
+                return labels.join(' · ');
+              };
+
+              const blockableParticipants = allParticipants.filter((p) => p.uid !== myUid);
+              const bannedParticipants = allParticipants
+                .map((part) => {
+                  const info = activeBansByUid.get(part.uid);
+                  if (!info) return null;
+                  return { part, info };
+                })
+                .filter((item): item is NonNullable<typeof item> => Boolean(item));
+
+              const hasChatActions =
+                Boolean(onOpenChatWithUser) &&
+                visibleChatParticipants.some((p) => p.uid !== myUid);
+              const canManageBan =
+                isAdmin && Boolean(onBanUserCommercial) && blockableParticipants.length > 0;
+              const chosenBanTarget = blockableParticipants.find(
+                (p) => p.uid === selectedBanTargetUid
+              );
+
+              if (!hasChatActions && !canManageBan && bannedParticipants.length === 0) {
+                return null;
+              }
+
+              return (
+                <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+                  {bannedParticipants.length > 0 && (
+                    <div className="space-y-1.5">
+                      {bannedParticipants.map(({ part, info }) => (
+                        <div
+                          key={`modal_ban_${part.uid}`}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-900"
+                        >
+                          <div className="flex items-start gap-2 min-w-0">
+                            <Ban className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" />
+                            <div className="min-w-0">
+                              <p className="font-bold">
+                                {part.roleLabel} bloqueado no ChatFi: {part.name}
+                              </p>
+                              <p className="text-[10px] text-rose-800">
+                                {info.reason} · Bloqueado em:{' '}
+                                <strong>{formatIdentifiers(info.identifierTypes)}</strong> ·
+                                Impedido de negociar com qualquer pessoa.
+                              </p>
+                            </div>
+                          </div>
+                          {isAdmin && onLiftCommercialBan && (
+                            liftConfirmUid === part.uid ? (
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={busyAction === `lift_${part.uid}`}
+                                  onClick={async () => {
+                                    setBusyAction(`lift_${part.uid}`);
+                                    try {
+                                      await onLiftCommercialBan({
+                                        targetUid: part.uid,
+                                        liftNote:
+                                          'Bloqueio para negócios removido na ficha do pedido.',
+                                      });
+                                      setLiftConfirmUid(null);
+                                    } finally {
+                                      setBusyAction(null);
+                                    }
+                                  }}
+                                  className="rounded-lg bg-emerald-700 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+                                >
+                                  Confirmar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setLiftConfirmUid(null)}
+                                  className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold text-slate-600"
+                                >
+                                  Cancelar
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setLiftConfirmUid(part.uid)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-white px-2.5 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-100"
+                              >
+                                <RotateCcw className="h-3 w-3" />
+                                Desbloquear
+                              </button>
+                            )
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {hasChatActions && onOpenChatWithUser && (
+                    <div className="space-y-1.5">
+                      <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                        Abrir conversa direta
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {visibleChatParticipants.map((part) => {
+                          if (part.uid === myUid) {
+                            return (
+                              <span
+                                key={`modal_chat_${part.uid}`}
+                                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-500"
+                              >
+                                {part.roleLabel} (você)
+                              </span>
+                            );
+                          }
+                          return (
+                            <button
+                              key={`modal_chat_${part.uid}`}
+                              type="button"
+                              onClick={() => {
+                                const prefillDraft = buildOrderChatGreetingPrefill({
+                                  order,
+                                  participant: part,
+                                  isSupportAdmin: isAdmin,
+                                });
+                                onClose();
+                                onOpenChatWithUser({
+                                  uid: part.uid,
+                                  name: part.name,
+                                  commercialMode:
+                                    part.role === 'manufacturer'
+                                      ? 'manufacturer'
+                                      : part.role === 'reseller'
+                                        ? 'reseller'
+                                        : 'buyer',
+                                  prefillDraft,
+                                });
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-white px-3 py-1.5 text-[11px] font-bold text-[#0E7A34] transition hover:bg-emerald-50"
+                            >
+                              <MessageSquare className="h-3.5 w-3.5 shrink-0" />
+                              <span>
+                                {part.roleLabel}: {part.name}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {canManageBan && onBanUserCommercial && (
+                    <div className="border-t border-slate-200/80 pt-2">
+                      {!blockPromptOpen ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const unbanned = blockableParticipants.filter(
+                              (p) => !activeBansByUid.has(p.uid)
+                            );
+                            const firstPick = unbanned[0] || blockableParticipants[0];
+                            setSelectedBanTargetUid(firstPick ? firstPick.uid : '');
+                            setBlockReasonDraft(
+                              `Bloqueio para negócios no ChatFi referente ao pedido ${order.orderCode}.`
+                            );
+                            setBlockFeedbackError('');
+                            setBlockPromptOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-white px-3 py-1.5 text-[11px] font-bold text-rose-700 transition hover:bg-rose-50"
+                        >
+                          <Ban className="h-3.5 w-3.5" />
+                          <span>Bloquear causador no ChatFi</span>
+                        </button>
+                      ) : (
+                        <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-3 space-y-2 text-xs">
+                          <div className="flex items-start gap-2">
+                            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                            <div>
+                              <p className="font-bold text-rose-900">
+                                Escolher quem causou o problema para bloquear no ChatFi
+                              </p>
+                              <p className="mt-0.5 text-[11px] text-rose-800">
+                                Bloqueia a conta, o <strong>CPF</strong>, o{' '}
+                                <strong>telefone</strong> e o <strong>número virtual</strong> da
+                                pessoa escolhida para que ela não faça negócios com ninguém no
+                                ChatFi. Nenhuma vitrine será apagada.
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap gap-1.5">
+                            {blockableParticipants.map((part) => {
+                              const alreadyBanned = activeBansByUid.has(part.uid);
+                              const checked = selectedBanTargetUid === part.uid;
+                              return (
+                                <button
+                                  key={`modal_pick_${part.uid}`}
+                                  type="button"
+                                  onClick={() => setSelectedBanTargetUid(part.uid)}
+                                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition ${
+                                    checked
+                                      ? 'border-rose-600 bg-rose-600 text-white'
+                                      : 'border-rose-200 bg-white text-rose-900 hover:bg-rose-50'
+                                  }`}
+                                >
+                                  <span>
+                                    {part.roleLabel}: {part.name}
+                                  </span>
+                                  {alreadyBanned && (
+                                    <span
+                                      className={`rounded px-1 text-[9px] ${
+                                        checked
+                                          ? 'bg-white/20 text-white'
+                                          : 'bg-rose-100 text-rose-700'
+                                      }`}
+                                    >
+                                      Já bloqueado
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          <input
+                            type="text"
+                            value={blockReasonDraft}
+                            onChange={(e) => setBlockReasonDraft(e.target.value)}
+                            placeholder="Motivo do bloqueio (ex: golpe, não entregou, má-fé no pedido)..."
+                            className="h-9 w-full rounded-lg border border-rose-200 bg-white px-2.5 text-xs focus:border-rose-500 focus:outline-none"
+                          />
+
+                          {blockFeedbackError && (
+                            <p className="text-[11px] font-semibold text-rose-700">
+                              {blockFeedbackError}
+                            </p>
+                          )}
+
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setBlockPromptOpen(false)}
+                              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-700"
+                            >
+                              Cancelar
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyAction === 'participant_ban' || !chosenBanTarget}
+                              onClick={async () => {
+                                if (!chosenBanTarget) {
+                                  setBlockFeedbackError('Escolha quem causou o problema.');
+                                  return;
+                                }
+                                const cleanReason =
+                                  blockReasonDraft.trim() ||
+                                  `Bloqueio para negócios no ChatFi referente ao pedido ${order.orderCode}.`;
+                                if (cleanReason.length < 3) {
+                                  setBlockFeedbackError('Informe um motivo (mín. 3 caracteres).');
+                                  return;
+                                }
+                                setBlockFeedbackError('');
+                                setBusyAction('participant_ban');
+                                try {
+                                  await onBanUserCommercial({
+                                    targetUid: chosenBanTarget.uid,
+                                    targetName: chosenBanTarget.name,
+                                    reason: cleanReason,
+                                    orderCode: order.orderCode,
+                                  });
+                                  setBlockPromptOpen(false);
+                                } catch {
+                                  setBlockFeedbackError(
+                                    'Não foi possível aplicar o bloqueio agora.'
+                                  );
+                                } finally {
+                                  setBusyAction(null);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+                            >
+                              <Ban className="h-3.5 w-3.5" />
+                              {busyAction === 'participant_ban'
+                                ? 'Bloqueando...'
+                                : chosenBanTarget
+                                  ? `Bloquear ${chosenBanTarget.roleLabel}: ${chosenBanTarget.name}`
+                                  : 'Confirmar bloqueio'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
+            {/* Scannable 3-part review summary: Pedido, Pagamento e Comprovante de envio */}
+            {!isCancelled && (
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 px-3 py-2.5">
+                  <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                    <Package className="h-3.5 w-3.5 text-[#0E7A34]" />
+                    <span>Pedido</span>
+                  </div>
+                  <p className="mt-1 text-xs font-extrabold text-slate-900">
+                    {totalBoxes} caixa(s)
+                  </p>
+                  <p className="mt-0.5 text-[10px] font-medium text-slate-500">
+                    {section3BadgeSaved ? 'Endereço e volumes salvos' : 'Endereço pendente'}
+                  </p>
+                </div>
+
+                <div
+                  className={`rounded-2xl border px-3 py-2.5 ${
+                    paid
+                      ? 'border-emerald-200/90 bg-emerald-50/60'
+                      : 'border-slate-200/80 bg-slate-50/70'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                    <Receipt className="h-3.5 w-3.5 text-[#0E7A34]" />
+                    <span>Pagamento</span>
+                  </div>
+                  <p
+                    className={`mt-1 text-xs font-extrabold ${
+                      paid ? 'text-[#0E7A34]' : 'text-slate-900'
+                    }`}
+                  >
+                    {paid ? 'Pago e confirmado' : asaasStatusInfo.label}
+                  </p>
+                  <p className="mt-0.5 text-[10px] font-medium text-slate-600">
+                    {order.paymentMethod === 'credit_card'
+                      ? `Cartão ${order.installments || 1}x`
+                      : 'Pix'}{' '}
+                    · {formatBRL(displayTotal)}
+                  </p>
+                </div>
+
+                <div
+                  className={`rounded-2xl border px-3 py-2.5 ${
+                    isEffectiveDispatchedForViewer || isCompleted
+                      ? 'border-teal-200/90 bg-teal-50/60'
+                      : 'border-slate-200/80 bg-slate-50/70'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                    <Truck className="h-3.5 w-3.5 text-[#0E7A34]" />
+                    <span>Envio</span>
+                  </div>
+                  <p
+                    className={`mt-1 text-xs font-extrabold ${
+                      isCompleted
+                        ? 'text-[#0E7A34]'
+                        : isEffectiveDispatchedForViewer
+                          ? 'text-teal-800'
+                          : 'text-slate-900'
+                    }`}
+                  >
+                    {isCompleted
+                      ? 'Entregue'
+                      : isEffectiveDispatchedForViewer
+                        ? 'Em trânsito'
+                        : 'Aguardando envio'}
+                  </p>
+                  {savedReceiptUrl ? (
+                    <button
+                      type="button"
+                      onClick={() => setZoomReceiptUrl(savedReceiptUrl)}
+                      className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-bold text-[#0E7A34] underline hover:text-[#0B5D27]"
+                    >
+                      <ImageIcon className="h-3 w-3" />
+                      Ver comprovante
+                    </button>
+                  ) : (
+                    <p className="mt-0.5 text-[10px] font-medium text-slate-500">
+                      {hasShippingProof ? 'Despacho registrado' : 'Sem comprovante ainda'}
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* 1. Purchased items */}
             <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
@@ -992,7 +1470,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                           : 'Enviado ao revendedor'
                         : 'Aguardando envio'
                       : isCustomerDispatched
-                        ? 'Enviado'
+                        ? 'Em trânsito'
                         : isReseller &&
                             hasPartnerFactory &&
                             order.factoryDeliveryMode !== 'customer_address' &&
