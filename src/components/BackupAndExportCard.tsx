@@ -23,8 +23,6 @@ import {
   formatBackupDateTimePtBr,
   getLastBackupRecord,
   inspectBackupFile,
-  MAX_BACKUP_INLINE_MEDIA_BYTES,
-  MAX_BACKUP_TOTAL_EMBED_BYTES,
   restorePortableBackup,
   type BackupCategory,
   type BackupInspectPreview,
@@ -422,45 +420,25 @@ export const BackupAndExportCard: React.FC<BackupAndExportCardProps> = ({
 
       {/* Size Warning when Vídeos or Arquivos are included */}
       {showHeavySizeWarning && (
-        <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/90 px-3.5 py-2.5 text-xs text-amber-950">
+        <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/90 px-3.5 py-3 text-xs text-amber-950">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-          <div className="space-y-0.5">
-            <p className="font-bold">Aviso de tamanho do arquivo de backup</p>
+          <div className="space-y-1.5">
+            <p className="font-bold">Backup pesado ou com muitos vídeos</p>
             <p className="leading-relaxed text-amber-900">
-              Você selecionou{' '}
-              {selectedCategories.has('videos') && selectedCategories.has('files')
-                ? 'Vídeos e Arquivos'
-                : selectedCategories.has('videos')
-                  ? 'Vídeos'
-                  : 'Arquivos'}
-              . O tamanho estimado atual do pacote é de{' '}
-              <strong>{formatBytesPtBr(selectedTotals.bytes)}</strong> (sendo{' '}
-              <strong>{formatBytesPtBr(selectedTotals.heavyBytes)}</strong> de vídeos/arquivos), o
-              que pode gerar um arquivo maior e levar alguns segundos extras para exportar ou
-              transferir para outro aparelho.
+              Seu backup tem cerca de <strong>{formatBytesPtBr(selectedTotals.bytes)}</strong> (
+              {selectedTotals.items} {selectedTotals.items === 1 ? 'item' : 'itens'}) e pode levar
+              alguns instantes para gerar ou transferir.
             </p>
-            {selectedCategories.has('videos') && (
-              <p className="pt-1 leading-relaxed text-amber-900/95">
-                <strong>Proteção contra travamentos:</strong> vídeos maiores que{' '}
-                {formatBytesPtBr(MAX_BACKUP_INLINE_MEDIA_BYTES)} (ou acima de{' '}
-                {formatBytesPtBr(MAX_BACKUP_TOTAL_EMBED_BYTES)} no pacote) não são embutidos
-                diretamente no arquivo <code>.chatfi.json</code> — ficam salvos como referências
-                leves para que o backup e a importação em outro aparelho nunca travem o navegador.
-                {inventory && inventory.largeVideosCount > 0 && (
-                  <>
-                    {' '}
-                    Detectado(s) atualmente:{' '}
-                    <strong>
-                      {inventory.largeVideosCount} vídeo
-                      {inventory.largeVideosCount === 1 ? '' : 's'} grande
-                      {inventory.largeVideosCount === 1 ? '' : 's'} (
-                      {formatBytesPtBr(inventory.largeVideosBytes)})
-                    </strong>
-                    .
-                  </>
-                )}
-              </p>
-            )}
+            <ul className="space-y-1 text-amber-900/95">
+              <li>
+                • <strong>Vídeos grandes:</strong> para evitar travamentos no aparelho, vídeos
+                muito pesados são salvos de forma otimizada durante o backup e a restauração.
+              </li>
+              <li>
+                • <strong>Dica:</strong> desmarque <strong>Vídeos</strong> se quiser um backup mais
+                rápido e leve.
+              </li>
+            </ul>
           </div>
         </div>
       )}
