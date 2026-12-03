@@ -59,6 +59,7 @@ import {
   confirmIncomingThreadMessagesDelivered,
   deleteChatMessagesForAll,
   deleteOrphanCancelledOrderChatMessages,
+  deleteOwnAccountAndData,
   deleteOwnStorefrontByOwner,
   deletePhonebookContact,
   disconnectUserDevice,
@@ -13498,6 +13499,30 @@ export default function App() {
                 showToast(
                   'Sua vitrine foi excluída por confirmação do proprietário. Sua conta pessoal e conversas continuam preservadas.'
                 );
+              }}
+              requiresPasswordForDeletion={Boolean(
+                authUser?.providerData?.some((p) => p.providerId === 'password')
+              )}
+              onDeleteAccount={async ({ confirmText, password }) => {
+                const targetUid = profile.uid;
+                await deleteOwnAccountAndData({
+                  uid: targetUid,
+                  confirmText,
+                  password,
+                });
+                try {
+                  localStorage.removeItem(
+                    `zapei_device_auth_uid_${localDeviceInfo.deviceId}`
+                  );
+                  localStorage.removeItem(`chatfi_profile_cache_v1_${targetUid}`);
+                  localStorage.removeItem(`zapei_policy_consent_v1_${targetUid}`);
+                  localStorage.removeItem(`chatfi_calls_cache_v1_${targetUid}`);
+                  localStorage.removeItem(`chatfi_orders_cache_v1_${targetUid}`);
+                } catch {
+                  // ignore local storage cleanup failure
+                }
+                setProfile(null);
+                showToast('Sua conta e seus dados pessoais foram excluídos permanentemente.');
               }}
               ownStorefrontItemCount={ownStorefrontItemCount}
               onOpenOwnStorefront={() => void openStorefrontByUid(profile.uid)}

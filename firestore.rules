@@ -409,12 +409,14 @@ service cloud.firestore {
     }
 
     function isOrderReadyForShippingProof(data) {
-      return !(data.status in ['cancelled', 'completed'])
+      return !(data.status in ['pending_inquiry', 'checking_stock', 'cancelled', 'completed'])
         && isOrderPaidDoc(data)
         && (
-          (('deliveryAddress' in data) && data.deliveryAddress is string && data.deliveryAddress.size() >= 8)
+          (('deliveryAddress' in data) && data.deliveryAddress is string && data.deliveryAddress.size() >= 8
+            && ('volumeMarkingNote' in data) && data.volumeMarkingNote is string && data.volumeMarkingNote.size() >= 2)
           ||
-          (('factoryDeliveryAddress' in data) && data.factoryDeliveryAddress is string && data.factoryDeliveryAddress.size() >= 8)
+          (('factoryDeliveryAddress' in data) && data.factoryDeliveryAddress is string && data.factoryDeliveryAddress.size() >= 8
+            && ('factoryVolumeMarkingNote' in data) && data.factoryVolumeMarkingNote is string && data.factoryVolumeMarkingNote.size() >= 2)
         );
     }
 
@@ -1063,9 +1065,9 @@ service cloud.firestore {
               'updatedAt'
             ]))
         );
-      // Storefront protection: NO user or storefront document is ever deleted automatically;
-      // only the authenticated owner (Tier 1) may explicitly deactivate/close their own storefront.
-      allow delete: if false;
+      // Account deletion requires explicit verified owner action (never triggered automatically);
+      // active commercial_bans remain strictly non-deletable to prevent ban evasion.
+      allow delete: if isVerified() && isOwner(userId) && isValidId(userId);
 
       // Owner-only + Admin Private PII Subcollection (strictly Owner or Admin; never exposed to regular users)
       match /private/{privateId} {
@@ -1085,7 +1087,7 @@ service cloud.firestore {
             'email', 'deliveryAddress', 'resellerVolumeNote', 'resellerDefaultShippingMode',
             'favoriteGrades', 'updatedAt'
           ]);
-        allow delete: if false;
+        allow delete: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(privateId);
       }
 
       // Owner-only Synced Device Contacts Subcollection
@@ -1186,8 +1188,8 @@ service cloud.firestore {
             && isValidPublicDirectoryEntry(incoming())
             && incoming().diff(existing()).affectedKeys().hasOnly(['commercialBanned', 'role', 'hasStorefront', 'updatedAt']))
         );
-      // Storefront protection: never delete directory docs; owner-only storefront closure updates hasStorefront/role.
-      allow delete: if false;
+      // Owner-only deletion allowed strictly on explicit in-app account deletion (never automatic).
+      allow delete: if isVerified() && isOwner(userId) && isValidId(userId);
     }
 
     // 2c. LGPD-Safe SHA-256 CPF Registry (Strictly 1 Virtual Line per CPF; exact-match GET only, zero list scraping)
@@ -1203,7 +1205,10 @@ service cloud.firestore {
           || get(/databases/$(database)/documents/cpf_commercial_links/$(cpfHash + '_virtual')).data.ownerId == request.auth.uid
         );
       allow update: if false;
-      allow delete: if false;
+      allow delete: if isVerified() && isValidSha256(cpfHash)
+        && existing().ownerId == request.auth.uid
+        && !exists(/databases/$(database)/documents/commercial_bans/$('uid_' + request.auth.uid))
+        && !exists(/databases/$(database)/documents/commercial_bans/$('cpf_' + cpfHash));
     }
 
     // 2d. Real-Time Device Authorization Requests (QR Code + 6-Digit Approval Gate)
@@ -1842,7 +1847,10 @@ service cloud.firestore {
             && linkId == (existing().cpfHash + '_carrier_' + request.auth.uid))
         )
         && incoming().diff(existing()).affectedKeys().hasOnly(['virtualLine', 'authMethod', 'updatedAt']);
-      allow delete: if false;
+      allow delete: if isVerified() && isValidCpfCommercialLinkId(linkId)
+        && existing().ownerId == request.auth.uid
+        && !exists(/databases/$(database)/documents/commercial_bans/$('uid_' + request.auth.uid))
+        && !exists(/databases/$(database)/documents/commercial_bans/$('cpf_' + existing().cpfHash));
     }
 
     // 12. Non-PII SHA-256 Identity Hashes (Cross-identifier ban lookup by Admin / Owner)
@@ -1859,7 +1867,8 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['cpfHash', 'phoneHash', 'virtualLineHash', 'updatedAt']);
-      allow delete: if false;
+      allow delete: if isVerified() && isOwner(userId) && isValidId(userId)
+        && !exists(/databases/$(database)/documents/commercial_bans/$('uid_' + request.auth.uid));
     }
 
     // 13. Order-Verified Star Reviews for Manufacturers and Resellers

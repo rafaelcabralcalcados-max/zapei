@@ -562,33 +562,6 @@ export async function sendGroupMediaWithTransitBridge(params: {
     }
   }
 
-  if (mediaType !== 'video' && !downloadUrl && !firebaseStorageUnavailable) {
-    try {
-      const transitPath = `transit_media/${groupId}/${messageId}`;
-      const storageRef = ref(storage, transitPath);
-      downloadUrl = await withTimeout(
-        (async () => {
-          await uploadBytes(storageRef, blob, {
-            contentType: mimeType,
-            customMetadata: {
-              chatId: groupId,
-              messageId,
-              senderId: myUid,
-              expiresAtMs: String(expiresAtMs),
-            },
-          });
-          return getDownloadURL(storageRef);
-        })(),
-        5000,
-        'Firebase Storage group upload timeout'
-      );
-      storedTransitPath = transitPath;
-      usedStorageTransit = true;
-    } catch {
-      firebaseStorageUnavailable = true;
-    }
-  }
-
   if (!downloadUrl) {
     throw new Error(
       'Não foi possível enviar esta mídia no grupo agora. Verifique sua conexão e tente novamente.'

@@ -3924,6 +3924,158 @@ export async function deleteOwnStorefrontByOwner(params: {
   }
 }
 
+/**
+ * Explicit owner-only In-App Account & Personal Data Deletion (Google Play Data Safety & LGPD).
+ * - Requires typed exact phrase "EXCLUIR CONTA".
+ * - Verifies recent sign-in or password reauthentication BEFORE removing any Firestore data.
+ * - Never removes active `commercial_bans` entries (commercial ban evasion remains blocked).
+ */
+export async function deleteOwnAccountAndData(params: {
+  uid: string;
+  confirmText: string;
+  password?: string;
+}): Promise<void> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || currentUser.uid !== params.uid) {
+    throw new Error('Somente o próprio titular conectado pode excluir esta conta.');
+  }
+
+  const normalizedConfirm = params.confirmText
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, ' ');
+  if (normalizedConfirm !== 'EXCLUIR CONTA') {
+    throw new Error('Digite exatamente "EXCLUIR CONTA" para confirmar a exclusão definitiva.');
+  }
+
+  const hasPasswordProvider = currentUser.providerData.some((p) => p.providerId === 'password');
+  if (params.password && params.password.trim().length > 0 && currentUser.email) {
+    try {
+      const cred = EmailAuthProvider.credential(currentUser.email, params.password);
+      await reauthenticateWithCredential(currentUser, cred);
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+        throw new Error('Senha incorreta. Confira sua senha atual para excluir a conta.');
+      }
+      throw new Error(
+        formatUserFacingFirestoreError(
+          err,
+          'Não foi possível validar sua senha atual para excluir a conta.'
+        )
+      );
+    }
+  } else {
+    const lastSignInMs = currentUser.metadata?.lastSignInTime
+      ? Date.parse(currentUser.metadata.lastSignInTime)
+      : 0;
+    const isRecentSignIn =
+      Number.isFinite(lastSignInMs) && lastSignInMs > 0 && Date.now() - lastSignInMs <= 4 * 60 * 1000;
+    if (!isRecentSignIn) {
+      if (hasPasswordProvider && currentUser.email) {
+        throw new Error(
+          'Por segurança, digite sua senha atual no campo abaixo para confirmar a exclusão da conta.'
+        );
+      }
+      throw new Error(
+        'Por segurança, saia e entre novamente no aplicativo antes de confirmar a exclusão definitiva da conta.'
+      );
+    }
+  }
+
+  const uid = currentUser.uid;
+  const userRef = doc(db, 'users', uid);
+  const directoryRef = doc(db, 'public_directory', uid);
+  const privateRef = doc(db, 'users', uid, 'private', 'info');
+  const pushRef = doc(db, 'push_endpoints', uid);
+  const identityHashesRef = doc(db, 'commercial_identity_hashes', uid);
+
+  const [userSnap, privSnap] = await Promise.all([
+    getDoc(userRef).catch(() => null),
+    getDoc(privateRef).catch(() => null),
+  ]);
+  const userData = userSnap?.exists() ? (userSnap.data() as Record<string, unknown>) : null;
+  const privData = privSnap?.exists() ? (privSnap.data() as Record<string, unknown>) : null;
+  const isBanned = Boolean(userData?.commercialBanned);
+
+  // 1. Delete owner's own catalog products & partnership connections
+  const deleteQueryDocs = async (q: Query<DocumentData>) => {
+    const snap = await getDocs(q).catch(() => null);
+    if (!snap || snap.empty) return;
+    const docs = snap.docs;
+    for (let i = 0; i < docs.length; i += 200) {
+      const batch = writeBatch(db);
+      docs.slice(i, i + 200).forEach((d) => batch.delete(d.ref));
+      await batch.commit().catch(() => {});
+    }
+  };
+
+  await Promise.all([
+    deleteQueryDocs(query(collection(db, 'products'), where('factoryId', '==', uid))),
+    deleteQueryDocs(query(collection(db, 'connections'), where('factoryId', '==', uid))),
+    deleteQueryDocs(query(collection(db, 'connections'), where('resellerId', '==', uid))),
+    deleteQueryDocs(collection(db, 'users', uid, 'contacts')),
+    deleteQueryDocs(collection(db, 'users', uid, 'devices')),
+    deleteQueryDocs(query(collection(db, 'auth_requests'), where('uid', '==', uid))),
+  ]);
+
+  // 2. Delete phone_index lookups owned by this user
+  const hashes = new Set<string>();
+  if (privData?.phoneHash) hashes.add(String(privData.phoneHash));
+  if (userData?.phoneHash) hashes.add(String(userData.phoneHash));
+  const rawVirtualLine = String(privData?.virtualLine || userData?.virtualLine || '').trim();
+  if (rawVirtualLine) {
+    const vlHash = await computeContactLookupHash(rawVirtualLine.toUpperCase());
+    if (vlHash) hashes.add(vlHash);
+  }
+  await Promise.all(
+    Array.from(hashes).map(async (h) => {
+      const idxRef = doc(db, 'phone_index', h);
+      const idxSnap = await getDoc(idxRef).catch(() => null);
+      if (idxSnap?.exists() && String(idxSnap.data().ownerId || '') === uid) {
+        await deleteDoc(idxRef).catch(() => {});
+      }
+    })
+  );
+
+  // 3. Delete CPF registry & commercial links ONLY if account is NOT commercially banned
+  // (commercial_bans documents always remain preserved to prevent ban evasion)
+  const cpfHash = String(privData?.cpfHash || '').trim();
+  if (!isBanned && /^[a-f0-9]{64}$/.test(cpfHash)) {
+    await Promise.all([
+      deleteDoc(doc(db, 'cpf_registry', cpfHash)).catch(() => {}),
+      deleteDoc(doc(db, 'cpf_commercial_links', `${cpfHash}_virtual`)).catch(() => {}),
+      deleteDoc(doc(db, 'cpf_commercial_links', `${cpfHash}_carrier_${uid}`)).catch(() => {}),
+      deleteDoc(identityHashesRef).catch(() => {}),
+    ]);
+  }
+
+  // 4. Delete push endpoints, public directory, private PII, and main user profile
+  await Promise.all([
+    deleteDoc(pushRef).catch(() => {}),
+    deleteDoc(directoryRef).catch(() => {}),
+    deleteDoc(privateRef).catch(() => {}),
+  ]);
+  await deleteDoc(userRef);
+
+  // 5. Purge transient server-side messaging/push state
+  try {
+    const idToken = await currentUser.getIdToken();
+    await fetch('/api/account/cleanup', {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+  } catch {
+    // Non-fatal server cleanup
+  }
+
+  // 6. Delete Firebase Authentication user
+  await deleteUser(currentUser);
+}
+
 function parseOrderDocSnap(docSnap: {
   id: string;
   data: () => Record<string, unknown>;

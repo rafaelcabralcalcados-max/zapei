@@ -15,6 +15,7 @@ import { ChatFiLogo } from './ChatFiLogo';
 
 interface TermsAndPermissionsModalProps {
   mode: 'gate' | 'review';
+  initialTab?: PolicyTab;
   existingConsent?: PolicyConsentRecord | null;
   onAcceptAndAuthorize: () => Promise<void>;
   onClose?: () => void;
@@ -24,11 +25,12 @@ type PolicyTab = 'terms' | 'privacy';
 
 export const TermsAndPermissionsModal: React.FC<TermsAndPermissionsModalProps> = ({
   mode,
+  initialTab = 'terms',
   existingConsent,
   onAcceptAndAuthorize,
   onClose,
 }) => {
-  const [activeTab, setActiveTab] = useState<PolicyTab>('terms');
+  const [activeTab, setActiveTab] = useState<PolicyTab>(initialTab);
   const [accepted, setAccepted] = useState(mode === 'review');
   const [busy, setBusy] = useState(false);
 
@@ -43,7 +45,7 @@ export const TermsAndPermissionsModal: React.FC<TermsAndPermissionsModalProps> =
   };
 
   return (
-    <div className="fixed inset-0 z-[80] flex items-end justify-center bg-slate-900/65 p-0 backdrop-blur-xs sm:items-center sm:p-4">
+    <div className="fixed inset-0 z-[140] flex items-end justify-center bg-slate-900/65 p-0 backdrop-blur-xs sm:items-center sm:p-4">
       <div className="flex max-h-[92dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-2xl">
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between gap-3 bg-[#0B5D27] px-5 py-4 text-white">
@@ -196,7 +198,10 @@ export const TermsAndPermissionsModal: React.FC<TermsAndPermissionsModalProps> =
               </div>
 
               <p className="text-[11px] text-slate-500">
-                O ChatFi nunca acessa câmera, microfone ou arquivos sem a sua ação direta. Você pode gerenciar ou revogar essas permissões a qualquer momento nas configurações do aparelho.
+                O ChatFi nunca acessa câmera, microfone ou arquivos sem a sua ação direta. Você pode gerenciar ou revogar essas permissões a qualquer momento nas configurações do aparelho, e também excluir sua conta e dados diretamente em Ajustes → Conta, Segurança e Privacidade.
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Suporte e solicitações LGPD: <span className="font-semibold text-slate-700">suporte.chatfi@gmail.com</span> · Páginas públicas: <span className="font-semibold text-slate-700">/privacidade</span> e <span className="font-semibold text-slate-700">/exclusao-de-conta</span>.
               </p>
             </div>
           )}

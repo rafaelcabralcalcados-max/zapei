@@ -5565,6 +5565,71 @@ async function startServer(): Promise<void> {
         return;
       }
 
+      if (currentStatus === 'pending_inquiry' || currentStatus === 'checking_stock') {
+        res.status(400).json({
+          error:
+            'Confirme a disponibilidade de estoque do pedido antes de anexar o comprovante de envio.',
+        });
+        return;
+      }
+
+      const ledgerCharge = asaasLedger.chargesByOrderId[orderId];
+      const resellerShareReleaseStatus = String(orderData.resellerShareReleaseStatus || '');
+      const rbPaymentDoc = await firestoreRestGetDoc('payments', `pay_rb_${orderId}`, idToken).catch(
+        () => null
+      );
+      let isPaidOrder =
+        isAsaasPaidStatus(String(orderData.asaasChargeStatus || '')) ||
+        isAsaasPaidStatus(ledgerCharge?.asaasStatus) ||
+        ledgerCharge?.mappedPaymentStatus === 'Quitado' ||
+        (Boolean(rbPaymentDoc) &&
+          (String(rbPaymentDoc?.status || '') === 'Quitado' ||
+            isAsaasPaidStatus(String(rbPaymentDoc?.asaasChargeStatus || '')))) ||
+        resellerShareReleaseStatus === 'held' ||
+        resellerShareReleaseStatus === 'released_on_receipt' ||
+        resellerShareReleaseStatus === 'released_on_delivery' ||
+        currentStatus === 'logistics_sent' ||
+        currentStatus === 'dispatched';
+
+      const asaasKey = (process.env.ASAAS_API_KEY || '').trim();
+      if (!isPaidOrder && asaasKey) {
+        const chargeIdToCheck = String(
+          orderData.asaasChargeId || ledgerCharge?.chargeId || rbPaymentDoc?.asaasChargeId || ''
+        ).trim();
+        if (chargeIdToCheck && !chargeIdToCheck.startsWith('prev_')) {
+          try {
+            const liveResp = await fetch(
+              `${getAsaasBaseUrl()}/payments/${encodeURIComponent(chargeIdToCheck)}`,
+              {
+                headers: {
+                  access_token: asaasKey,
+                  'User-Agent': 'ChatFi/1.0',
+                },
+              }
+            );
+            if (liveResp.ok) {
+              const liveData = (await liveResp.json().catch(() => ({}))) as {
+                status?: string;
+                deleted?: boolean;
+              };
+              if (!liveData.deleted && isAsaasPaidStatus(liveData.status)) {
+                isPaidOrder = true;
+              }
+            }
+          } catch {
+            // ignore transient Asaas lookup error
+          }
+        }
+      }
+
+      if (!isPaidOrder) {
+        res.status(400).json({
+          error:
+            'O comprovante de envio só é liberado após a confirmação real do pagamento do pedido.',
+        });
+        return;
+      }
+
       const existingRec = asaasLedger.deliveryByOrderId[orderId];
       const effFactoryMode: 'reseller_address' | 'customer_address' =
         existingRec?.factoryDeliveryMode ||
@@ -5579,6 +5644,41 @@ async function startServer(): Promise<void> {
         : requestedLeg === 'factory' && isFactoryActor
           ? 'factory'
           : 'customer';
+
+      const resolvedCustomerAddress = String(
+        existingRec?.deliveryAddress || orderData.deliveryAddress || ''
+      ).trim();
+      const resolvedCustomerVolumeNote = String(
+        existingRec?.volumeMarkingNote || orderData.volumeMarkingNote || ''
+      ).trim();
+      const resolvedFactoryAddress = String(
+        existingRec?.factoryDeliveryAddress ||
+          orderData.factoryDeliveryAddress ||
+          (effFactoryMode === 'customer_address' ? resolvedCustomerAddress : '')
+      ).trim();
+      const resolvedFactoryVolumeNote = String(
+        existingRec?.factoryVolumeMarkingNote ||
+          orderData.factoryVolumeMarkingNote ||
+          (effFactoryMode === 'customer_address' ? resolvedCustomerVolumeNote : '')
+      ).trim();
+
+      if (hasPartnerFactory && effectiveLeg === 'factory') {
+        if (resolvedFactoryAddress.length < 8 || resolvedFactoryVolumeNote.length < 2) {
+          res.status(400).json({
+            error:
+              'Aguardando o endereço de entrega e a observação dos volumes antes de anexar o comprovante de envio.',
+          });
+          return;
+        }
+      } else {
+        if (resolvedCustomerAddress.length < 8 || resolvedCustomerVolumeNote.length < 2) {
+          res.status(400).json({
+            error:
+              'O endereço de entrega e a observação dos volumes precisam ser informados antes de anexar o comprovante de envio.',
+          });
+          return;
+        }
+      }
 
       const dispatchedAtMs = Date.now();
       const shouldMirrorToCustomer =
@@ -6188,6 +6288,183 @@ async function startServer(): Promise<void> {
       console.warn('[asaas-expiry] Sweeper error:', err);
     });
   }, 60_000);
+
+  // Cleanup ephemeral server-side messaging/push state upon explicit owner account deletion
+  app.delete(
+    '/api/account/cleanup',
+    requireFirebaseAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const uid = req.verifiedUid!;
+      try {
+        delete subscriptionsByUid[uid];
+        saveSubscriptions(subscriptionsByUid);
+      } catch {
+        // non-fatal
+      }
+      try {
+        delete chatPrefsStore[uid];
+        saveChatPrefsStore();
+      } catch {
+        // non-fatal
+      }
+      pendingRelayByRecipient.delete(uid);
+      deliveryReceiptsBySender.delete(uid);
+      activeChatByUid.delete(uid);
+      try {
+        scheduleSaveRelayQueue();
+      } catch {
+        // non-fatal
+      }
+      const userSocks = socketsByUid.get(uid);
+      if (userSocks) {
+        userSocks.forEach((sock) => {
+          try {
+            sock.close(4000, 'account_deleted');
+          } catch {
+            // ignore
+          }
+        });
+        socketsByUid.delete(uid);
+      }
+      res.json({ ok: true });
+    }
+  );
+
+  // Google Play Store Trusted Web Activity (TWA / .aab) Digital Asset Links
+  app.get('/.well-known/assetlinks.json', (_req: Request, res: Response) => {
+    const packageName = (process.env.ANDROID_TWA_PACKAGE_NAME || 'app.chatfi.twa').trim();
+    const rawFingerprints = (process.env.ANDROID_TWA_SHA256_FINGERPRINTS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const sha256CertFingerprints =
+      rawFingerprints.length > 0
+        ? rawFingerprints
+        : ['00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00'];
+
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.send(
+      JSON.stringify(
+        [
+          {
+            relation: ['delegate_permission/common.handle_all_urls'],
+            target: {
+              namespace: 'android_app',
+              package_name: packageName,
+              sha256_cert_fingerprints: sha256CertFingerprints,
+            },
+          },
+        ],
+        null,
+        2
+      )
+    );
+  });
+
+  // Public unauthenticated LGPD Privacy Policy page (Google Play Console Data Safety link)
+  app.get('/privacidade', (_req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(`<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Política de Privacidade e Termos — ChatFi</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 0; background: #f8fafc; color: #0f172a; line-height: 1.6; }
+    header { background: #0B5D27; color: #fff; padding: 24px 16px; }
+    main { max-width: 780px; margin: 24px auto; padding: 0 16px 48px; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 24px; box-shadow: 0 1px 3px rgba(0,0,0,0.04); }
+    h1 { margin: 0 0 6px; font-size: 1.4rem; }
+    h2 { margin-top: 24px; font-size: 1.05rem; color: #0B5D27; }
+    a { color: #0E7A34; font-weight: 600; }
+    .pill { display: inline-block; background: rgba(255,255,255,0.16); padding: 4px 10px; border-radius: 8px; font-size: 0.78rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <div style="max-width:780px;margin:0 auto;">
+      <span class="pill">ChatFi · LGPD (Lei nº 13.709/2018)</span>
+      <h1 style="margin-top:10px;">Política de Privacidade e Termos de Uso</h1>
+      <p style="margin:0;font-size:0.9rem;opacity:0.92;">Comunicação direta, Linha Virtual por CPF e vitrines comerciais</p>
+    </div>
+  </header>
+  <main>
+    <div class="card">
+      <p>O <strong>ChatFi</strong> trata seus dados pessoais em conformidade com a Lei Geral de Proteção de Dados (LGPD — Lei nº 13.709/2018).</p>
+      <h2>1. Dados coletados e finalidade</h2>
+      <ul>
+        <li><strong>Identidade e acesso:</strong> número de telefone (verificado por SMS) ou CPF (armazenado exclusivamente via hash criptográfico SHA-256) vinculado à sua Linha Virtual (<code>CFI-XXXX-XXXX</code>, limitada a 1 por CPF; linhas reais de operadora não possuem limite por CPF).</li>
+        <li><strong>Mensagens, grupos e mídias:</strong> mensagens e arquivos compartilhados em conversas individuais e grupos ficam armazenados localmente no seu aparelho. Arquivos em trânsito são removidos automaticamente do servidor após a entrega ao destinatário ou expiração.</li>
+        <li><strong>Pedidos e pagamentos:</strong> quando você realiza ou recebe uma compra nas vitrines, os dados necessários de pagamento (Split via Asaas) e entrega (endereço e identificação dos volumes) são compartilhados apenas com os participantes autorizados do pedido. Em vendas com revendedor parceiro, o endereço do comprador não é exibido ao anunciante sem escolha explícita do revendedor.</li>
+        <li><strong>Permissões do aparelho:</strong> câmera, microfone, notificações e armazenamento local são utilizados somente mediante sua ação direta (chamadas de áudio/vídeo, gravação de áudio, captura de fotos/QR Code e salvamento de mídias).</li>
+      </ul>
+      <h2>2. Segurança e prevenção a fraudes</h2>
+      <p>Registros de banimento comercial por má-fé na entrega são preservados para impedir evasão por recadastro, mantendo preservada a comunicação pessoal.</p>
+      <h2>3. Exclusão de conta e contato</h2>
+      <p>Você pode excluir sua conta e seus dados pessoais diretamente pelo app conforme explicado em <a href="/exclusao-de-conta">/exclusao-de-conta</a>. Dúvidas ou solicitações de privacidade: <a href="mailto:suporte.chatfi@gmail.com">suporte.chatfi@gmail.com</a>.</p>
+      <p style="margin-top:24px;"><a href="/">← Voltar para o ChatFi</a></p>
+    </div>
+  </main>
+</body>
+</html>`);
+  });
+
+  // Public unauthenticated Account Deletion instructions page (Google Play Console Data Safety link)
+  app.get('/exclusao-de-conta', (_req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(`<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Exclusão de Conta e Dados — ChatFi</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 0; background: #f8fafc; color: #0f172a; line-height: 1.6; }
+    header { background: #0B5D27; color: #fff; padding: 24px 16px; }
+    main { max-width: 780px; margin: 24px auto; padding: 0 16px 48px; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 24px; box-shadow: 0 1px 3px rgba(0,0,0,0.04); }
+    h1 { margin: 0 0 6px; font-size: 1.4rem; }
+    h2 { margin-top: 24px; font-size: 1.05rem; color: #0B5D27; }
+    a { color: #0E7A34; font-weight: 600; }
+    .pill { display: inline-block; background: rgba(255,255,255,0.16); padding: 4px 10px; border-radius: 8px; font-size: 0.78rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <div style="max-width:780px;margin:0 auto;">
+      <span class="pill">ChatFi · Segurança de Dados</span>
+      <h1 style="margin-top:10px;">Como excluir sua conta e seus dados</h1>
+      <p style="margin:0;font-size:0.9rem;opacity:0.92;">Solicitação imediata dentro do próprio aplicativo</p>
+    </div>
+  </header>
+  <main>
+    <div class="card">
+      <h2>Passo a passo no aplicativo ChatFi</h2>
+      <ol>
+        <li>Abra o <strong>ChatFi</strong> com sua conta conectada.</li>
+        <li>Acesse a aba <strong>Ajustes</strong> → <strong>Conta, Segurança e Privacidade</strong> → <strong>Privacidade e Termos de Uso</strong>.</li>
+        <li>Toque em <strong>Excluir minha conta permanentemente</strong>, confirme a ciência e digite exatamente <code>EXCLUIR CONTA</code>.</li>
+      </ol>
+      <h2>O que é excluído imediatamente</h2>
+      <ul>
+        <li>Sua credencial de login, perfil público, diretório e índice de telefone/Linha Virtual;</li>
+        <li>Seus dados cadastrais privados, agenda de contatos sincronizada, aparelhos conectados, assinatura de notificações e preferências locais;</li>
+        <li>Sua vitrine e anúncios próprios (nunca excluídos automaticamente sem essa confirmação expressa).</li>
+      </ul>
+      <h2>O que pode ser mantido por obrigação legal ou antifraude</h2>
+      <ul>
+        <li>Histórico de pedidos pagos, notas fiscais/comprovantes de pagamento já concluídos para cumprimento legal entre comprador, revendedor e anunciante;</li>
+        <li>Registros ativos de bloqueio comercial por má-fé na entrega (para impedir evasão de banimento comercial).</li>
+      </ul>
+      <p>Se não conseguir acessar sua conta, escreva para <a href="mailto:suporte.chatfi@gmail.com">suporte.chatfi@gmail.com</a> informando seu telefone ou Linha Virtual para atendimento pela equipe oficial.</p>
+      <p style="margin-top:24px;"><a href="/">← Voltar para o ChatFi</a> · <a href="/privacidade">Política de Privacidade</a></p>
+    </div>
+  </main>
+</body>
+</html>`);
+  });
 
   // Fallback for PWA Web Share Target if invoked before Service Worker intercepts POST /share-target
   app.all('/share-target', (_req: Request, res: Response) => {

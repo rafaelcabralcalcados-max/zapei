@@ -65,6 +65,8 @@ interface SettingsViewProps {
   onOpenHelp?: () => void;
   onOpenCommercialAppeal?: () => void;
   onDeleteOwnStorefront?: (confirmText: string) => Promise<void>;
+  requiresPasswordForDeletion?: boolean;
+  onDeleteAccount?: (params: { confirmText: string; password?: string }) => Promise<void>;
   ownStorefrontItemCount?: number;
   onOpenOwnStorefront?: () => void;
   openTicketCount?: number;
@@ -184,6 +186,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onOpenHelp,
   onOpenCommercialAppeal,
   onDeleteOwnStorefront,
+  requiresPasswordForDeletion = false,
+  onDeleteAccount,
   ownStorefrontItemCount = 0,
   onOpenOwnStorefront,
   openTicketCount = 0,
@@ -859,10 +863,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             onDisconnectDevice={onDisconnectDevice}
           />
 
-          {/* Privacy & Terms of Responsibility */}
+          {/* Privacy & Terms of Responsibility + In-App Account Deletion */}
           <PrivacyAndPermissionsCard
             consent={policyConsent}
             onOpenPolicies={onOpenPolicies}
+            requiresPasswordForDeletion={requiresPasswordForDeletion}
+            onDeleteAccount={onDeleteAccount}
           />
         </AccordionSection>
 

@@ -54,6 +54,7 @@ import {
 import { DEFAULT_STATUS_MESSAGE, sanitizeStatusMessage } from '../lib/presenceUtils';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { ChatFiLogo } from './ChatFiLogo';
+import { TermsAndPermissionsModal } from './TermsAndPermissionsModal';
 
 interface CountryOption {
   code: string;
@@ -292,6 +293,7 @@ export const PhoneOnboardingModal: React.FC<PhoneOnboardingModalProps> = ({
   const [showConfirmDialog, setShowConfirmDialog] = useState(false);
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showInstallGuide, setShowInstallGuide] = useState(false);
+  const [policyPreviewTab, setPolicyPreviewTab] = useState<'terms' | 'privacy' | null>(null);
 
   // OTP 6-digit state
   const [confirmationResult, setConfirmationResult] =
@@ -1063,13 +1065,21 @@ export const PhoneOnboardingModal: React.FC<PhoneOnboardingModalProps> = ({
                   </h1>
                   <p className="mt-2.5 max-w-sm text-sm leading-relaxed text-slate-500">
                     Ao prosseguir, você concorda com a nossa{' '}
-                    <span className="font-medium text-[#0E7A34]">
+                    <button
+                      type="button"
+                      onClick={() => setPolicyPreviewTab('privacy')}
+                      className="font-semibold text-[#0E7A34] underline decoration-[#0E7A34]/40 underline-offset-2 hover:text-[#0B5D27]"
+                    >
                       Política de Privacidade
-                    </span>{' '}
+                    </button>{' '}
                     e os{' '}
-                    <span className="font-medium text-[#0E7A34]">
+                    <button
+                      type="button"
+                      onClick={() => setPolicyPreviewTab('terms')}
+                      className="font-semibold text-[#0E7A34] underline decoration-[#0E7A34]/40 underline-offset-2 hover:text-[#0B5D27]"
+                    >
                       Termos de Serviço
-                    </span>
+                    </button>
                     .
                   </p>
 
@@ -2146,6 +2156,16 @@ export const PhoneOnboardingModal: React.FC<PhoneOnboardingModalProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {policyPreviewTab && (
+        <TermsAndPermissionsModal
+          mode="review"
+          initialTab={policyPreviewTab}
+          onAcceptAndAuthorize={async () => {
+            setPolicyPreviewTab(null);
+          }}
+          onClose={() => setPolicyPreviewTab(null)}
+        />
       )}
     </div>
   );
