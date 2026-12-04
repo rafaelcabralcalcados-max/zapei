@@ -10375,7 +10375,7 @@ export default function App() {
       <div className="flex flex-1 flex-col min-w-0 overflow-hidden">
         {/* Mobile Compact Clean Neutral Header (hidden when inside an active mobile chat thread) */}
         {!mobileInChat && (
-          <header className="chatfi-header-wave relative z-0 flex md:hidden items-center justify-between gap-2 border-b border-slate-200 px-4 pb-3 header-pt-safe text-slate-900 dark:border-white/10 dark:text-white shrink-0">
+          <header className="chatfi-header-wave relative z-0 flex md:hidden items-center justify-between gap-2 border-b border-slate-200 px-6 pb-3.5 pt-[calc(env(safe-area-inset-top,0px)+1.5rem)] text-slate-900 dark:border-white/10 dark:text-white shrink-0">
             <div className="flex min-w-0 items-center gap-2.5">
               <ChatFiLogo className="h-9 w-9 shrink-0 rounded-xl shadow-sm ring-1 ring-slate-200 dark:ring-white/15" />
               <div className="min-w-0 leading-tight">
@@ -13846,7 +13846,7 @@ export default function App() {
 
         {/* Mobile Bottom Navigation Bar — Elevated Rounded Dock */}
         {!mobileInChat && (
-          <nav className="fixed bottom-0 left-0 right-0 z-30 flex md:hidden w-full max-w-full items-center justify-around rounded-t-[22px] border-t border-emerald-950/10 bg-white px-2 pt-2 pb-safe shadow-[0_-6px_20px_rgba(4,61,27,0.08)]">
+          <nav className="fixed bottom-0 left-0 right-0 z-30 flex md:hidden w-full max-w-full items-center justify-around rounded-t-[20px] border-t border-emerald-950/10 bg-white px-2 pt-1.5 pb-safe-dock shadow-[0_-6px_20px_rgba(4,61,27,0.08)]">
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
