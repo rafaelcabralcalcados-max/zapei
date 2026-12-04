@@ -2102,12 +2102,48 @@ async function startServer(): Promise<void> {
     }
   );
 
-  // 6. Authenticated temporary media transit bridge fallback (up to 25 MB, 14-day TTL)
+  // 6. Authenticated temporary media transit bridge (up to 25 MB, 7-day auto-expiring TTL, zero DB storage)
   const transitRootDir = path.join(os.tmpdir(), 'chatfi-transit');
   const VALID_CHAT_ID_REGEX = /^[a-zA-Z0-9_-]{3,260}$/;
   const VALID_MESSAGE_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
   const MAX_TRANSIT_BYTES = 25 * 1024 * 1024;
-  const TRANSIT_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+  const TRANSIT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+  const sweepExpiredTransitMedia = async () => {
+    try {
+      const chatDirs = await fs.promises.readdir(transitRootDir, { withFileTypes: true }).catch(() => []);
+      const now = Date.now();
+      for (const dir of chatDirs) {
+        if (!dir.isDirectory()) continue;
+        const chatPath = path.join(transitRootDir, dir.name);
+        const files = await fs.promises.readdir(chatPath).catch(() => []);
+        let remaining = files.length;
+        for (const fileName of files) {
+          if (!fileName.endsWith('.json')) continue;
+          const metaPath = path.join(chatPath, fileName);
+          const dataPath = path.join(chatPath, `${fileName.slice(0, -5)}.bin`);
+          try {
+            const raw = await fs.promises.readFile(metaPath, 'utf-8');
+            const meta = JSON.parse(raw) as { expiresAtMs?: number };
+            if (meta.expiresAtMs && now > meta.expiresAtMs) {
+              await fs.promises.rm(metaPath, { force: true }).catch(() => {});
+              await fs.promises.rm(dataPath, { force: true }).catch(() => {});
+              remaining -= 2;
+            }
+          } catch {
+            // Skip unreadable meta
+          }
+        }
+        if (remaining <= 0) {
+          await fs.promises.rmdir(chatPath).catch(() => {});
+        }
+      }
+    } catch {
+      // Non-fatal background disk sweep
+    }
+  };
+  setTimeout(() => void sweepExpiredTransitMedia(), 30_000).unref();
+  setInterval(() => void sweepExpiredTransitMedia(), 6 * 60 * 60 * 1000).unref();
   const groupMemberAuthCache = new Map<string, { isMember: boolean; isAdmin: boolean; expiresAtMs: number }>();
 
   const getServerGroupRole = async (
@@ -2308,6 +2344,7 @@ async function startServer(): Promise<void> {
 
   interface PendingOriginMediaRequest {
     peerUid: string;
+    remainingResponses: number;
     resolve: (result: { available: boolean; reason?: string }) => void;
     timer: NodeJS.Timeout;
   }
@@ -2363,7 +2400,12 @@ async function startServer(): Promise<void> {
           pendingOriginMediaRequests.delete(requestId);
           resolve({ available: false, reason: 'timeout' });
         }, 4800);
-        pendingOriginMediaRequests.set(requestId, { peerUid, resolve, timer });
+        pendingOriginMediaRequests.set(requestId, {
+          peerUid,
+          remainingResponses: peerSockets.size,
+          resolve,
+          timer,
+        });
         peerSockets.forEach((sock) => {
           sendWsJson(sock, {
             type: 'media:origin_request',
@@ -7193,12 +7235,22 @@ async function startServer(): Promise<void> {
         const requestId = typeof msg.requestId === 'string' ? msg.requestId.trim() : '';
         const pending = requestId ? pendingOriginMediaRequests.get(requestId) : undefined;
         if (pending && pending.peerUid === meta.uid) {
-          clearTimeout(pending.timer);
-          pendingOriginMediaRequests.delete(requestId);
-          pending.resolve({
-            available: Boolean(msg.available),
-            reason: typeof msg.reason === 'string' ? msg.reason : undefined,
-          });
+          const isAvailable = Boolean(msg.available);
+          if (isAvailable) {
+            clearTimeout(pending.timer);
+            pendingOriginMediaRequests.delete(requestId);
+            pending.resolve({ available: true });
+          } else {
+            pending.remainingResponses = Math.max(0, pending.remainingResponses - 1);
+            if (pending.remainingResponses === 0) {
+              clearTimeout(pending.timer);
+              pendingOriginMediaRequests.delete(requestId);
+              pending.resolve({
+                available: false,
+                reason: typeof msg.reason === 'string' ? msg.reason : 'not_found',
+              });
+            }
+          }
         }
       }
     });

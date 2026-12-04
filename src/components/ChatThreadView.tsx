@@ -75,6 +75,7 @@ import {
   subscribeLocalMediaChanges,
 } from '../lib/localMediaCache';
 import {
+  detectAudioMimeFromBlob,
   isLocalOnlyVideoMarker,
   MAX_MEDIA_BYTES,
   MAX_VIDEO_RELAY_BYTES,
@@ -759,66 +760,30 @@ const RealAudioBubble: React.FC<{
         : duration || '0:00';
 
   return (
-    <div className="flex min-w-[236px] sm:min-w-[260px] items-center gap-2.5 py-0.5 select-none">
+    <div className="flex min-w-[244px] sm:min-w-[272px] items-center gap-2.5 py-0.5 select-none">
+      {/* Unmistakable WhatsApp-style Play / Pause button (clickable on PC & mobile) */}
       <button
         type="button"
-        onClick={onTogglePlay}
+        onClick={(e) => {
+          e.stopPropagation();
+          onTogglePlay();
+        }}
         disabled={!mediaUrl}
-        className={`relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full shadow-xs transition active:scale-95 disabled:opacity-40 ${
+        className={`flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full shadow-xs transition active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 ${
           isMine
-            ? isListened
-              ? 'ring-2 ring-sky-200/85'
-              : 'ring-2 ring-white/45'
+            ? 'bg-white text-[#0E7A34] hover:bg-emerald-50'
             : isListened
-              ? 'ring-2 ring-[#0284C7]'
-              : 'ring-2 ring-[#0E7A34]'
+              ? 'bg-[#0284C7] text-white hover:bg-[#0369A1]'
+              : 'bg-[#0E7A34] text-white hover:bg-[#0B5D27]'
         }`}
+        title={isPlaying ? 'Pausar áudio' : 'Reproduzir áudio'}
         aria-label={isPlaying ? 'Pausar áudio' : 'Reproduzir áudio'}
       >
-        {senderAvatarUrl ? (
-          <img
-            src={senderAvatarUrl}
-            alt={senderName}
-            className="h-full w-full rounded-full object-cover"
-          />
+        {isPlaying ? (
+          <Pause className="h-4 w-4 fill-current" />
         ) : (
-          <span
-            className="flex h-full w-full items-center justify-center rounded-full text-xs font-bold text-white"
-            style={{
-              backgroundColor:
-                senderAvatarBg || (isListened ? '#0284C7' : '#0E7A34'),
-            }}
-          >
-            {senderInitials || senderName.slice(0, 2).toUpperCase()}
-          </span>
+          <Play className="h-4 w-4 fill-current ml-0.5" />
         )}
-
-        {/* Show crisp Pause overlay while actively playing so pausing is effortless */}
-        {isPlaying && (
-          <span className="absolute inset-0 flex items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-[1px]">
-            <Pause className="h-4 w-4 fill-white/95" />
-          </span>
-        )}
-
-        {/* Small corner play/voice badge indicating tap-to-play & listened state */}
-        <span
-          aria-hidden="true"
-          className={`absolute -bottom-0.5 -right-0.5 flex h-[18px] w-[18px] items-center justify-center rounded-full text-white shadow-xs ring-2 ${
-            isMine
-              ? isListened
-                ? 'bg-[#0284C7] ring-[#0B632A]'
-                : 'bg-[#16A34A] ring-[#0B632A]'
-              : isListened
-                ? 'bg-[#0284C7] ring-sky-50'
-                : 'bg-[#0E7A34] ring-white'
-          }`}
-        >
-          {isPlaying ? (
-            <Mic className="h-2.5 w-2.5" />
-          ) : (
-            <Play className="h-2.5 w-2.5 fill-white ml-[1px]" />
-          )}
-        </span>
       </button>
 
       <div className="min-w-0 flex-1">
@@ -912,7 +877,7 @@ const RealAudioBubble: React.FC<{
           <button
             type="button"
             onClick={onCycleSpeed}
-            className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-bold transition ${
+            className={`cursor-pointer rounded-full px-2 py-0.5 font-mono text-[10px] font-bold transition ${
               isMine
                 ? 'bg-white/20 text-white hover:bg-white/30'
                 : isListened
@@ -925,6 +890,58 @@ const RealAudioBubble: React.FC<{
           </button>
         </div>
       </div>
+
+      {/* Compact sender avatar + mic badge (WhatsApp-style on the right) */}
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onTogglePlay();
+        }}
+        disabled={!mediaUrl}
+        className={`relative hidden h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full shadow-xs sm:flex ${
+          isMine
+            ? isListened
+              ? 'ring-2 ring-sky-200/85'
+              : 'ring-2 ring-white/40'
+            : isListened
+              ? 'ring-2 ring-[#0284C7]'
+              : 'ring-2 ring-[#0E7A34]/70'
+        }`}
+        aria-label={isPlaying ? 'Pausar áudio' : 'Reproduzir áudio'}
+      >
+        {senderAvatarUrl ? (
+          <img
+            src={senderAvatarUrl}
+            alt={senderName}
+            className="h-full w-full rounded-full object-cover"
+          />
+        ) : (
+          <span
+            className="flex h-full w-full items-center justify-center rounded-full text-[11px] font-bold text-white"
+            style={{
+              backgroundColor:
+                senderAvatarBg || (isListened ? '#0284C7' : '#0E7A34'),
+            }}
+          >
+            {senderInitials || senderName.slice(0, 2).toUpperCase()}
+          </span>
+        )}
+        <span
+          aria-hidden="true"
+          className={`absolute -bottom-0.5 -left-0.5 flex h-4 w-4 items-center justify-center rounded-full text-white ring-2 ${
+            isMine
+              ? isListened
+                ? 'bg-[#0284C7] ring-[#0B632A]'
+                : 'bg-[#16A34A] ring-[#0B632A]'
+              : isListened
+                ? 'bg-[#0284C7] ring-sky-50'
+                : 'bg-[#0E7A34] ring-white'
+          }`}
+        >
+          <Mic className="h-2.5 w-2.5" />
+        </span>
+      </button>
     </div>
   );
 };
@@ -2034,6 +2051,11 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       if (result.status === 'ready' && result.url) {
         if (onReadyAction === 'play_video') {
           setActivatedVideoIds((prev) => ({ ...prev, [msg.id]: true }));
+        } else if (onReadyAction === 'play_audio') {
+          pendingAutoPlayRef.current = {
+            messageId: msg.id,
+            expiresAt: Date.now() + 8_000,
+          };
         }
         return;
       }
@@ -2260,6 +2282,43 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
         voiceRetryCleanupRef.current = null;
       };
 
+      const attemptFreshLocalRecovery = async (el: HTMLAudioElement, resumeSec: number, token: number) => {
+        const msgId = activeVoiceIdRef.current;
+        if (!msgId) return false;
+        try {
+          const localRec = await getLocalMedia(msgId);
+          if (!localRec?.blob || localRec.blob.size === 0) return false;
+          if (token !== activeChatAudioToken || activeChatAudioElement !== el) return false;
+          const sniffedMime = await detectAudioMimeFromBlob(localRec.blob, localRec.mimeType);
+          const retypedBlob =
+            localRec.blob.type === sniffedMime
+              ? localRec.blob
+              : new Blob([localRec.blob], { type: sniffedMime });
+          const freshUrl = URL.createObjectURL(retypedBlob);
+          setResolvedMedia((prev) => ({
+            ...prev,
+            [msgId]: {
+              status: 'ready',
+              url: freshUrl,
+              sizeBytes: localRec.sizeBytes || retypedBlob.size,
+              mimeType: sniffedMime,
+            },
+          }));
+          el.src = freshUrl;
+          el.muted = false;
+          el.volume = 1;
+          el.playbackRate = voiceSpeedRef.current;
+          el.load();
+          if (resumeSec > 0.05) {
+            voicePendingSeekRef.current = resumeSec;
+          }
+          await el.play();
+          return true;
+        } catch {
+          return false;
+        }
+      };
+
       voiceRetryCleanupRef.current = cleanupListeners;
       el.addEventListener('canplay', attemptResume, { once: true });
       el.addEventListener('loadeddata', attemptResume, { once: true });
@@ -2270,17 +2329,26 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       }
       voiceRetryTimerRef.current = window.setTimeout(() => {
         if (
-          el.readyState >= 2 &&
-          el.paused &&
-          token === activeChatAudioToken &&
-          voicePlayTokenRef.current === token &&
-          activeChatAudioElement === el
+          token !== activeChatAudioToken ||
+          voicePlayTokenRef.current !== token ||
+          activeChatAudioElement !== el
         ) {
-          attemptResume();
+          return;
         }
-      }, 250);
+        if (el.readyState >= 2 && el.paused) {
+          attemptResume();
+        } else if (el.error || el.readyState === 0) {
+          cleanupListeners();
+          void attemptFreshLocalRecovery(el, resumeSec, token).then((ok) => {
+            if (!ok && voicePlayTokenRef.current === token) {
+              setIsVoicePlaying(false);
+              notify('Não foi possível reproduzir este áudio neste navegador.');
+            }
+          });
+        }
+      }, 320);
     },
-    [clearVoiceTimers]
+    [clearVoiceTimers, notify]
   );
 
   const startVoiceMessagePlayback = useCallback(
@@ -2307,7 +2375,11 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       voicePlayTokenRef.current = myToken;
       voiceRetriedOnceRef.current = false;
 
-      const switchingTrack = voiceLoadedMsgIdRef.current !== messageId || !el.src;
+      const switchingTrack =
+        voiceLoadedMsgIdRef.current !== messageId ||
+        !el.src ||
+        el.src !== srcUrl ||
+        Boolean(el.error);
       activeVoiceIdRef.current = messageId;
       setActiveVoiceId(messageId);
 
@@ -8550,11 +8622,11 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
         </div>
       )}
 
-      {/* Single shared blessed voice audio element for guaranteed sequential playback on iOS PWA & Android */}
+      {/* Single shared blessed voice audio element for guaranteed sequential playback on Desktop, iOS PWA & Android */}
       <audio
         ref={sharedVoiceAudioRef}
         data-chatfi-voice="1"
-        preload="none"
+        preload="metadata"
         playsInline
         onLoadedMetadata={(e) => {
           const el = e.currentTarget;

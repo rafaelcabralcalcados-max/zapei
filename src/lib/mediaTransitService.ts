@@ -78,6 +78,45 @@ export function parseLocalVideoSizeBytes(
 const INLINE_FALLBACK_MAX_BYTES = 340 * 1024;
 let firebaseStorageUnavailable = false;
 
+export async function detectAudioMimeFromBlob(blob: Blob, fallbackMime?: string): Promise<string> {
+  try {
+    const headerBuf = await blob.slice(0, 16).arrayBuffer();
+    const b = new Uint8Array(headerBuf);
+    if (b.length >= 8) {
+      // ISO BMFF / MP4 / M4A ("ftyp" at offset 4) — standard iPhone/iOS Safari voice recording
+      if (b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) {
+        return 'audio/mp4';
+      }
+      // EBML / WebM / Matroska — standard Android/Desktop Chrome voice recording
+      if (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3) {
+        return 'audio/webm';
+      }
+      // Ogg ("OggS")
+      if (b[0] === 0x4f && b[1] === 0x67 && b[2] === 0x67 && b[3] === 0x53) {
+        return 'audio/ogg';
+      }
+      // WAV ("RIFF")
+      if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46) {
+        return 'audio/wav';
+      }
+      // MP3 ("ID3" or sync frame 0xFF 0xE0)
+      if (
+        (b[0] === 0x49 && b[1] === 0x44 && b[2] === 0x33) ||
+        (b[0] === 0xff && (b[1] & 0xe0) === 0xe0)
+      ) {
+        return 'audio/mpeg';
+      }
+    }
+  } catch {
+    // Ignore header sniff errors
+  }
+  const cleanDeclared =
+    fallbackMime && fallbackMime !== 'application/octet-stream' ? fallbackMime : '';
+  if (cleanDeclared) return cleanDeclared;
+  if (blob.type && blob.type !== 'application/octet-stream') return blob.type;
+  return 'audio/webm';
+}
+
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = window.setTimeout(() => {
@@ -305,9 +344,9 @@ export async function sendMediaWithTransitBridge(
       localOnlyLargeVideo = true;
     }
   } else {
-    // FAST PATH: Save locally to IndexedDB and upload to free ephemeral same-origin transit in parallel.
-    // Keeps chat envelopes tiny, saves battery/memory when recipient uses on-demand download, and ensures
-    // deleting from origin before recipient downloads cleanly marks the file unavailable.
+    // ZERO-DB-WEIGHT TRANSIT PATH: Save locally to IndexedDB and upload to free ephemeral same-origin transit
+    // in parallel. Keeps Firestore documents feather-light (~70-byte path string, zero binary/base64 weight)
+    // while remaining available across multi-device logins (Phone + PC) until server TTL expiry.
     const [savedUrl, serverUrl] = await Promise.all([
       saveLocalTask(),
       uploadToSameOriginTransit(),
@@ -707,12 +746,16 @@ export async function receiveAndDeliverTransitMedia(params: {
   if (cached?.blob) {
     const fallbackMime =
       mediaType === 'audio' ? 'audio/webm' : mediaType === 'video' ? 'video/mp4' : 'image/jpeg';
-    const effectiveMime =
+    const declaredMime =
       (cached.mimeType && cached.mimeType !== 'application/octet-stream' ? cached.mimeType : '') ||
       (msg.mediaMimeType && msg.mediaMimeType !== 'application/octet-stream'
         ? msg.mediaMimeType
         : '') ||
       fallbackMime;
+    const effectiveMime =
+      mediaType === 'audio'
+        ? await detectAudioMimeFromBlob(cached.blob, declaredMime)
+        : declaredMime;
     return {
       status: 'ready',
       url: getOrCreateMediaObjectUrl(msg.id, cached.blob, effectiveMime),
@@ -782,9 +825,6 @@ export async function receiveAndDeliverTransitMedia(params: {
     }
 
     if (!manualTrigger && !isSender) {
-      if (msg.mediaDelivered === true && !msg.mediaUrl) {
-        return { status: 'deleted_locally' };
-      }
       if (
         msg.mediaExpiresAtMs &&
         Date.now() > msg.mediaExpiresAtMs &&
@@ -797,15 +837,21 @@ export async function receiveAndDeliverTransitMedia(params: {
     try {
       let blob = await downloadTransitBlob(msg);
 
-      // If transit copy is missing/expired/already cleaned or marker-only, verify directly
-      // with the sender's app over WebSocket (zero polling, works when sender still has it)
+      // If transit copy is missing/expired/already cleaned or sent from another device (e.g. Phone -> PC),
+      // request it over WebSocket first from our OWN other connected device (myUid), then from the peer!
       if (!blob) {
-        const originTargetUid = isSender ? peerUid : msg.senderId || peerUid;
-        if (originTargetUid && originTargetUid !== myUid && (manualTrigger || !isSender)) {
+        const candidateTargets: string[] = [];
+        if (myUid) candidateTargets.push(myUid);
+        const remotePeerUid = isSender ? peerUid : msg.senderId || peerUid;
+        if (remotePeerUid && remotePeerUid !== myUid) {
+          candidateTargets.push(remotePeerUid);
+        }
+
+        for (const targetUid of candidateTargets) {
           const originRes = await requestPeerMediaFromOrigin({
             chatId: msg.chatId,
             messageId: msg.id,
-            peerUid: originTargetUid,
+            peerUid: targetUid,
           });
           if (originRes.available && originRes.url) {
             const token = await auth.currentUser?.getIdToken().catch(() => '');
@@ -815,6 +861,7 @@ export async function receiveAndDeliverTransitMedia(params: {
               });
               if (res.ok) {
                 blob = await res.blob();
+                break;
               }
             }
           }
@@ -830,18 +877,25 @@ export async function receiveAndDeliverTransitMedia(params: {
         ) {
           return { status: 'expired' };
         }
+        if (!manualTrigger && !isSender && msg.mediaDelivered === true && !msg.mediaUrl) {
+          return { status: 'deleted_locally' };
+        }
         return { status: 'unavailable' };
       }
 
       // 1) Save permanently in device's local IndexedDB
       const fallbackMime =
         mediaType === 'audio' ? 'audio/webm' : mediaType === 'video' ? 'video/mp4' : 'image/jpeg';
-      const effectiveMime =
+      const declaredMime =
         (msg.mediaMimeType && msg.mediaMimeType !== 'application/octet-stream'
           ? msg.mediaMimeType
           : '') ||
         (blob.type && blob.type !== 'application/octet-stream' ? blob.type : '') ||
         fallbackMime;
+      const effectiveMime =
+        mediaType === 'audio'
+          ? await detectAudioMimeFromBlob(blob, declaredMime)
+          : declaredMime;
       const url = await saveLocalMedia({
         messageId: msg.id,
         chatId: msg.chatId,
@@ -857,22 +911,20 @@ export async function receiveAndDeliverTransitMedia(params: {
         savedAtMs: Date.now(),
       });
 
-      // In 1-to-1 chats, clean temporary cloud transit after recipient caches locally.
-      // In groups, keep shared transit copy available so all other group members can download on demand.
+      // Confirm delivery in Firestore (double ticks for sender) WITHOUT deleting the shared ephemeral
+      // transit copy prematurely, so secondary devices (Phone + PC) of both participants can also sync it.
+      // Only wipe mediaUrl in Firestore if an emergency inline data: fallback was stored.
       if (!isSender && !isGroupChatId(msg.chatId)) {
-        // 2) Confirm delivery in Firestore -> mediaDelivered: true & clear temporary inline URL
-        await markChatMessageMediaDelivered(msg.chatId, msg.id);
+        const isInlineFallback = Boolean(msg.mediaUrl && msg.mediaUrl.startsWith('data:'));
+        await markChatMessageMediaDelivered(msg.chatId, msg.id, isInlineFallback);
 
-        // 3) Automatically delete temporary file from Firebase Storage transit_media/ or server transit
+        // Clean Firebase Storage transit bucket only if explicitly used as fallback
         if (msg.mediaTransitPath) {
           try {
             await deleteObject(ref(storage, msg.mediaTransitPath));
           } catch {
             // Ignore storage/object-not-found or transient errors
           }
-        }
-        if (msg.mediaUrl && msg.mediaUrl.startsWith('/api/media/transit/')) {
-          await cleanupServerTransitMedia([{ chatId: msg.chatId, messageId: msg.id }]);
         }
       }
 

@@ -2636,13 +2636,16 @@ export async function sendOrderUpdateCardOnce(params: {
  */
 export async function markChatMessageMediaDelivered(
   chatId: string,
-  messageId: string
+  messageId: string,
+  clearInlineMediaUrl = false
 ): Promise<void> {
   try {
-    await updateDoc(doc(db, 'chats', chatId, 'messages', messageId), {
-      mediaDelivered: true,
-      mediaUrl: '',
-    });
+    // Keep tiny /api/media/transit/... path intact for multi-device sync (Phone + PC);
+    // only wipe mediaUrl if an emergency inline data: fallback was stored in Firestore.
+    await updateDoc(
+      doc(db, 'chats', chatId, 'messages', messageId),
+      clearInlineMediaUrl ? { mediaDelivered: true, mediaUrl: '' } : { mediaDelivered: true }
+    );
   } catch {
     // Ignore if already delivered or offline
   }
