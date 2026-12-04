@@ -11,6 +11,8 @@ import {
   CheckCheck,
   CheckSquare,
   ChevronDown,
+  ChevronLeft,
+  ChevronUp,
   Clock,
   Copy,
   Download,
@@ -1004,7 +1006,10 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   } | null>(null);
   const [sending, setSending] = useState(false);
   const [recording, setRecording] = useState(false);
+  const [recordingLocked, setRecordingLocked] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
+  const [micDragOffset, setMicDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [showMicHoldHint, setShowMicHoldHint] = useState(false);
   const [isTypingActive, setIsTypingActive] = useState(false);
   const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [showCameraMenu, setShowCameraMenu] = useState(false);
@@ -1189,6 +1194,14 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   const recordStartMsRef = useRef<number>(0);
   const isStoppingRecordingRef = useRef<boolean>(false);
   const selectedMimeTypeRef = useRef<string>('audio/webm');
+  const cachedBestAudioMimeRef = useRef<string | null>(null);
+  const recordSessionIdRef = useRef<number>(0);
+  const recordingRef = useRef<boolean>(false);
+  const recordingLockedRef = useRef<boolean>(false);
+  const pendingMicReleaseActionRef = useRef<'none' | 'send' | 'cancel'>('none');
+  const micPressStartMsRef = useRef<number>(0);
+  const micPointerCleanupRef = useRef<(() => void) | null>(null);
+  const micHintTimerRef = useRef<number | null>(null);
   const typingTimeoutRef = useRef<number | null>(null);
   const onLocalActivityChangeRef = useRef(onLocalActivityChange);
   onLocalActivityChangeRef.current = onLocalActivityChange;
@@ -1849,6 +1862,12 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
 
   useEffect(() => {
     return () => {
+      micPointerCleanupRef.current?.();
+      micPointerCleanupRef.current = null;
+      if (micHintTimerRef.current) {
+        window.clearTimeout(micHintTimerRef.current);
+        micHintTimerRef.current = null;
+      }
       if (recordTimerRef.current) window.clearInterval(recordTimerRef.current);
       recordStreamRef.current?.getTracks().forEach((t) => t.stop());
       activePrintCleanupRef.current?.();
@@ -2902,14 +2921,54 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     }
   };
 
-  const startRealRecording = async () => {
-    if (recording || sending) return;
+  const triggerMicHoldHint = useCallback(() => {
+    setShowMicHoldHint(true);
+    if (micHintTimerRef.current !== null) {
+      window.clearTimeout(micHintTimerRef.current);
+    }
+    micHintTimerRef.current = window.setTimeout(() => {
+      micHintTimerRef.current = null;
+      setShowMicHoldHint(false);
+    }, 2400);
+  }, []);
+
+  const detachMicPointerListeners = useCallback(() => {
+    micPointerCleanupRef.current?.();
+    micPointerCleanupRef.current = null;
+    setMicDragOffset({ x: 0, y: 0 });
+  }, []);
+
+  const startRealRecording = async (options?: { locked?: boolean }) => {
+    if (recordingRef.current || sending) return;
     stopAllChatMediaExcept(null);
     setMediaError('');
     setShowAttachMenu(false);
     setShowCameraMenu(false);
     setShowStickerPicker(false);
+    setShowMicHoldHint(false);
     isStoppingRecordingRef.current = false;
+    pendingMicReleaseActionRef.current = 'none';
+
+    const sessionId = recordSessionIdRef.current + 1;
+    recordSessionIdRef.current = sessionId;
+
+    // Instant 0ms visual feedback & timer start on press (just like WhatsApp)
+    const initialLocked = Boolean(options?.locked);
+    recordingRef.current = true;
+    recordingLockedRef.current = initialLocked;
+    recordStartMsRef.current = Date.now();
+    setRecording(true);
+    setRecordingLocked(initialLocked);
+    setRecordSeconds(0);
+
+    if (recordTimerRef.current) {
+      window.clearInterval(recordTimerRef.current);
+    }
+    recordTimerRef.current = window.setInterval(() => {
+      const elapsed = Math.max(0, Math.floor((Date.now() - recordStartMsRef.current) / 1000));
+      setRecordSeconds(elapsed);
+    }, 250);
+
     try {
       const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
       const isIOSDevice =
@@ -2918,60 +2977,73 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
           navigator.platform === 'MacIntel' &&
           navigator.maxTouchPoints > 1);
 
-      // Avoid echoCancellation during solo voice-note recording: on iOS Safari it forces
-      // telephony VoiceProcessingIO mode (narrowband muffled audio + earpiece speaker routing).
-      const preferredConstraints: MediaTrackConstraints = isIOSDevice
+      // Lightweight constraints (no rigid sampleRate/channelCount) avoid multi-second hardware
+      // resampling delays and retries on Android/desktop headsets while preserving clear iOS audio.
+      const fastConstraints: MediaTrackConstraints = isIOSDevice
         ? {
             echoCancellation: false,
             noiseSuppression: false,
             autoGainControl: false,
-            channelCount: 1,
-            sampleRate: 48000,
           }
         : {
             echoCancellation: false,
             noiseSuppression: true,
             autoGainControl: true,
-            channelCount: 1,
-            sampleRate: 48000,
           };
 
       let stream: MediaStream;
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: preferredConstraints });
+        stream = await navigator.mediaDevices.getUserMedia({ audio: fastConstraints });
       } catch {
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            audio: { echoCancellation: false },
-          });
-        } catch {
-          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        }
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
+
+      // If user already cancelled or started another recording while mic was opening, dispose cleanly
+      const pendingReleaseAction = pendingMicReleaseActionRef.current as 'none' | 'send' | 'cancel';
+      if (
+        recordSessionIdRef.current !== sessionId ||
+        !recordingRef.current ||
+        pendingReleaseAction === 'cancel'
+      ) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+
+      // If user released to send BEFORE getUserMedia even returned, 0ms of audio was captured
+      if (pendingReleaseAction === 'send') {
+        stream.getTracks().forEach((t) => t.stop());
+        cancelRecording();
+        triggerMicHoldHint();
+        return;
       }
 
       recordStreamRef.current = stream;
       audioChunksRef.current = [];
 
-      const candidateMimeTypes = isIOSDevice
-        ? [
-            'audio/mp4;codecs=mp4a.40.2',
-            'audio/mp4',
-            'audio/aac',
-            'audio/webm;codecs=opus',
-            'audio/webm',
-          ]
-        : [
-            'audio/webm;codecs=opus',
-            'audio/ogg;codecs=opus',
-            'audio/webm',
-            'audio/mp4;codecs=mp4a.40.2',
-            'audio/mp4',
-            'audio/aac',
-          ];
-      const mimeType =
-        typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function'
-          ? candidateMimeTypes.find((type) => MediaRecorder.isTypeSupported(type)) ?? ''
-          : '';
+      let mimeType = cachedBestAudioMimeRef.current;
+      if (mimeType === null) {
+        const candidateMimeTypes = isIOSDevice
+          ? [
+              'audio/mp4;codecs=mp4a.40.2',
+              'audio/mp4',
+              'audio/aac',
+              'audio/webm;codecs=opus',
+              'audio/webm',
+            ]
+          : [
+              'audio/webm;codecs=opus',
+              'audio/ogg;codecs=opus',
+              'audio/webm',
+              'audio/mp4;codecs=mp4a.40.2',
+              'audio/mp4',
+              'audio/aac',
+            ];
+        mimeType =
+          typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function'
+            ? candidateMimeTypes.find((type) => MediaRecorder.isTypeSupported(type)) ?? ''
+            : '';
+        cachedBestAudioMimeRef.current = mimeType;
+      }
 
       // AAC-LC (iOS MP4) needs 128 kbps to sound crisp; Opus sounds broadcast-clear at 64 kbps
       const isAacOrMp4 = /mp4|aac/i.test(mimeType);
@@ -3013,11 +3085,15 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
           window.clearInterval(recordTimerRef.current);
           recordTimerRef.current = null;
         }
+        detachMicPointerListeners();
         recordStreamRef.current?.getTracks().forEach((t) => t.stop());
         recordStreamRef.current = null;
         mediaRecorderRef.current = null;
         isStoppingRecordingRef.current = false;
+        recordingRef.current = false;
+        recordingLockedRef.current = false;
         setRecording(false);
+        setRecordingLocked(false);
         setRecordSeconds(0);
         setMediaError('Erro durante a gravação de áudio. Tente novamente.');
       };
@@ -3027,19 +3103,19 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       // clicks, pops, stuttering, and broken duration metadata on iOS Safari.
       recorder.start();
       recordStartMsRef.current = Date.now();
-      setRecording(true);
-      setRecordSeconds(0);
-
-      recordTimerRef.current = window.setInterval(() => {
-        const elapsed = Math.max(0, Math.floor((Date.now() - recordStartMsRef.current) / 1000));
-        setRecordSeconds(elapsed);
-      }, 500);
     } catch {
+      if (recordSessionIdRef.current !== sessionId) return;
+      cancelRecording();
       setMediaError('Microfone indisponível. Autorize o acesso em Configurações > Privacidade e Permissões.');
     }
   };
 
   const cancelRecording = () => {
+    recordSessionIdRef.current += 1;
+    pendingMicReleaseActionRef.current = 'cancel';
+    recordingRef.current = false;
+    recordingLockedRef.current = false;
+    detachMicPointerListeners();
     if (recordTimerRef.current) {
       window.clearInterval(recordTimerRef.current);
       recordTimerRef.current = null;
@@ -3059,6 +3135,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     recordStreamRef.current = null;
     audioChunksRef.current = [];
     setRecording(false);
+    setRecordingLocked(false);
     setRecordSeconds(0);
     unlockCallAudio();
   };
@@ -3123,8 +3200,27 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
 
   const stopAndSendRecording = async () => {
     if (isStoppingRecordingRef.current) return;
+    detachMicPointerListeners();
     const recorder = mediaRecorderRef.current;
 
+    if (!recorder) {
+      // Mic stream is still initializing; mark pending release so startRealRecording exits cleanly
+      pendingMicReleaseActionRef.current = 'send';
+      recordingRef.current = false;
+      recordingLockedRef.current = false;
+      if (recordTimerRef.current) {
+        window.clearInterval(recordTimerRef.current);
+        recordTimerRef.current = null;
+      }
+      setRecording(false);
+      setRecordingLocked(false);
+      setRecordSeconds(0);
+      triggerMicHoldHint();
+      return;
+    }
+
+    recordingRef.current = false;
+    recordingLockedRef.current = false;
     if (recordTimerRef.current) {
       window.clearInterval(recordTimerRef.current);
       recordTimerRef.current = null;
@@ -3138,18 +3234,12 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       .toString()
       .padStart(2, '0')}`;
 
-    if (!recorder) {
-      setRecording(false);
-      setRecordSeconds(0);
-      setMediaError('Gravação não encontrada. Tente gravar novamente.');
-      return;
-    }
-
     if (recorder.state === 'inactive') {
       mediaRecorderRef.current = null;
       recordStreamRef.current?.getTracks().forEach((t) => t.stop());
       recordStreamRef.current = null;
       setRecording(false);
+      setRecordingLocked(false);
       setRecordSeconds(0);
       unlockCallAudio();
       const chunks = audioChunksRef.current;
@@ -3170,6 +3260,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       recordStreamRef.current?.getTracks().forEach((t) => t.stop());
       recordStreamRef.current = null;
       setRecording(false);
+      setRecordingLocked(false);
       setRecordSeconds(0);
       unlockCallAudio();
 
@@ -3192,6 +3283,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       recordStreamRef.current?.getTracks().forEach((t) => t.stop());
       recordStreamRef.current = null;
       setRecording(false);
+      setRecordingLocked(false);
       setRecordSeconds(0);
       unlockCallAudio();
       const chunks = audioChunksRef.current;
@@ -3201,6 +3293,150 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       });
       await sendCapturedAudioBlob(fallbackBlob, durationLabel);
     }
+  };
+
+  // WhatsApp-style Hold-to-Record + Release-to-Send + Drag-Up-to-Lock + Slide-Left-to-Cancel
+  const handleMicPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (sending || recordingRef.current) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
+
+    const triggerEl = e.currentTarget;
+    const activePointerId = e.pointerId;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let lastDx = 0;
+    micPressStartMsRef.current = Date.now();
+    setMicDragOffset({ x: 0, y: 0 });
+
+    try {
+      triggerEl.setPointerCapture?.(activePointerId);
+    } catch {
+      // Fallback to window listeners if pointer capture is unavailable
+    }
+
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(14);
+      }
+    } catch {
+      // Ignore vibration errors
+    }
+
+    void startRealRecording({ locked: false });
+
+    const LOCK_THRESHOLD_Y = -56;
+    const CANCEL_VISUAL_THRESHOLD_X = -48;
+    const CANCEL_IMMEDIATE_THRESHOLD_X = -88;
+    const MIN_HOLD_DURATION_MS = 280;
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+      try {
+        if (triggerEl.hasPointerCapture?.(activePointerId)) {
+          triggerEl.releasePointerCapture(activePointerId);
+        }
+      } catch {
+        // Ignore release errors
+      }
+      if (micPointerCleanupRef.current === cleanup) {
+        micPointerCleanupRef.current = null;
+      }
+    };
+
+    const onPointerMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== activePointerId) return;
+      if (!recordingRef.current || recordingLockedRef.current) return;
+
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+
+      // Dragging UP locks hands-free recording (WhatsApp padlock gesture)
+      if (dy < -10 && Math.abs(dy) >= Math.abs(dx)) {
+        lastDx = 0;
+        const clampedY = Math.max(-74, Math.min(0, dy));
+        setMicDragOffset({ x: 0, y: clampedY });
+        if (dy <= LOCK_THRESHOLD_Y) {
+          recordingLockedRef.current = true;
+          setRecordingLocked(true);
+          cleanup();
+          setMicDragOffset({ x: 0, y: 0 });
+          try {
+            if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+              navigator.vibrate([15, 35, 20]);
+            }
+          } catch {
+            // Ignore vibration errors
+          }
+        }
+        return;
+      }
+
+      // Sliding LEFT cancels the recording cleanly
+      if (dx < -10 && Math.abs(dx) > Math.abs(dy)) {
+        lastDx = dx;
+        const clampedX = Math.max(-110, Math.min(0, dx));
+        setMicDragOffset({ x: clampedX, y: 0 });
+        if (dx <= CANCEL_IMMEDIATE_THRESHOLD_X) {
+          cleanup();
+          setMicDragOffset({ x: 0, y: 0 });
+          try {
+            if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+              navigator.vibrate(22);
+            }
+          } catch {
+            // Ignore vibration errors
+          }
+          cancelRecording();
+        }
+        return;
+      }
+
+      lastDx = 0;
+      setMicDragOffset({ x: 0, y: 0 });
+    };
+
+    const onPointerUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== activePointerId) return;
+      cleanup();
+      setMicDragOffset({ x: 0, y: 0 });
+
+      if (!recordingRef.current) return;
+      // Already locked hands-free: keep recording until the user taps Send or Trash
+      if (recordingLockedRef.current) return;
+
+      // If user slid left into the red "Solte para cancelar" zone and released, cancel cleanly
+      if (lastDx <= CANCEL_VISUAL_THRESHOLD_X) {
+        cancelRecording();
+        return;
+      }
+
+      const heldMs = Date.now() - micPressStartMsRef.current;
+      if (heldMs < MIN_HOLD_DURATION_MS) {
+        cancelRecording();
+        triggerMicHoldHint();
+        return;
+      }
+
+      void stopAndSendRecording();
+    };
+
+    const onPointerCancel = (ev: PointerEvent) => {
+      if (ev.pointerId !== activePointerId) return;
+      cleanup();
+      setMicDragOffset({ x: 0, y: 0 });
+      if (recordingRef.current && !recordingLockedRef.current) {
+        cancelRecording();
+      }
+    };
+
+    micPointerCleanupRef.current?.();
+    micPointerCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
   };
 
   const preparePendingVideo = async (file: File) => {
@@ -6179,7 +6415,39 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       )}
 
       {/* Composer — Clean Minimal Bar (+, Input, Camera, Mic/Send) */}
-      <footer className="shrink-0 border-t border-emerald-950/10 bg-white px-2 pt-2 pb-safe shadow-[0_-4px_14px_rgba(4,61,27,0.05)] sm:px-4">
+      <footer className="relative shrink-0 border-t border-emerald-950/10 bg-white px-2 pt-2 pb-safe shadow-[0_-4px_14px_rgba(4,61,27,0.05)] sm:px-4">
+        {/* WhatsApp-style Floating Padlock Track (appears directly above Mic while holding) */}
+        {recording && !recordingLocked && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute right-2 bottom-[calc(100%+14px)] z-30 flex flex-col items-center sm:right-4"
+            style={{
+              transform: `translateY(${Math.round(micDragOffset.y * 0.45)}px)`,
+            }}
+          >
+            <div
+              className={`flex flex-col items-center gap-1 rounded-full border px-2 py-2.5 shadow-lg backdrop-blur-md transition-colors ${
+                micDragOffset.y <= -32
+                  ? 'border-[#0E7A34] bg-[#0E7A34] text-white'
+                  : 'border-emerald-900/15 bg-white/95 text-[#0E7A34] dark:border-slate-700 dark:bg-[#1f2c34]/95 dark:text-emerald-300'
+              }`}
+            >
+              {micDragOffset.y <= -32 ? (
+                <Lock className="h-4 w-4" />
+              ) : (
+                <LockOpen className="h-4 w-4" />
+              )}
+              <ChevronUp className="h-3.5 w-3.5 animate-bounce opacity-80" />
+            </div>
+          </div>
+        )}
+
+        {/* Quick-Tap Tooltip (when user taps Mic instead of holding) */}
+        {showMicHoldHint && !recording && (
+          <div className="pointer-events-none absolute right-2 bottom-[calc(100%+10px)] z-30 max-w-[260px] rounded-xl bg-[#0D2B3E] px-3 py-1.5 text-[11px] font-semibold text-white shadow-lg sm:right-4">
+            Segure para gravar · Arraste ↑ para travar
+          </div>
+        )}
         {/* Strictly documents / files picker (opens Files app directly on iOS/Android instead of photo gallery) */}
         <input
           ref={fileInputRef}
@@ -6287,7 +6555,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
               </button>
             )}
           </div>
-        ) : recording ? (
+        ) : recording && recordingLocked ? (
           <div className="chatfi-record-capsule flex w-full items-center justify-between gap-2.5 rounded-full py-1.5 pl-1.5 pr-1.5 sm:gap-3">
             {/* Discard recording button on the left (ergonomic thumb reach) */}
             <button
@@ -6300,12 +6568,15 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
               <Trash2 className="h-4 w-4" />
             </button>
 
-            {/* Glowing live emerald mic badge + crisp timer */}
+            {/* Glowing live emerald mic badge + lock icon + crisp timer */}
             <div className="flex shrink-0 items-center gap-2">
               <div className="relative flex h-7 w-7 items-center justify-center">
                 <span className="chatfi-mic-ripple absolute inset-0 rounded-full bg-[#16A34A]/30" />
                 <span className="relative flex h-7 w-7 items-center justify-center rounded-full bg-[#0E7A34] text-white shadow-xs">
                   <Mic className="h-3.5 w-3.5" />
+                </span>
+                <span className="absolute -top-1 -right-1 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-white text-[#0E7A34] shadow-xs ring-1 ring-emerald-200">
+                  <Lock className="h-2 w-2" />
                 </span>
               </div>
               <span className="font-mono text-sm font-extrabold tracking-tight text-[#0D3B22] tabular-nums dark:text-emerald-200">
@@ -6346,94 +6617,131 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
             </button>
           </div>
         ) : (
-          <form onSubmit={handleSubmitText} className="flex w-full min-w-0 items-end gap-1.5 sm:gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setShowCameraMenu(false);
-                setShowStickerPicker(false);
-                setShowAttachMenu((v) => !v);
-              }}
-              disabled={sending}
-              title="Anexar arquivo, imagem, vídeo ou localização"
-              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition active:scale-95 sm:h-11 sm:w-11 ${
-                showAttachMenu
-                  ? 'bg-[#0E7A34] text-white shadow-sm'
-                  : 'bg-slate-100 text-slate-700 hover:bg-emerald-50 hover:text-[#0E7A34]'
-              }`}
-              aria-label="Abrir opções de anexo"
-            >
-              <Plus
-                className={`h-5 w-5 transition-transform duration-200 ${
-                  showAttachMenu ? 'rotate-45' : ''
-                }`}
-              />
-            </button>
+          <form
+            onSubmit={handleSubmitText}
+            className="flex w-full min-w-0 items-end gap-1.5 sm:gap-2"
+          >
+            {/* Stable left slot so the right-side Mic button DOM node NEVER unmounts during hold-to-record */}
+            <div className="flex min-w-0 flex-1 items-end gap-1.5 sm:gap-2">
+              {recording ? (
+                <div className="chatfi-record-capsule flex min-h-[40px] w-full min-w-0 select-none items-center justify-between gap-2 rounded-full py-1.5 pl-3 pr-2.5 touch-none sm:min-h-[44px]">
+                  {/* Live recording dot + timer */}
+                  <div className="flex shrink-0 items-center gap-2">
+                    <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.7)]" />
+                    <span className="font-mono text-sm font-extrabold tracking-tight text-[#0D3B22] tabular-nums dark:text-emerald-200">
+                      {Math.floor(recordSeconds / 60)}:
+                      {(recordSeconds % 60).toString().padStart(2, '0')}
+                    </span>
+                  </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                setShowAttachMenu(false);
-                setShowCameraMenu(false);
-                setShowStickerPicker((v) => !v);
-              }}
-              disabled={sending}
-              title="Figurinhas salvas e pacote ChatFi"
-              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition active:scale-95 sm:h-11 sm:w-11 ${
-                showStickerPicker
-                  ? 'bg-[#0E7A34] text-white shadow-sm'
-                  : 'bg-slate-100 text-slate-700 hover:bg-emerald-50 hover:text-[#0E7A34]'
-              }`}
-              aria-label="Abrir figurinhas"
-            >
-              <Sticker className="h-5 w-5" />
-            </button>
+                  {/* Slide-left-to-cancel hint (follows thumb drag smoothly) */}
+                  <div
+                    className={`flex min-w-0 flex-1 items-center justify-center gap-1 overflow-hidden text-xs font-semibold transition-colors ${
+                      micDragOffset.x <= -48 ? 'text-red-600' : 'text-slate-500 dark:text-slate-300'
+                    }`}
+                    style={{
+                      transform: `translateX(${Math.round(micDragOffset.x * 0.45)}px)`,
+                    }}
+                  >
+                    <ChevronLeft className="h-4 w-4 shrink-0" />
+                    <span className="truncate">
+                      {micDragOffset.x <= -48 ? 'Solte para cancelar' : 'Deslize para cancelar'}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowCameraMenu(false);
+                      setShowStickerPicker(false);
+                      setShowAttachMenu((v) => !v);
+                    }}
+                    disabled={sending}
+                    title="Anexar arquivo, imagem, vídeo ou localização"
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition active:scale-95 sm:h-11 sm:w-11 ${
+                      showAttachMenu
+                        ? 'bg-[#0E7A34] text-white shadow-sm'
+                        : 'bg-slate-100 text-slate-700 hover:bg-emerald-50 hover:text-[#0E7A34]'
+                    }`}
+                    aria-label="Abrir opções de anexo"
+                  >
+                    <Plus
+                      className={`h-5 w-5 transition-transform duration-200 ${
+                        showAttachMenu ? 'rotate-45' : ''
+                      }`}
+                    />
+                  </button>
 
-            <textarea
-              ref={composerInputRef}
-              rows={1}
-              enterKeyHint="enter"
-              value={draft}
-              onChange={(e) => {
-                const nextVal = e.target.value;
-                setDraft(nextVal);
-                if (nextVal.trim().length > 0) {
-                  markTypingIndicator();
-                } else {
-                  clearTypingIndicator();
-                }
-              }}
-              onFocus={() => {
-                setShowAttachMenu(false);
-                setShowCameraMenu(false);
-                setShowStickerPicker(false);
-              }}
-              onBlur={() => clearTypingIndicator()}
-              placeholder="Mensagem"
-              className="min-h-[40px] max-h-32 min-w-0 flex-1 resize-none overflow-y-auto rounded-[22px] border border-slate-200/90 bg-[#F3F7F4] px-4 py-2.5 text-sm leading-5 text-slate-900 placeholder:text-slate-400 transition focus:border-[#0E7A34] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0E7A34]/15 sm:min-h-[44px]"
-            />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAttachMenu(false);
+                      setShowCameraMenu(false);
+                      setShowStickerPicker((v) => !v);
+                    }}
+                    disabled={sending}
+                    title="Figurinhas salvas e pacote ChatFi"
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition active:scale-95 sm:h-11 sm:w-11 ${
+                      showStickerPicker
+                        ? 'bg-[#0E7A34] text-white shadow-sm'
+                        : 'bg-slate-100 text-slate-700 hover:bg-emerald-50 hover:text-[#0E7A34]'
+                    }`}
+                    aria-label="Abrir figurinhas"
+                  >
+                    <Sticker className="h-5 w-5" />
+                  </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setShowAttachMenu(false);
-                setShowStickerPicker(false);
-                setShowCameraMenu((v) => !v);
-              }}
-              disabled={sending}
-              title="Tirar foto ou gravar vídeo"
-              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition active:scale-95 sm:h-11 sm:w-11 ${
-                showCameraMenu
-                  ? 'bg-emerald-50 text-[#0E7A34] ring-1 ring-[#0E7A34]/30'
-                  : 'text-slate-600 hover:bg-emerald-50 hover:text-[#0E7A34]'
-              }`}
-              aria-label="Câmera: tirar foto ou gravar vídeo"
-            >
-              <Camera className="h-5 w-5" />
-            </button>
+                  <textarea
+                    ref={composerInputRef}
+                    rows={1}
+                    enterKeyHint="enter"
+                    value={draft}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      setDraft(nextVal);
+                      if (nextVal.trim().length > 0) {
+                        markTypingIndicator();
+                      } else {
+                        clearTypingIndicator();
+                      }
+                    }}
+                    onFocus={() => {
+                      setShowAttachMenu(false);
+                      setShowCameraMenu(false);
+                      setShowStickerPicker(false);
+                    }}
+                    onBlur={() => clearTypingIndicator()}
+                    placeholder="Mensagem"
+                    className="min-h-[40px] max-h-32 min-w-0 flex-1 resize-none overflow-y-auto rounded-[22px] border border-slate-200/90 bg-[#F3F7F4] px-4 py-2.5 text-sm leading-5 text-slate-900 placeholder:text-slate-400 transition focus:border-[#0E7A34] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0E7A34]/15 sm:min-h-[44px]"
+                  />
 
-            {draft.trim() ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAttachMenu(false);
+                      setShowStickerPicker(false);
+                      setShowCameraMenu((v) => !v);
+                    }}
+                    disabled={sending}
+                    title="Tirar foto ou gravar vídeo"
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition active:scale-95 sm:h-11 sm:w-11 ${
+                      showCameraMenu
+                        ? 'bg-emerald-50 text-[#0E7A34] ring-1 ring-[#0E7A34]/30'
+                        : 'text-slate-600 hover:bg-emerald-50 hover:text-[#0E7A34]'
+                    }`}
+                    aria-label="Câmera: tirar foto ou gravar vídeo"
+                  >
+                    <Camera className="h-5 w-5" />
+                  </button>
+                </>
+              )}
+            </div>
+
+            {draft.trim() && !recording ? (
               <button
+                key="composer-send-btn"
                 type="submit"
                 disabled={sending}
                 className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#16A34A] to-[#0E7A34] text-white shadow-md shadow-emerald-900/20 transition hover:brightness-105 active:scale-95 disabled:opacity-50 sm:h-11 sm:w-11"
@@ -6443,17 +6751,59 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
               </button>
             ) : (
               <button
+                key="composer-mic-btn"
                 type="button"
-                onClick={() => void startRealRecording()}
-                disabled={sending}
-                title={sending ? 'Enviando...' : 'Gravar mensagem de voz'}
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#16A34A] to-[#0E7A34] text-white shadow-md shadow-emerald-900/20 transition hover:brightness-105 active:scale-95 disabled:opacity-70 sm:h-11 sm:w-11"
-                aria-label={sending ? 'Enviando áudio' : 'Gravar áudio'}
+                onPointerDown={handleMicPointerDown}
+                onContextMenu={(e) => e.preventDefault()}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    void startRealRecording({ locked: true });
+                  }
+                }}
+                disabled={sending && !recording}
+                title={
+                  sending
+                    ? 'Enviando...'
+                    : 'Segure para gravar e solte para enviar · Arraste para cima para travar'
+                }
+                style={
+                  recording
+                    ? {
+                        transform: `translate(${Math.round(micDragOffset.x * 0.35)}px, ${Math.round(
+                          micDragOffset.y * 0.35
+                        )}px) scale(1.16)`,
+                        WebkitTouchCallout: 'none',
+                      }
+                    : { WebkitTouchCallout: 'none' }
+                }
+                className={`relative flex h-10 w-10 shrink-0 touch-none select-none items-center justify-center rounded-full text-white shadow-md transition-colors disabled:opacity-70 sm:h-11 sm:w-11 ${
+                  recording && micDragOffset.x <= -48
+                    ? 'z-20 bg-red-500 shadow-lg shadow-red-600/30'
+                    : recording
+                      ? 'z-20 bg-gradient-to-br from-[#16A34A] to-[#0B662B] shadow-lg shadow-emerald-600/35'
+                      : 'bg-gradient-to-br from-[#16A34A] to-[#0E7A34] shadow-emerald-900/20 hover:brightness-105 active:scale-95'
+                }`}
+                aria-label={
+                  recording
+                    ? 'Gravando áudio: solte para enviar ou arraste para cima para travar'
+                    : sending
+                      ? 'Enviando áudio'
+                      : 'Segure para gravar áudio'
+                }
               >
-                {sending ? (
-                  <Loader2 className="h-5 w-5 animate-spin" />
+                {recording && (
+                  <span
+                    aria-hidden="true"
+                    className={`chatfi-mic-ripple pointer-events-none absolute inset-0 rounded-full ${
+                      micDragOffset.x <= -48 ? 'bg-red-500/35' : 'bg-[#16A34A]/35'
+                    }`}
+                  />
+                )}
+                {sending && !recording ? (
+                  <Loader2 className="relative h-5 w-5 animate-spin" />
                 ) : (
-                  <Mic className="h-5 w-5" />
+                  <Mic className="relative h-5 w-5" />
                 )}
               </button>
             )}
