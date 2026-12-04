@@ -99,21 +99,19 @@ html.dark .safe-top-strip {
   padding-bottom: calc(5.5rem + env(safe-area-inset-bottom));
 }
 
-/* ChatFi Signature Deep Emerald Silk Wave Header */
+/* ChatFi Crisp Solid-Anchored Deep Emerald Header (Razor-Sharp on iPhone Retina & Safari) */
 .chatfi-header-wave {
   background-color: #043D1B;
-  background-image:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 800 180' preserveAspectRatio='none'%3E%3Cdefs%3E%3ClinearGradient id='w1' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%2322C55E' stop-opacity='0.34'/%3E%3Cstop offset='50%25' stop-color='%2316A34A' stop-opacity='0.14'/%3E%3Cstop offset='100%25' stop-color='%234ADE80' stop-opacity='0.02'/%3E%3C/linearGradient%3E%3ClinearGradient id='w2' x1='100%25' y1='0%25' x2='0%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%2386EFAC' stop-opacity='0.22'/%3E%3Cstop offset='100%25' stop-color='%230E7A34' stop-opacity='0'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M-40 165 C 140 60, 290 10, 510 115 C 630 172, 740 110, 840 30 L 840 200 L -40 200 Z' fill='url(%23w1)'/%3E%3Cpath d='M160 -20 C 340 95, 520 150, 820 55 L 820 190 L 160 190 Z' fill='url(%23w2)'/%3E%3Cpath d='M-20 40 C 180 -10, 390 140, 820 90' fill='none' stroke='%234ADE80' stroke-opacity='0.22' stroke-width='2'/%3E%3C/svg%3E"),
-    linear-gradient(125deg, #033316 0%, #074F23 48%, #0E7A34 86%, #06441E 100%);
-  background-size: cover, 100% 100%;
-  background-position: center, center;
+  background-image: linear-gradient(180deg, #043D1B 0%, #075325 68%, #0B6A2E 100%);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 html.dark .chatfi-header-wave {
   background-color: #091B13;
-  background-image:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 800 180' preserveAspectRatio='none'%3E%3Cdefs%3E%3ClinearGradient id='dw1' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%2322C55E' stop-opacity='0.18'/%3E%3Cstop offset='100%25' stop-color='%230E7A34' stop-opacity='0.02'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M-40 165 C 140 60, 290 10, 510 115 C 630 172, 740 110, 840 30 L 840 200 L -40 200 Z' fill='url(%23dw1)'/%3E%3Cpath d='M-20 40 C 180 -10, 390 140, 820 90' fill='none' stroke='%234ADE80' stroke-opacity='0.14' stroke-width='2'/%3E%3C/svg%3E"),
-    linear-gradient(125deg, #07140E 0%, #0B2418 52%, #113524 90%, #091B13 100%);
+  background-image: linear-gradient(180deg, #091B13 0%, #0C2519 68%, #103222 100%);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 /* ChatFi Desktop Emerald Navigation Rail */

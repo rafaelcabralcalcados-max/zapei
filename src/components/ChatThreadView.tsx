@@ -12,6 +12,7 @@ import {
   CheckSquare,
   ChevronDown,
   ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Clock,
   Copy,
@@ -1158,6 +1159,27 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     sizeBytes: number;
     caption: string;
   } | null>(null);
+  type PendingBatchMediaItem = {
+    id: string;
+    kind: 'image' | 'video' | 'pdf' | 'audio';
+    file: File | Blob;
+    previewUrl: string;
+    sizeBytes: number;
+    name: string;
+    caption: string;
+    durationLabel: string;
+  };
+  const MAX_BATCH_MEDIA_FILES = 100;
+  const [pendingMediaBatch, setPendingMediaBatch] = useState<PendingBatchMediaItem[]>([]);
+  const [activeBatchIndex, setActiveBatchIndex] = useState(0);
+  const [batchUploadProgress, setBatchUploadProgress] = useState<{
+    total: number;
+    completed: number;
+    failed: number;
+  } | null>(null);
+  const batchUploadCancelledRef = useRef(false);
+  const pendingBatchUrlsRef = useRef<Set<string>>(new Set());
+  const batchAddMoreInputRef = useRef<HTMLInputElement | null>(null);
   const [replyingTo, setReplyingTo] = useState<{
     messageId: string;
     senderName: string;
@@ -1870,6 +1892,15 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       }
       if (recordTimerRef.current) window.clearInterval(recordTimerRef.current);
       recordStreamRef.current?.getTracks().forEach((t) => t.stop());
+      batchUploadCancelledRef.current = true;
+      pendingBatchUrlsRef.current.forEach((url) => {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // Ignore revoke error
+        }
+      });
+      pendingBatchUrlsRef.current.clear();
       activePrintCleanupRef.current?.();
       activePrintCleanupRef.current = null;
     };
@@ -3524,13 +3555,182 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     }
   };
 
-  const handleImagePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const buildBatchItemsFromFiles = (
+    rawFiles: File[],
+    existingCount: number
+  ): {
+    items: PendingBatchMediaItem[];
+    truncatedCount: number;
+    skippedOversized: number;
+    skippedEmpty: number;
+  } => {
+    const remainingSlots = Math.max(0, MAX_BATCH_MEDIA_FILES - existingCount);
+    const truncatedCount = Math.max(0, rawFiles.length - remainingSlots);
+    const slice = rawFiles.slice(0, remainingSlots);
+    const items: PendingBatchMediaItem[] = [];
+    let skippedOversized = 0;
+    let skippedEmpty = 0;
+
+    for (let i = 0; i < slice.length; i += 1) {
+      const file = slice[i];
+      if (!file || file.size === 0) {
+        skippedEmpty += 1;
+        continue;
+      }
+      const detectedKind = classifySharedFile(file);
+      const kind: PendingBatchMediaItem['kind'] =
+        detectedKind === 'unsupported' ? 'pdf' : detectedKind;
+
+      // Videos preserve original size (no 25 MB block); images and documents follow MAX_MEDIA_BYTES
+      if (kind !== 'video' && file.size > MAX_MEDIA_BYTES) {
+        skippedOversized += 1;
+        continue;
+      }
+
+      const previewUrl = URL.createObjectURL(file);
+      pendingBatchUrlsRef.current.add(previewUrl);
+      items.push({
+        id: `batch_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+        kind,
+        file,
+        previewUrl,
+        sizeBytes: file.size,
+        name: (file.name || (kind === 'video' ? 'Vídeo' : kind === 'image' ? 'Foto' : 'Arquivo'))
+          .trim()
+          .slice(0, 120),
+        caption: '',
+        durationLabel: '',
+      });
+    }
+
+    return { items, truncatedCount, skippedOversized, skippedEmpty };
+  };
+
+  const handleAppendMoreToBatch = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const pickedFiles = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
-    if (!file) return;
+    if (pickedFiles.length === 0) return;
+    setMediaError('');
+
+    // Promote active single-item preview into a batch if user tapped "+" from single Photo/Video modal
+    let seedItems: PendingBatchMediaItem[] = [];
+    if (pendingMediaBatch.length > 0) {
+      seedItems = pendingMediaBatch;
+    } else if (pendingPhoto) {
+      pendingBatchUrlsRef.current.add(pendingPhoto.previewUrl);
+      seedItems = [
+        {
+          id: `batch_seed_photo_${Date.now()}`,
+          kind: 'image',
+          file: pendingPhoto.blob,
+          previewUrl: pendingPhoto.previewUrl,
+          sizeBytes: pendingPhoto.sizeBytes,
+          name: 'Foto',
+          caption: pendingPhoto.caption,
+          durationLabel: '',
+        },
+      ];
+      setPendingPhoto(null);
+    } else if (pendingVideo) {
+      pendingBatchUrlsRef.current.add(pendingVideo.previewUrl);
+      seedItems = [
+        {
+          id: `batch_seed_video_${Date.now()}`,
+          kind: 'video',
+          file: pendingVideo.blob,
+          previewUrl: pendingVideo.previewUrl,
+          sizeBytes: pendingVideo.sizeBytes,
+          name: 'Vídeo',
+          caption: pendingVideo.caption,
+          durationLabel: pendingVideo.durationLabel,
+        },
+      ];
+      setPendingVideo(null);
+    }
+
+    const { items, truncatedCount, skippedOversized } = buildBatchItemsFromFiles(
+      pickedFiles,
+      seedItems.length
+    );
+    const merged = [...seedItems, ...items];
+    if (merged.length > 0) {
+      setPendingMediaBatch(merged);
+      if (seedItems.length === 0) {
+        setActiveBatchIndex(0);
+      } else if (items.length > 0) {
+        setActiveBatchIndex(seedItems.length);
+      }
+    }
+    if (truncatedCount > 0) {
+      notify(`Limite de ${MAX_BATCH_MEDIA_FILES} mídias por envio: ${truncatedCount} excedente(s) ignorada(s).`);
+    } else if (skippedOversized > 0) {
+      notify(`${skippedOversized} arquivo(s) acima de 25 MB foram ignorados.`);
+    }
+  };
+
+  const handleImagePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const pickedFiles = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (pickedFiles.length === 0) return;
     setMediaError('');
     setShowAttachMenu(false);
     setShowCameraMenu(false);
+
+    // Multi-file selection (2 up to 100 photos, videos, or documents at once)
+    if (pickedFiles.length > 1) {
+      const { items, truncatedCount, skippedOversized, skippedEmpty } =
+        buildBatchItemsFromFiles(pickedFiles, 0);
+      if (items.length === 0) {
+        setMediaError(
+          skippedOversized > 0
+            ? 'Os arquivos selecionados ultrapassam o limite de 25 MB para fotos e documentos.'
+            : 'Não foi possível ler os arquivos selecionados. Tente novamente.'
+        );
+        return;
+      }
+      if (items.length === 1) {
+        // Only 1 valid file survived filtering: open single preview cleanly
+        const single = items[0];
+        pendingBatchUrlsRef.current.delete(single.previewUrl);
+        if (single.kind === 'video') {
+          setPendingVideo({
+            blob: single.file,
+            previewUrl: single.previewUrl,
+            durationLabel: '',
+            sizeBytes: single.sizeBytes,
+            caption: '',
+          });
+        } else if (single.kind === 'image') {
+          setPendingPhoto({
+            blob: single.file,
+            previewUrl: single.previewUrl,
+            sizeBytes: single.sizeBytes,
+            caption: '',
+          });
+        } else {
+          URL.revokeObjectURL(single.previewUrl);
+          if (single.file instanceof File) {
+            setSending(true);
+            try {
+              await sendSelectedPdfFile(single.file);
+            } finally {
+              setSending(false);
+            }
+          }
+        }
+        return;
+      }
+      setPendingMediaBatch(items);
+      setActiveBatchIndex(0);
+      if (truncatedCount > 0) {
+        notify(`Limite de ${MAX_BATCH_MEDIA_FILES} mídias por vez: as primeiras ${items.length} foram carregadas.`);
+      } else if (skippedOversized > 0 || skippedEmpty > 0) {
+        notify(`${items.length} mídias prontas (${skippedOversized + skippedEmpty} ignorada(s)).`);
+      }
+      return;
+    }
+
+    const file = pickedFiles[0];
     setSending(true);
     try {
       if (file.size === 0) {
@@ -3914,6 +4114,39 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     }
   };
 
+  const closePendingMediaBatch = () => {
+    pendingMediaBatch.forEach((item) => {
+      pendingBatchUrlsRef.current.delete(item.previewUrl);
+      try {
+        URL.revokeObjectURL(item.previewUrl);
+      } catch {
+        // Ignore revoke error
+      }
+    });
+    setPendingMediaBatch([]);
+    setActiveBatchIndex(0);
+  };
+
+  const removeBatchItemAt = (indexToRemove: number) => {
+    setPendingMediaBatch((prev) => {
+      const target = prev[indexToRemove];
+      if (target) {
+        pendingBatchUrlsRef.current.delete(target.previewUrl);
+        try {
+          URL.revokeObjectURL(target.previewUrl);
+        } catch {
+          // Ignore revoke error
+        }
+      }
+      const next = prev.filter((_, idx) => idx !== indexToRemove);
+      setActiveBatchIndex((cur) => {
+        if (next.length === 0) return 0;
+        return Math.min(cur, next.length - 1);
+      });
+      return next;
+    });
+  };
+
   // Android system Back arrow (◀) & browser Back for all in-chat overlays/viewers
   useSystemBackHandler(
     showAttachMenu,
@@ -3943,6 +4176,11 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   useSystemBackHandler(
     Boolean(pendingVideo),
     closePendingVideo,
+    BACK_PRIORITY.MODAL
+  );
+  useSystemBackHandler(
+    pendingMediaBatch.length > 0,
+    closePendingMediaBatch,
     BACK_PRIORITY.MODAL
   );
   useSystemBackHandler(
@@ -4220,12 +4458,190 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     }
   };
 
+  // Controlled 2-concurrency background batch sender (supports up to 100 photos/videos/files without freezing)
+  const handleConfirmSendPendingMediaBatch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (pendingMediaBatch.length === 0) return;
+
+    const items = [...pendingMediaBatch];
+    const activeReplyQuote = replyingTo ? { ...replyingTo } : null;
+    setPendingMediaBatch([]);
+    setActiveBatchIndex(0);
+    if (activeReplyQuote) setReplyingTo(null);
+    setMediaError('');
+
+    batchUploadCancelledRef.current = false;
+    setBatchUploadProgress({ total: items.length, completed: 0, failed: 0 });
+    window.requestAnimationFrame(() => scrollToBottom('smooth'));
+
+    let nextIndex = 0;
+    let completedCount = 0;
+    let failedCount = 0;
+    const CONCURRENCY = 2;
+
+    const sendSingleBatchItem = async (item: PendingBatchMediaItem, idx: number) => {
+      const tempId = `opt_batch_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+      const nowTime = new Date().toLocaleTimeString('pt-BR', {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+
+      const applyFirstReplyQuote = (baseText: string) =>
+        idx === 0 && activeReplyQuote
+          ? `» ${activeReplyQuote.senderName}: ${activeReplyQuote.snippet}\n${baseText}`
+          : baseText;
+
+      const optimisticType: ChatMessage['type'] =
+        item.kind === 'video' ? 'video' : item.kind === 'audio' ? 'audio' : 'image';
+
+      let durationLabel = item.durationLabel;
+      if (item.kind === 'video' && !durationLabel && item.file instanceof File) {
+        try {
+          durationLabel = await extractVideoDurationLabel(item.file);
+        } catch {
+          durationLabel = '';
+        }
+      }
+
+      const defaultLabel =
+        item.kind === 'video'
+          ? durationLabel
+            ? `Vídeo (${durationLabel})`
+            : 'Vídeo'
+          : item.kind === 'image'
+            ? 'Foto'
+            : item.kind === 'audio'
+              ? 'Áudio'
+              : item.name || 'Arquivo';
+      const finalCaption = applyFirstReplyQuote(item.caption.trim() || defaultLabel);
+
+      const optimisticMsg: ChatMessage = {
+        id: tempId,
+        chatId: activeChatId,
+        senderId: myUid,
+        senderName: myName,
+        type: optimisticType,
+        text: finalCaption,
+        mediaUrl: item.previewUrl,
+        videoDuration: item.kind === 'video' && durationLabel ? durationLabel : undefined,
+        mediaSizeBytes: item.sizeBytes,
+        mediaMimeType:
+          item.file.type ||
+          (item.kind === 'video'
+            ? 'video/mp4'
+            : item.kind === 'image'
+              ? 'image/jpeg'
+              : 'application/octet-stream'),
+        mediaDelivered: false,
+        deliveryStatus: 'sending',
+        timestamp: nowTime,
+        createdAtMs: Date.now() + idx,
+      };
+      setOptimisticAudios((prev) => [...prev, optimisticMsg]);
+
+      try {
+        if (item.kind === 'image') {
+          await onSendImage(item.file, finalCaption);
+        } else if (item.kind === 'video') {
+          await onSendVideo(item.file, durationLabel, finalCaption);
+        } else if (item.kind === 'audio') {
+          const mimeType =
+            item.file instanceof File
+              ? normalizeSharedAudioMimeType(item.file)
+              : item.file.type || 'audio/mpeg';
+          const audioBlob =
+            item.file.type === mimeType
+              ? item.file
+              : new Blob([await item.file.arrayBuffer()], { type: mimeType });
+          const audioDur = await extractAudioDurationLabel(audioBlob);
+          await onSendAudio(audioBlob, audioDur, item.caption.trim() ? finalCaption : undefined);
+        } else {
+          const isPdf =
+            item.file.type === 'application/pdf' || item.name.toLowerCase().endsWith('.pdf');
+          const resolvedMime = isPdf
+            ? 'application/pdf'
+            : item.file.type || 'application/octet-stream';
+          const docBlob =
+            item.file.type === resolvedMime
+              ? item.file
+              : new Blob([await item.file.arrayBuffer()], { type: resolvedMime });
+          const docName = item.name || (isPdf ? 'Documento.pdf' : 'Arquivo');
+          if (onSendPdf) {
+            await onSendPdf(docBlob, docName);
+          } else {
+            await onSendImage(docBlob, docName);
+          }
+        }
+        completedCount += 1;
+      } catch {
+        failedCount += 1;
+      } finally {
+        setOptimisticAudios((prev) => prev.filter((m) => m.id !== tempId));
+        pendingBatchUrlsRef.current.delete(item.previewUrl);
+        window.setTimeout(() => {
+          try {
+            URL.revokeObjectURL(item.previewUrl);
+          } catch {
+            // Ignore revoke error
+          }
+        }, 1500);
+        setBatchUploadProgress({
+          total: items.length,
+          completed: completedCount,
+          failed: failedCount,
+        });
+      }
+    };
+
+    const worker = async () => {
+      while (true) {
+        if (batchUploadCancelledRef.current) return;
+        const myIndex = nextIndex;
+        if (myIndex >= items.length) return;
+        nextIndex += 1;
+        await sendSingleBatchItem(items[myIndex], myIndex);
+      }
+    };
+
+    await Promise.all(
+      Array.from({ length: Math.min(CONCURRENCY, items.length) }, () => worker())
+    );
+
+    // Revoke any items that were never started because user cancelled
+    if (batchUploadCancelledRef.current) {
+      for (let i = nextIndex; i < items.length; i += 1) {
+        const leftover = items[i];
+        pendingBatchUrlsRef.current.delete(leftover.previewUrl);
+        try {
+          URL.revokeObjectURL(leftover.previewUrl);
+        } catch {
+          // Ignore revoke error
+        }
+      }
+    }
+
+    setBatchUploadProgress(null);
+
+    if (batchUploadCancelledRef.current) {
+      notify(`Envio cancelado (${completedCount} de ${items.length} enviadas).`);
+    } else if (failedCount > 0) {
+      setMediaError(
+        `${completedCount} de ${items.length} mídias enviadas (${failedCount} não puderam ser enviadas).`
+      );
+    } else {
+      notify(
+        items.length === 1
+          ? 'Mídia enviada!'
+          : `${completedCount} mídias enviadas com sucesso!`
+      );
+    }
+  };
+
   return (
     <div className="flex h-full min-h-0 w-full max-w-full flex-col overflow-hidden bg-[#EDF3EF]">
-      <div className="safe-top-strip w-full shrink-0 md:hidden" aria-hidden="true" />
-      {/* Top Chat Header — Selection Mode Bar or ChatFi Deep Emerald Wave */}
+      {/* Top Chat Header — Selection Mode Bar or ChatFi Crisp Deep Emerald Header */}
       {selectionMode ? (
-        <header className="chatfi-header-wave flex shrink-0 items-center justify-between gap-2 border-b border-emerald-950/30 px-2.5 py-2.5 text-white shadow-sm sm:px-4">
+        <header className="chatfi-header-wave flex shrink-0 items-center justify-between gap-2 border-b border-emerald-950/30 px-2.5 pb-2.5 header-pt-safe text-white shadow-sm sm:px-4">
           <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
@@ -4290,7 +4706,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
           </div>
         </header>
       ) : (
-        <header className="chatfi-header-wave flex shrink-0 items-center justify-between gap-2 border-b border-emerald-950/30 px-2.5 py-2.5 text-white shadow-sm sm:px-4">
+        <header className="chatfi-header-wave flex shrink-0 items-center justify-between gap-2 border-b border-emerald-950/30 px-2.5 pb-2.5 header-pt-safe text-white shadow-sm sm:px-4">
           <div className="flex min-w-0 flex-1 items-center gap-2.5">
             {onBack && (
               <button
@@ -4442,7 +4858,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                 onClick={() => enterSelectionMode()}
                 title="Selecionar mensagens para apagar"
                 aria-label="Selecionar mensagens para apagar"
-                className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-white/20 bg-white/10 text-white backdrop-blur-xs transition hover:bg-white/20"
+                className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-white/20 bg-white/12 text-white transition hover:bg-white/20"
               >
                 <CheckSquare className="h-4 w-4" />
               </button>
@@ -4454,7 +4870,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                   onClick={() => setShowCreatePollModal(true)}
                   title="Criar enquete no grupo"
                   aria-label="Criar enquete"
-                  className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-white/20 bg-white/10 text-white backdrop-blur-xs transition hover:bg-white/20"
+                  className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-white/20 bg-white/12 text-white transition hover:bg-white/20"
                 >
                   <BarChart3 className="h-4 w-4" />
                 </button>
@@ -4463,7 +4879,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                   onClick={groupInfo.onOpenGroupInfo}
                   title="Participantes e dados do grupo"
                   aria-label="Participantes e dados do grupo"
-                  className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-white/20 bg-white/10 text-white backdrop-blur-xs transition hover:bg-white/20"
+                  className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-white/20 bg-white/12 text-white transition hover:bg-white/20"
                 >
                   <Users className="h-4 w-4" />
                 </button>
@@ -4475,7 +4891,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                   disabled={isPeerBlocked}
                   onClick={() => onStartCall('audio')}
                   title={isPeerBlocked ? 'Contato bloqueado' : 'Ligação de voz'}
-                  className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-white/20 bg-white/10 text-white backdrop-blur-xs transition hover:bg-white/20 disabled:opacity-45"
+                  className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-white/20 bg-white/12 text-white transition hover:bg-white/20 disabled:opacity-45"
                 >
                   <Phone className="h-4 w-4" />
                 </button>
@@ -4484,7 +4900,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                   disabled={isPeerBlocked}
                   onClick={() => onStartCall('video')}
                   title={isPeerBlocked ? 'Contato bloqueado' : 'Chamada de vídeo'}
-                  className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-white/20 bg-white/10 text-white backdrop-blur-xs transition hover:bg-white/20 disabled:opacity-45"
+                  className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-white/20 bg-white/12 text-white transition hover:bg-white/20 disabled:opacity-45"
                 >
                   <Video className="h-4 w-4" />
                 </button>
@@ -4496,7 +4912,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                 onClick={() => setShowHeaderMenu((v) => !v)}
                 aria-label="Mais opções da conversa"
                 title="Mais opções"
-                className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-white/20 bg-white/10 text-white backdrop-blur-xs transition hover:bg-white/20"
+                className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-white/20 bg-white/12 text-white transition hover:bg-white/20"
               >
                 <MoreVertical className="h-4 w-4" />
               </button>
@@ -6448,20 +6864,70 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
             Segure para gravar · Arraste ↑ para travar
           </div>
         )}
-        {/* Strictly documents / files picker (opens Files app directly on iOS/Android instead of photo gallery) */}
+        {/* Batch Upload Progress Bar (non-blocking while sending up to 100 photos/videos) */}
+        {batchUploadProgress && (
+          <div className="mb-2 rounded-2xl border border-emerald-200/90 bg-emerald-50/90 px-3 py-2 dark:border-emerald-800/60 dark:bg-emerald-950/60">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <div className="flex min-w-0 items-center gap-2 font-bold text-[#0E7A34] dark:text-emerald-300">
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                <span className="truncate">
+                  Enviando mídias: {batchUploadProgress.completed + batchUploadProgress.failed} de{' '}
+                  {batchUploadProgress.total}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  batchUploadCancelledRef.current = true;
+                }}
+                className="shrink-0 rounded-lg bg-white px-2.5 py-1 text-[11px] font-bold text-red-600 ring-1 ring-red-200 transition hover:bg-red-50 active:scale-95"
+              >
+                Cancelar
+              </button>
+            </div>
+            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-emerald-200/70 dark:bg-emerald-900/60">
+              <div
+                className="h-full rounded-full bg-[#0E7A34] transition-all duration-200"
+                style={{
+                  width: `${Math.min(
+                    100,
+                    Math.round(
+                      ((batchUploadProgress.completed + batchUploadProgress.failed) /
+                        Math.max(1, batchUploadProgress.total)) *
+                        100
+                    )
+                  )}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Strictly documents / files picker (supports multiple files up to 100) */}
         <input
           ref={fileInputRef}
           type="file"
+          multiple
           accept="application/pdf,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.rar,.xml"
           onChange={handleImagePicked}
           className="hidden"
         />
-        {/* Unified photo & video gallery picker (auto-detects image vs video in original quality) */}
+        {/* Unified photo & video gallery picker (supports selecting up to 100 photos & videos at once) */}
         <input
           ref={photoGalleryInputRef}
           type="file"
+          multiple
           accept="image/*,video/*"
           onChange={handleImagePicked}
+          className="hidden"
+        />
+        {/* Add-more picker triggered from inside single or batch preview modal */}
+        <input
+          ref={batchAddMoreInputRef}
+          type="file"
+          multiple
+          accept="image/*,video/*"
+          onChange={handleAppendMoreToBatch}
           className="hidden"
         />
         {/* Native device video camera capture (uses capture="environment" on mobile, native picker on desktop) */}
@@ -6829,7 +7295,15 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                 Para {peer.name} · {formatBytesPtBr(pendingPhoto.sizeBytes)}
               </p>
             </div>
-            <div className="h-10 w-10" />
+            <button
+              type="button"
+              onClick={() => batchAddMoreInputRef.current?.click()}
+              className="flex h-10 w-10 items-center justify-center rounded-full bg-white/12 text-white hover:bg-white/20"
+              title="Adicionar mais fotos ou vídeos (até 100)"
+              aria-label="Adicionar mais fotos ou vídeos"
+            >
+              <Plus className="h-5 w-5" />
+            </button>
           </div>
 
           <div className="flex min-h-0 flex-1 items-center justify-center p-3">
@@ -6871,7 +7345,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
         </div>
       )}
 
-      {/* WhatsApp-style Video Caption Preview Modal (before sending, up to 25 MB) */}
+      {/* WhatsApp-style Video Caption Preview Modal (before sending) */}
       {pendingVideo && (
         <div className="fixed inset-0 z-50 flex h-[100dvh] w-full flex-col bg-black text-white">
           <div className="flex shrink-0 items-center justify-between px-4 pb-3 pt-safe">
@@ -6891,7 +7365,15 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                 {formatBytesPtBr(pendingVideo.sizeBytes)}
               </p>
             </div>
-            <div className="h-10 w-10" />
+            <button
+              type="button"
+              onClick={() => batchAddMoreInputRef.current?.click()}
+              className="flex h-10 w-10 items-center justify-center rounded-full bg-white/12 text-white hover:bg-white/20"
+              title="Adicionar mais fotos ou vídeos (até 100)"
+              aria-label="Adicionar mais fotos ou vídeos"
+            >
+              <Plus className="h-5 w-5" />
+            </button>
           </div>
 
           <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2.5 p-3">
@@ -6955,6 +7437,228 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
           </form>
         </div>
       )}
+
+      {/* WhatsApp-style Multi-Media Batch Preview Modal (up to 100 photos, videos & files at once) */}
+      {pendingMediaBatch.length > 0 && (() => {
+        const safeIdx = Math.min(activeBatchIndex, pendingMediaBatch.length - 1);
+        const activeItem = pendingMediaBatch[safeIdx];
+        if (!activeItem) return null;
+        return (
+          <div className="fixed inset-0 z-50 flex h-[100dvh] w-full flex-col bg-black text-white">
+            {/* Top Bar */}
+            <div className="flex shrink-0 items-center justify-between gap-2 px-4 pb-3 pt-safe">
+              <button
+                type="button"
+                onClick={closePendingMediaBatch}
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20"
+                aria-label="Cancelar envio em lote"
+              >
+                <X className="h-5 w-5" />
+              </button>
+              <div className="min-w-0 text-center">
+                <p className="truncate text-sm font-bold">
+                  Enviar {pendingMediaBatch.length}{' '}
+                  {pendingMediaBatch.length === 1 ? 'mídia' : 'mídias'}
+                </p>
+                <p className="truncate text-[11px] text-white/70">
+                  Para {peer.name} · {safeIdx + 1} de {pendingMediaBatch.length} ·{' '}
+                  {formatBytesPtBr(activeItem.sizeBytes)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => removeBatchItemAt(safeIdx)}
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/10 text-red-300 hover:bg-red-500/25 hover:text-red-200"
+                title="Remover esta mídia do lote"
+                aria-label="Remover esta mídia do lote"
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Center Preview Stage (mounts only 1 active photo/video at a time for low RAM on 100-item batches) */}
+            <div className="relative flex min-h-0 flex-1 items-center justify-center px-3 py-2">
+              {pendingMediaBatch.length > 1 && safeIdx > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setActiveBatchIndex((i) => Math.max(0, i - 1))}
+                  className="absolute left-3 z-10 flex h-10 w-10 items-center justify-center rounded-full bg-black/55 text-white ring-1 ring-white/20 transition hover:bg-black/75 active:scale-95"
+                  aria-label="Mídia anterior"
+                >
+                  <ChevronLeft className="h-5 w-5" />
+                </button>
+              )}
+
+              {activeItem.kind === 'image' ? (
+                <img
+                  key={activeItem.id}
+                  src={activeItem.previewUrl}
+                  alt={`Prévia ${safeIdx + 1}`}
+                  className="max-h-full max-w-full rounded-xl object-contain"
+                />
+              ) : activeItem.kind === 'video' ? (
+                <div className="flex max-h-full max-w-full flex-col items-center justify-center gap-2">
+                  <video
+                    key={activeItem.id}
+                    data-chatfi-media="1"
+                    src={activeItem.previewUrl}
+                    controls
+                    playsInline
+                    onLoadedMetadata={(e) => {
+                      const secs = Number.isFinite(e.currentTarget.duration)
+                        ? Math.max(0, Math.round(e.currentTarget.duration))
+                        : 0;
+                      if (secs > 0) {
+                        const mins = Math.floor(secs / 60);
+                        const rem = secs % 60;
+                        const label = `${mins}:${rem.toString().padStart(2, '0')}`;
+                        setPendingMediaBatch((prev) =>
+                          prev.map((it) =>
+                            it.id === activeItem.id && !it.durationLabel
+                              ? { ...it, durationLabel: label }
+                              : it
+                          )
+                        );
+                      }
+                    }}
+                    onPlay={(e) => stopAllChatMediaExcept(e.currentTarget)}
+                    className="max-h-[60dvh] max-w-full rounded-xl bg-black"
+                  />
+                  {activeItem.sizeBytes > MAX_VIDEO_RELAY_BYTES && (
+                    <span className="rounded-lg bg-emerald-950/85 px-3 py-1 text-[11px] text-emerald-200 ring-1 ring-emerald-500/30">
+                      Vídeo grande ({formatBytesPtBr(activeItem.sizeBytes)}) · salvo em qualidade original
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <div className="flex max-w-xs flex-col items-center gap-3 rounded-2xl border border-white/15 bg-white/10 px-6 py-8 text-center">
+                  <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#0E7A34] text-white shadow-md">
+                    {activeItem.kind === 'audio' ? (
+                      <Mic className="h-7 w-7" />
+                    ) : (
+                      <FileText className="h-7 w-7" />
+                    )}
+                  </span>
+                  <p className="break-all text-sm font-bold text-white">{activeItem.name}</p>
+                  <p className="text-xs text-white/70">{formatBytesPtBr(activeItem.sizeBytes)}</p>
+                </div>
+              )}
+
+              {pendingMediaBatch.length > 1 && safeIdx < pendingMediaBatch.length - 1 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setActiveBatchIndex((i) => Math.min(pendingMediaBatch.length - 1, i + 1))
+                  }
+                  className="absolute right-3 z-10 flex h-10 w-10 items-center justify-center rounded-full bg-black/55 text-white ring-1 ring-white/20 transition hover:bg-black/75 active:scale-95"
+                  aria-label="Próxima mídia"
+                >
+                  <ChevronRight className="h-5 w-5" />
+                </button>
+              )}
+            </div>
+
+            {/* Memory-Safe Horizontal Thumbnail Strip (+ Add more up to 100) */}
+            <div className="flex shrink-0 items-center gap-2 overflow-x-auto border-t border-white/10 bg-black/80 px-3 py-2.5 sm:px-5">
+              {pendingMediaBatch.length < MAX_BATCH_MEDIA_FILES && (
+                <button
+                  type="button"
+                  onClick={() => batchAddMoreInputRef.current?.click()}
+                  className="flex h-14 w-14 shrink-0 flex-col items-center justify-center gap-0.5 rounded-xl border border-dashed border-white/35 bg-white/10 text-white/90 transition hover:border-emerald-400 hover:bg-white/15 active:scale-95"
+                  title={`Adicionar mais mídias (até ${MAX_BATCH_MEDIA_FILES})`}
+                  aria-label="Adicionar mais mídias"
+                >
+                  <Plus className="h-5 w-5" />
+                  <span className="text-[9px] font-bold">
+                    {pendingMediaBatch.length}/{MAX_BATCH_MEDIA_FILES}
+                  </span>
+                </button>
+              )}
+
+              {pendingMediaBatch.map((item, idx) => {
+                const isSelected = idx === safeIdx;
+                // Decode at most ~25 nearby image thumbnails at once so 100 high-res photos stay light on iOS RAM
+                const shouldDecodeThumb =
+                  item.kind === 'image' && Math.abs(idx - safeIdx) <= 12;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveBatchIndex(idx)}
+                    className={`relative h-14 w-14 shrink-0 overflow-hidden rounded-xl transition ${
+                      isSelected
+                        ? 'ring-2 ring-[#4ADE80] scale-[1.03]'
+                        : 'opacity-75 ring-1 ring-white/20 hover:opacity-100'
+                    }`}
+                    aria-label={`Ver mídia ${idx + 1}`}
+                  >
+                    {shouldDecodeThumb ? (
+                      <img
+                        src={item.previewUrl}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : item.kind === 'video' ? (
+                      <div className="flex h-full w-full flex-col items-center justify-center bg-slate-900 text-emerald-300">
+                        <Film className="h-5 w-5" />
+                        <span className="mt-0.5 text-[9px] font-bold text-white/80">
+                          {item.durationLabel || 'Vídeo'}
+                        </span>
+                      </div>
+                    ) : item.kind === 'image' ? (
+                      <div className="flex h-full w-full flex-col items-center justify-center bg-slate-900 text-white/75">
+                        <ImageIcon className="h-4 w-4" />
+                        <span className="mt-0.5 text-[9px] font-bold">{idx + 1}</span>
+                      </div>
+                    ) : (
+                      <div className="flex h-full w-full flex-col items-center justify-center bg-slate-900 text-indigo-300">
+                        <FileText className="h-5 w-5" />
+                        <span className="mt-0.5 text-[9px] font-bold text-white/80">{idx + 1}</span>
+                      </div>
+                    )}
+                    <span className="pointer-events-none absolute top-0.5 left-0.5 rounded bg-black/65 px-1 text-[9px] font-bold text-white">
+                      {idx + 1}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Per-item Caption Input + Batch Send Button with Count */}
+            <form
+              onSubmit={handleConfirmSendPendingMediaBatch}
+              className="flex shrink-0 items-end gap-2 border-t border-white/10 bg-black/95 px-3 pt-3 pb-safe sm:px-5"
+            >
+              <textarea
+                rows={1}
+                enterKeyHint="enter"
+                value={activeItem.caption}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  const el = e.currentTarget;
+                  el.style.height = 'auto';
+                  el.style.height = `${Math.min(el.scrollHeight, 110)}px`;
+                  setPendingMediaBatch((prev) =>
+                    prev.map((it) => (it.id === activeItem.id ? { ...it, caption: val } : it))
+                  );
+                }}
+                placeholder={`Legenda para a mídia ${safeIdx + 1} (opcional)...`}
+                className="min-h-[44px] max-h-[110px] min-w-0 flex-1 resize-none overflow-y-auto rounded-[22px] border border-white/20 bg-white/10 px-4 py-2.5 text-sm leading-5 text-white placeholder:text-white/55 focus:border-emerald-400 focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="relative flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-full bg-[#0E7A34] px-4 text-sm font-bold text-white shadow-lg transition hover:bg-[#0B5D27] active:scale-95"
+                aria-label={`Enviar ${pendingMediaBatch.length} mídias`}
+              >
+                <span>{pendingMediaBatch.length}</span>
+                <Send className="h-4 w-4" />
+              </button>
+            </form>
+          </div>
+        );
+      })()}
 
       {/* Live Video Recorder Modal */}
       {liveVideoRecorderOpen && (
