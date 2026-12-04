@@ -10045,7 +10045,7 @@ export default function App() {
 
   if (!authReady || (authUser && !profileLoaded)) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC] p-4">
+      <div className="flex min-h-[100dvh] items-center justify-center bg-[#F8FAFC] p-4">
         <div className="flex max-w-xs flex-col items-center gap-3.5 text-center text-slate-600">
           <ChatFiLogo className="h-16 w-16 rounded-2xl shadow-md" />
           <Loader2 className="h-6 w-6 animate-spin text-[#0E7A34]" />
@@ -10132,7 +10132,7 @@ export default function App() {
   // --- CONNECTED DEVICES GATE (PRIMARY SESSION + NEW DEVICE AUTHORIZATION) ---
   if (deviceAuthState === 'idle' || deviceAuthState === 'checking') {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC]">
+      <div className="flex min-h-[100dvh] items-center justify-center bg-[#F8FAFC]">
         <div className="flex flex-col items-center gap-3.5 text-slate-600">
           <ChatFiLogo className="h-16 w-16 rounded-2xl shadow-md" />
           <Loader2 className="h-6 w-6 animate-spin text-[#0E7A34]" />
@@ -10258,12 +10258,12 @@ export default function App() {
   const mobileInChat = activeTab === 'chats' && Boolean(selectedPeer || selectedGroupId);
 
   return (
-    <div className="chatfi-app-bg flex h-[100dvh] w-full max-w-full overflow-hidden text-slate-900">
-      {/* Desktop Left Navigation Rail — Deep Emerald Wave */}
-      <aside className="chatfi-rail-wave hidden md:flex md:w-20 lg:w-60 shrink-0 flex-col justify-between border-r border-emerald-950/30 text-white shadow-sm">
+    <div className="chatfi-app-bg flex h-[var(--app-height,100dvh)] w-full max-w-full overflow-hidden text-slate-900">
+      {/* Desktop / Tablet Left Navigation Rail — Compact on iPad/Tablet, Expanded on XL Desktop */}
+      <aside className="chatfi-rail-wave hidden md:flex md:w-[72px] xl:w-60 shrink-0 flex-col justify-between border-r border-emerald-950/30 text-white shadow-sm">
         <div>
-          <div className="border-b border-white/10 p-3">
-            <div className="flex w-full items-center justify-center lg:justify-start gap-2.5 rounded-2xl p-2 hover:bg-white/10 transition">
+          <div className="border-b border-white/10 p-2.5 xl:p-3">
+            <div className="flex w-full items-center justify-center xl:justify-start gap-2.5 rounded-2xl p-1.5 xl:p-2 hover:bg-white/10 transition">
               <button
                 type="button"
                 onClick={() =>
@@ -10301,7 +10301,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setActiveTab('settings')}
-                className="hidden lg:block min-w-0 flex-1 text-left"
+                className="hidden xl:block min-w-0 flex-1 text-left"
               >
                 <p className="truncate text-sm font-bold text-white">{profile.name}</p>
                 <p className="truncate font-mono text-[11px] text-emerald-100/75 tabular-nums">
@@ -10311,7 +10311,7 @@ export default function App() {
             </div>
           </div>
 
-          <nav className="mt-3 space-y-1 px-2.5">
+          <nav className="mt-3 space-y-1 px-2 xl:px-2.5">
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
@@ -10320,16 +10320,17 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => setActiveTab(item.id)}
-                  className={`relative flex min-h-[44px] w-full items-center justify-center lg:justify-start gap-3 rounded-2xl px-3 py-2.5 text-sm font-semibold transition ${
+                  title={item.label}
+                  className={`relative flex min-h-[44px] w-full items-center justify-center xl:justify-start gap-3 rounded-2xl px-2.5 xl:px-3 py-2.5 text-sm font-semibold transition ${
                     active
                       ? 'bg-[#16A34A] text-white shadow-sm ring-1 ring-white/20'
                       : 'text-emerald-100/80 hover:bg-white/10 hover:text-white'
                   }`}
                 >
                   <Icon className="h-5 w-5 shrink-0" />
-                  <span className="hidden lg:inline truncate">{item.label}</span>
+                  <span className="hidden xl:inline truncate">{item.label}</span>
                   {item.badge !== undefined && item.badge > 0 && (
-                    <span className="absolute right-2 top-1.5 lg:static lg:ml-auto inline-flex min-w-[20px] items-center justify-center rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-extrabold text-white">
+                    <span className="absolute right-1.5 top-1.5 xl:static xl:ml-auto inline-flex min-w-[20px] items-center justify-center rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-extrabold text-white">
                       {item.badge}
                     </span>
                   )}
@@ -10339,10 +10340,10 @@ export default function App() {
           </nav>
         </div>
 
-        <div className="flex flex-col lg:flex-row items-center justify-center lg:justify-between gap-3 px-3 lg:px-4 py-4 border-t border-white/10">
-          <div className="flex items-center justify-center lg:justify-start gap-3 min-w-0">
+        <div className="flex flex-col xl:flex-row items-center justify-center xl:justify-between gap-3 px-2.5 xl:px-4 py-4 border-t border-white/10">
+          <div className="flex items-center justify-center xl:justify-start gap-3 min-w-0">
             <ChatFiLogo className="h-10 w-10 shrink-0 rounded-xl shadow-sm ring-1 ring-white/15" />
-            <div className="hidden lg:block min-w-0">
+            <div className="hidden xl:block min-w-0">
               <span className="block text-base font-extrabold tracking-tight text-white">
                 Chat<span className="text-[#4ADE80]">Fi</span>
               </span>
@@ -10490,7 +10491,7 @@ export default function App() {
             <div className="flex h-full min-h-0 w-full overflow-hidden">
               {/* Chat List Sidebar */}
               <section
-                className={`h-full min-h-0 w-full md:w-80 lg:w-96 shrink-0 flex-col overflow-hidden border-r border-emerald-950/10 bg-white ${
+                className={`h-full min-h-0 w-full md:w-[272px] lg:w-[320px] xl:w-[360px] shrink-0 flex-col overflow-hidden border-r border-emerald-950/10 bg-white ${
                   selectedPeer || selectedGroupId ? 'hidden md:flex' : 'flex'
                 }`}
               >
@@ -10815,8 +10816,8 @@ export default function App() {
                     );
                   })()
                 ) : (
-                  <div className="border-b border-slate-100 px-4 pt-4 pb-3">
-                    <div className="flex items-center justify-between gap-2">
+                  <div className="border-b border-slate-100 px-3.5 sm:px-4 pt-3.5 sm:pt-4 pb-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       {chatListFilter === 'archived' || chatListFilter === 'locked' ? (
                         <div className="flex min-w-0 items-center gap-2">
                           <button
@@ -10838,7 +10839,7 @@ export default function App() {
                           Conversas
                         </h1>
                       )}
-                      <div className="flex shrink-0 items-center gap-1.5">
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                         {chatListFilter === 'locked' && (
                           <button
                             type="button"
@@ -10869,15 +10870,15 @@ export default function App() {
                           type="button"
                           onClick={() => setShowCreateGroupModal(true)}
                           title="Criar novo grupo"
-                          className="inline-flex min-h-[34px] items-center gap-1 rounded-full border border-[#0E7A34]/30 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-[#0E7A34] transition hover:bg-emerald-100 active:scale-95"
+                          className="inline-flex min-h-[34px] items-center gap-1 rounded-full border border-[#0E7A34]/30 bg-emerald-50 px-2.5 sm:px-3 py-1.5 text-xs font-bold text-[#0E7A34] transition hover:bg-emerald-100 active:scale-95"
                         >
-                          <Users className="h-3.5 w-3.5" />
+                          <Users className="h-3.5 w-3.5 shrink-0" />
                           <span>Grupo</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => setActiveTab('contacts')}
-                          className="rounded-full bg-gradient-to-r from-[#16A34A] to-[#0E7A34] px-3.5 py-1.5 text-xs font-bold text-white shadow-sm shadow-emerald-900/15 transition hover:brightness-105 active:scale-95"
+                          className="rounded-full bg-gradient-to-r from-[#16A34A] to-[#0E7A34] px-3 sm:px-3.5 py-1.5 text-xs font-bold text-white shadow-sm shadow-emerald-900/15 transition hover:brightness-105 active:scale-95 whitespace-nowrap"
                         >
                           + Nova conversa
                         </button>
@@ -13846,7 +13847,7 @@ export default function App() {
 
         {/* Mobile Bottom Navigation Bar — Elevated Rounded Dock */}
         {!mobileInChat && (
-          <nav className="fixed bottom-0 left-0 right-0 z-30 flex md:hidden w-full max-w-full items-center justify-around rounded-t-[20px] border-t border-emerald-950/10 bg-white px-2 pt-1.5 pb-safe-dock shadow-[0_-6px_20px_rgba(4,61,27,0.08)]">
+          <nav className="fixed bottom-0 left-0 right-0 z-30 flex md:hidden w-full max-w-full items-center justify-around rounded-t-[20px] border-t border-emerald-950/10 bg-white px-safe pt-1.5 pb-safe-dock shadow-[0_-6px_20px_rgba(4,61,27,0.08)]">
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;

@@ -16,6 +16,26 @@ if (typeof document !== 'undefined') {
   };
   syncPageVisibilityClass();
   document.addEventListener('visibilitychange', syncPageVisibilityClass);
+
+  // Dynamically keep the app fitted to the exact visible screen height on every phone,
+  // tablet, iPad (portrait/landscape/Split View), and when mobile keyboards open/close.
+  let vpRaf = 0;
+  const syncViewportHeight = () => {
+    if (vpRaf) cancelAnimationFrame(vpRaf);
+    vpRaf = requestAnimationFrame(() => {
+      vpRaf = 0;
+      const vv = window.visualViewport;
+      if (vv && vv.scale <= 1.01 && vv.height > 200) {
+        document.documentElement.style.setProperty('--app-height', `${Math.round(vv.height)}px`);
+      } else {
+        document.documentElement.style.removeProperty('--app-height');
+      }
+    });
+  };
+  syncViewportHeight();
+  window.addEventListener('resize', syncViewportHeight, { passive: true });
+  window.addEventListener('orientationchange', syncViewportHeight, { passive: true });
+  window.visualViewport?.addEventListener('resize', syncViewportHeight, { passive: true });
 }
 
 const updateSW = registerSW({

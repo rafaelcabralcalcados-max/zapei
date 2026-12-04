@@ -28,7 +28,7 @@ export class ErrorBoundary extends React.Component<
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen flex items-center justify-center bg-[#F8FAFC] p-6">
+        <div className="min-h-[100dvh] flex items-center justify-center bg-[#F8FAFC] p-6">
           <div className="max-w-md w-full rounded-2xl bg-white border border-slate-200 p-6 shadow-sm">
             <h2 className="text-lg font-bold text-[#0D2B3E]">Algo precisou ser recarregado</h2>
             <p className="mt-2 text-sm text-slate-600 leading-relaxed">

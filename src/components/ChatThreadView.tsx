@@ -760,7 +760,7 @@ const RealAudioBubble: React.FC<{
         : duration || '0:00';
 
   return (
-    <div className="flex w-full min-w-[205px] max-w-full items-center gap-2 py-0.5 select-none">
+    <div className="flex w-full min-w-0 max-w-full items-center gap-2 py-0.5 select-none">
       {/* Prominent sender avatar photo (always visible on mobile & PC) + mic badge */}
       <button
         type="button"
@@ -5646,7 +5646,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
 
                 return (
                   <div
-                    className={`flex min-w-[210px] items-center justify-between gap-3 rounded-xl border px-3 py-2.5 ${
+                    className={`flex w-full min-w-0 max-w-full items-center justify-between gap-3 rounded-xl border px-3 py-2.5 ${
                       isMine
                         ? 'border-white/20 bg-white/10 text-white'
                         : 'border-slate-200 bg-slate-50 text-slate-800'
@@ -5950,8 +5950,8 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                   }
                   className={`relative min-w-0 overflow-hidden break-words rounded-2xl transition-all ${
                     !isDeletedForAll && msg.type === 'audio'
-                      ? 'w-[288px] max-w-[90%] sm:w-[310px] sm:max-w-[82%]'
-                      : 'max-w-[86%] sm:max-w-[70%]'
+                      ? 'w-[min(288px,88vw)] max-w-[90%] sm:w-[310px] sm:max-w-[82%]'
+                      : 'max-w-[88%] sm:max-w-[74%]'
                   } ${
                     selectionMode ? 'pointer-events-none' : ''
                   } ${
@@ -6452,7 +6452,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                               onClick={() =>
                                 setActivatedVideoIds((prev) => ({ ...prev, [msg.id]: true }))
                               }
-                              className="group relative flex h-44 w-full min-w-[210px] flex-col items-center justify-center gap-2 rounded-xl bg-gradient-to-br from-slate-900 via-slate-950 to-emerald-950/90 px-4 text-white transition hover:brightness-110"
+                              className="group relative flex h-44 w-full min-w-0 flex-col items-center justify-center gap-2 rounded-xl bg-gradient-to-br from-slate-900 via-slate-950 to-emerald-950/90 px-4 text-white transition hover:brightness-110"
                               aria-label="Reproduzir vídeo"
                             >
                               <span className="flex h-12 w-12 items-center justify-center rounded-full bg-white/15 ring-1 ring-white/30 transition group-hover:scale-105 group-hover:bg-[#0E7A34]">
@@ -6611,7 +6611,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                     if (parsedLocation) {
                       const isCurrentLoc = parsedLocation.mode === 'current';
                       return (
-                        <div className="min-w-[220px] max-w-[270px] space-y-2 pr-5">
+                        <div className="w-[min(250px,100%)] max-w-full space-y-2 pr-5">
                           <button
                             type="button"
                             onClick={() =>
@@ -6714,7 +6714,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                       const isSavingContact = savingContactMsgIds.has(msg.id);
                       const isSavedContact = savedContactMsgIds.has(msg.id);
                       return (
-                        <div className="min-w-[230px] max-w-[280px] space-y-2 pr-5">
+                        <div className="w-[min(260px,100%)] max-w-full space-y-2 pr-5">
                           <div
                             className={`overflow-hidden rounded-xl border p-3 ${
                               isMine
@@ -7072,7 +7072,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
               <X className="h-4 w-4" />
             </button>
           </div>
-          <div className={`grid gap-2 ${groupInfo ? 'grid-cols-5' : 'grid-cols-4'}`}>
+          <div className={`grid gap-2 ${groupInfo ? 'grid-cols-3 sm:grid-cols-5' : 'grid-cols-4'}`}>
             <button
               type="button"
               onClick={() => {
@@ -7206,7 +7206,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       )}
 
       {/* Composer — Clean Minimal Bar (+, Input, Camera, Mic/Send) */}
-      <footer className="relative shrink-0 border-t border-emerald-950/10 bg-white px-2 pt-2 pb-safe shadow-[0_-4px_14px_rgba(4,61,27,0.05)] sm:px-4">
+      <footer className="relative shrink-0 border-t border-emerald-950/10 bg-white px-safe pt-2 pb-safe-dock shadow-[0_-4px_14px_rgba(4,61,27,0.05)] sm:px-4">
         {/* WhatsApp-style Floating Padlock Track (appears directly above Mic while holding) */}
         {recording && !recordingLocked && (
           <div
@@ -7501,7 +7501,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                     }}
                     disabled={sending}
                     title="Anexar arquivo, imagem, vídeo ou localização"
-                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition active:scale-95 sm:h-11 sm:w-11 ${
+                    className={`flex h-9 w-9 min-[360px]:h-10 min-[360px]:w-10 shrink-0 items-center justify-center rounded-full transition active:scale-95 sm:h-11 sm:w-11 ${
                       showAttachMenu
                         ? 'bg-[#0E7A34] text-white shadow-sm'
                         : 'bg-slate-100 text-slate-700 hover:bg-emerald-50 hover:text-[#0E7A34]'
@@ -7524,7 +7524,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                     }}
                     disabled={sending}
                     title="Figurinhas salvas e pacote ChatFi"
-                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition active:scale-95 sm:h-11 sm:w-11 ${
+                    className={`flex h-9 w-9 min-[360px]:h-10 min-[360px]:w-10 shrink-0 items-center justify-center rounded-full transition active:scale-95 sm:h-11 sm:w-11 ${
                       showStickerPicker
                         ? 'bg-[#0E7A34] text-white shadow-sm'
                         : 'bg-slate-100 text-slate-700 hover:bg-emerald-50 hover:text-[#0E7A34]'
@@ -7555,7 +7555,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                     }}
                     onBlur={() => clearTypingIndicator()}
                     placeholder="Mensagem"
-                    className="min-h-[40px] max-h-32 min-w-0 flex-1 resize-none overflow-y-auto rounded-[22px] border border-slate-200/90 bg-[#F3F7F4] px-4 py-2.5 text-sm leading-5 text-slate-900 placeholder:text-slate-400 transition focus:border-[#0E7A34] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0E7A34]/15 sm:min-h-[44px]"
+                    className="min-h-[38px] min-[360px]:min-h-[40px] max-h-32 min-w-0 flex-1 resize-none overflow-y-auto rounded-[22px] border border-slate-200/90 bg-[#F3F7F4] px-3.5 min-[360px]:px-4 py-2 min-[360px]:py-2.5 text-sm leading-5 text-slate-900 placeholder:text-slate-400 transition focus:border-[#0E7A34] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0E7A34]/15 sm:min-h-[44px]"
                   />
 
                   <button
@@ -7567,7 +7567,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                     }}
                     disabled={sending}
                     title="Tirar foto ou gravar vídeo"
-                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition active:scale-95 sm:h-11 sm:w-11 ${
+                    className={`flex h-9 w-9 min-[360px]:h-10 min-[360px]:w-10 shrink-0 items-center justify-center rounded-full transition active:scale-95 sm:h-11 sm:w-11 ${
                       showCameraMenu
                         ? 'bg-emerald-50 text-[#0E7A34] ring-1 ring-[#0E7A34]/30'
                         : 'text-slate-600 hover:bg-emerald-50 hover:text-[#0E7A34]'
@@ -7585,7 +7585,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                 key="composer-send-btn"
                 type="submit"
                 disabled={sending}
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#16A34A] to-[#0E7A34] text-white shadow-md shadow-emerald-900/20 transition hover:brightness-105 active:scale-95 disabled:opacity-50 sm:h-11 sm:w-11"
+                className="flex h-9 w-9 min-[360px]:h-10 min-[360px]:w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#16A34A] to-[#0E7A34] text-white shadow-md shadow-emerald-900/20 transition hover:brightness-105 active:scale-95 disabled:opacity-50 sm:h-11 sm:w-11"
                 aria-label="Enviar mensagem"
               >
                 <Send className="h-5 w-5" />

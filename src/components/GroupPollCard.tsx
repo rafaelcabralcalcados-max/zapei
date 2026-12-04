@@ -30,7 +30,7 @@ export const GroupPollCard: React.FC<GroupPollCardProps> = ({
 
   if (!poll) {
     return (
-      <div className="min-w-[210px] pr-6 py-1">
+      <div className="w-[min(240px,100%)] max-w-full pr-6 py-1">
         <div className="flex items-center gap-1.5 text-xs font-bold opacity-80">
           <BarChart3 className="h-4 w-4 shrink-0" />
           <span>Enquete</span>
@@ -79,7 +79,7 @@ export const GroupPollCard: React.FC<GroupPollCardProps> = ({
   };
 
   return (
-    <div className="min-w-[235px] max-w-[310px] pr-5">
+    <div className="w-[min(290px,100%)] max-w-full pr-5">
       <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide opacity-85">
         <BarChart3 className="h-3.5 w-3.5 shrink-0" />
         <span>Enquete</span>

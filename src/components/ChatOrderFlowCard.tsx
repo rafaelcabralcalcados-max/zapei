@@ -649,7 +649,7 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
   return (
     <div
       data-order-card="true"
-      className="mr-4 w-full max-w-[336px] sm:max-w-[380px] rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-sm overflow-hidden"
+      className="w-full max-w-[min(336px,100%)] sm:max-w-[380px] rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-sm overflow-hidden"
     >
       {/* Header */}
       <div className="border-b border-slate-100 bg-slate-50/90 px-3 py-2.5">
