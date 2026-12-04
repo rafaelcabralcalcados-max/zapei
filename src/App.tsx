@@ -10375,14 +10375,14 @@ export default function App() {
       <div className="flex flex-1 flex-col min-w-0 overflow-hidden">
         {/* Mobile Compact Emerald Wave Header (hidden when inside an active mobile chat thread) */}
         {!mobileInChat && (
-          <header className="chatfi-header-wave relative flex md:hidden items-center justify-between gap-2 px-4 pb-5 header-pt-safe text-white shrink-0">
+          <header className="chatfi-header-wave relative z-20 flex md:hidden items-center justify-between gap-2 px-4 pb-4 header-pt-safe text-white shrink-0">
             <div className="flex min-w-0 items-center gap-2.5">
-              <ChatFiLogo className="h-9 w-9 shrink-0 rounded-xl shadow-sm ring-1 ring-white/20" />
+              <ChatFiLogo className="h-9 w-9 shrink-0 rounded-xl shadow-sm ring-1 ring-white/25" />
               <div className="min-w-0 leading-tight">
                 <span className="block truncate text-lg font-extrabold tracking-tight text-white">
                   Chat<span className="text-[#4ADE80]">Fi</span>
                 </span>
-                <span className="block truncate text-[11px] font-medium text-emerald-100/85">
+                <span className="block truncate text-[11px] font-medium text-emerald-100">
                   Conectando pessoas!
                 </span>
               </div>
@@ -10393,7 +10393,7 @@ export default function App() {
                 onClick={() => toggleThemeMode()}
                 title={themeMode === 'dark' ? 'Ativar modo claro' : 'Ativar modo escuro'}
                 aria-label={themeMode === 'dark' ? 'Ativar modo claro' : 'Ativar modo escuro'}
-                className="flex h-9 w-9 items-center justify-center rounded-full border border-white/20 bg-white/10 text-white transition hover:bg-white/20 active:scale-95"
+                className="flex h-9 w-9 items-center justify-center rounded-full border border-[#15803D] bg-[#0B6630] text-white transition hover:bg-[#0E7A34] active:scale-95 dark:border-[#1E4B37] dark:bg-[#133325] dark:hover:bg-[#18402F]"
               >
                 {themeMode === 'dark' ? (
                   <Sun className="h-4 w-4 text-amber-300" />

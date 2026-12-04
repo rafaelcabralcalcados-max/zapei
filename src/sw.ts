@@ -8,6 +8,10 @@ declare let self: ServiceWorkerGlobalScope & {
 cleanupOutdatedCaches();
 precacheAndRoute(self.__WB_MANIFEST || []);
 
+self.addEventListener('install', () => {
+  void self.skipWaiting();
+});
+
 let activeChatState: { peerId: string | null; visible: boolean; updatedAt: number } = {
   peerId: null,
   visible: false,

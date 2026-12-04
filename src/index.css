@@ -23,7 +23,7 @@
     max-width: 100%;
     overflow-x: hidden;
     font-family: var(--font-sans);
-    background-color: #043D1B;
+    background-color: #064E23;
     color: #0D2B3E;
     -webkit-text-size-adjust: 100%;
     overscroll-behavior-y: none;
@@ -31,7 +31,7 @@
 
   html.dark,
   html.dark body {
-    background-color: #0B141A;
+    background-color: #0B1F16;
     color: #E9EDEF;
     color-scheme: dark;
   }
@@ -43,12 +43,12 @@
     max-width: 100%;
     overflow-x: hidden;
     font-family: var(--font-sans);
-    background-color: #F2F7F4;
+    background-color: #064E23;
     color: #0D2B3E;
   }
 
   html.dark #root {
-    background-color: #0B141A;
+    background-color: #0B1F16;
     color: #E9EDEF;
   }
 
@@ -76,11 +76,11 @@
 
 .safe-top-strip {
   height: env(safe-area-inset-top, 0px);
-  background-color: #043D1B;
+  background-color: #064E23;
 }
 
 html.dark .safe-top-strip {
-  background-color: #091B13;
+  background-color: #0B1F16;
 }
 
 .header-pt-safe {
@@ -99,19 +99,37 @@ html.dark .safe-top-strip {
   padding-bottom: calc(5.5rem + env(safe-area-inset-bottom));
 }
 
-/* ChatFi Crisp Solid-Anchored Deep Emerald Header (Razor-Sharp on iPhone Retina & Safari) */
+/* ChatFi 100% Solid Flat Deep Emerald Header (Eliminates iOS Safari/PWA Liquid Glass & Frosted Blur) */
 .chatfi-header-wave {
-  background-color: #043D1B;
-  background-image: linear-gradient(180deg, #043D1B 0%, #075325 68%, #0B6A2E 100%);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
+  position: relative;
+  background-color: #064E23;
+  background-image: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  filter: none !important;
+}
+
+.chatfi-header-wave::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -120px;
+  height: 120px;
+  background-color: #064E23;
+  pointer-events: none;
 }
 
 html.dark .chatfi-header-wave {
-  background-color: #091B13;
-  background-image: linear-gradient(180deg, #091B13 0%, #0C2519 68%, #103222 100%);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
+  background-color: #0B1F16;
+  background-image: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  filter: none !important;
+}
+
+html.dark .chatfi-header-wave::before {
+  background-color: #0B1F16;
 }
 
 /* ChatFi Desktop Emerald Navigation Rail */

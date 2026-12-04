@@ -18,10 +18,11 @@ if (typeof document !== 'undefined') {
   document.addEventListener('visibilitychange', syncPageVisibilityClass);
 }
 
-registerSW({
+const updateSW = registerSW({
   immediate: true,
   onNeedRefresh() {
-    // Keep active session intact; new service worker activates cleanly on next app reopen.
+    // Activate the updated service worker immediately so next reload/reopen uses fresh CSS & assets
+    void updateSW(false);
   },
   onNeedReload() {
     // Never force-reload mid-session while the user is navigating.
