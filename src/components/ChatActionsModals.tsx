@@ -133,13 +133,13 @@ export const ContactInfoModal: React.FC<ContactInfoModalProps> = ({
         className="flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="chatfi-header-wave flex shrink-0 items-center justify-between px-4 py-3.5 text-white">
+        <div className="chatfi-header-wave flex shrink-0 items-center justify-between border-b border-slate-200 px-4 py-3.5 text-slate-900 dark:border-white/10 dark:text-white">
           <h3 className="text-base font-bold">Dados do contato</h3>
           <button
             type="button"
             onClick={onClose}
             aria-label="Fechar dados do contato"
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-white/15 text-white transition hover:bg-white/25"
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-[#F1F5F9] text-slate-700 transition hover:bg-[#E2E8F0] dark:bg-[#202C33] dark:text-slate-100 dark:hover:bg-[#2A3942]"
           >
             <X className="h-5 w-5" />
           </button>

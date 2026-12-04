@@ -5010,28 +5010,28 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
 
   return (
     <div className="flex h-full min-h-0 w-full max-w-full flex-col overflow-hidden bg-[#EDF3EF]">
-      {/* Top Chat Header — Selection Mode Bar or ChatFi Crisp Deep Emerald Header */}
+      {/* Top Chat Header — Selection Mode Bar or Clean Neutral Header */}
       {selectionMode ? (
-        <header className="chatfi-header-wave relative z-20 flex shrink-0 items-center justify-between gap-2 border-b border-black/15 px-2.5 pb-2.5 header-pt-safe text-white sm:px-4">
+        <header className="chatfi-header-wave relative z-20 flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 px-2.5 pb-2.5 header-pt-safe text-slate-900 dark:border-white/10 dark:text-white sm:px-4">
           <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
               onClick={exitSelectionMode}
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white transition hover:bg-[#0B6630]"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-700 transition hover:bg-[#F1F5F9] dark:text-slate-100 dark:hover:bg-[#202C33]"
               aria-label="Cancelar seleção"
               title="Cancelar seleção"
             >
               <X className="h-5 w-5" />
             </button>
             <div className="min-w-0">
-              <p className="truncate text-sm font-bold text-white">
+              <p className="truncate text-sm font-bold text-slate-900 dark:text-white">
                 {selectedMsgIds.size === 0
                   ? 'Selecionar mensagens'
                   : selectedMsgIds.size === 1
                     ? '1 mensagem selecionada'
                     : `${selectedMsgIds.size} mensagens selecionadas`}
               </p>
-              <p className="truncate text-[11px] text-emerald-100">
+              <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
                 Toque nas mensagens para marcar ou desmarcar
               </p>
             </div>
@@ -5050,7 +5050,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                   setSelectedMsgIds(new Set(renderedMessages.map((m) => m.id)));
                 }
               }}
-              className="flex h-9 items-center gap-1.5 rounded-full border border-[#15803D] bg-[#0B6630] px-3 text-xs font-semibold text-white transition hover:bg-[#0E7A34] dark:border-[#1E4B37] dark:bg-[#133325]"
+              className="flex h-9 items-center gap-1.5 rounded-full border border-slate-200 bg-[#F1F5F9] px-3 text-xs font-semibold text-slate-700 transition hover:bg-[#E2E8F0] dark:border-white/10 dark:bg-[#202C33] dark:text-slate-100 dark:hover:bg-[#2A3942]"
             >
               <CheckSquare className="h-3.5 w-3.5 shrink-0" />
               <span className="hidden sm:inline">
@@ -5077,13 +5077,13 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
           </div>
         </header>
       ) : (
-        <header className="chatfi-header-wave relative z-20 flex shrink-0 items-center justify-between gap-2 border-b border-black/15 px-2.5 pb-2.5 header-pt-safe text-white sm:px-4">
+        <header className="chatfi-header-wave relative z-20 flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 px-2.5 pb-2.5 header-pt-safe text-slate-900 dark:border-white/10 dark:text-white sm:px-4">
           <div className="flex min-w-0 flex-1 items-center gap-2.5">
             {onBack && (
               <button
                 type="button"
                 onClick={onBack}
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white/90 transition hover:bg-white/15 md:hidden"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-700 transition hover:bg-[#F1F5F9] dark:text-slate-100 dark:hover:bg-[#202C33] md:hidden"
                 aria-label="Voltar para conversas"
               >
                 <ArrowLeft className="h-5 w-5" />
@@ -5112,11 +5112,11 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
               }}
               title={groupInfo ? 'Dados do grupo' : 'Ver foto de perfil'}
               aria-label={groupInfo ? `Dados do grupo ${groupInfo.group.name}` : `Ampliar foto de ${peer.name}`}
-              className="relative shrink-0 rounded-full cursor-pointer transition hover:opacity-95 active:scale-95 focus:outline-none focus:ring-2 focus:ring-white/50"
+              className="relative shrink-0 rounded-full cursor-pointer transition hover:opacity-95 active:scale-95 focus:outline-none focus:ring-2 focus:ring-slate-300 dark:focus:ring-white/30"
             >
               {groupInfo ? (
                 <div
-                  className="flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-full text-white ring-2 ring-white/30"
+                  className="flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-full text-white ring-2 ring-slate-200 dark:ring-white/15"
                   style={{ backgroundColor: groupInfo.group.avatarColor || '#0E7A34' }}
                 >
                   <Users className="h-5 w-5" />
@@ -5125,11 +5125,11 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                 <img
                   src={peer.avatarUrl}
                   alt={peer.name}
-                  className="h-9 w-9 sm:h-10 sm:w-10 shrink-0 rounded-full object-cover ring-2 ring-white/35"
+                  className="h-9 w-9 sm:h-10 sm:w-10 shrink-0 rounded-full object-cover ring-2 ring-slate-200 dark:ring-white/15"
                 />
               ) : (
                 <div
-                  className="flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white ring-2 ring-white/30"
+                  className="flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white ring-2 ring-slate-200 dark:ring-white/15"
                   style={{ backgroundColor: peer.avatarBg || '#0E7A34' }}
                 >
                   {peer.initials}
@@ -5137,7 +5137,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
               )}
               {!groupInfo && peerPresenceDisplay.isOnline && (
                 <span
-                  className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full bg-[#22C55E] ring-2 ring-[#064A21]"
+                  className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full bg-[#22C55E] ring-2 ring-white dark:ring-[#111B21]"
                   aria-label="Online"
                 />
               )}
@@ -5147,7 +5147,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
               className={`min-w-0 flex-1 ${groupInfo ? 'cursor-pointer' : ''}`}
             >
               <div className="flex items-center gap-2">
-                <h2 className="truncate text-sm font-bold text-white sm:text-base">
+                <h2 className="truncate text-sm font-bold text-slate-900 dark:text-white sm:text-base">
                   {groupInfo ? groupInfo.group.name : peer.name}
                 </h2>
                 {!groupInfo && (
@@ -5155,12 +5155,12 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                     average={peer.ratingAverage}
                     count={peer.ratingCount}
                     variant="inline"
-                    tone="dark"
+                    tone="light"
                   />
                 )}
               </div>
               {groupInfo ? (
-                <p className="truncate text-xs text-emerald-100/85">
+                <p className="truncate text-xs text-slate-500 dark:text-slate-400">
                   {groupInfo.group.memberCount}{' '}
                   {groupInfo.group.memberCount === 1 ? 'participante' : 'participantes'}
                   {groupInfo.members.length > 0
@@ -5171,30 +5171,30 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                     : ''}
                 </p>
               ) : peerActivity === 'recording_audio' ? (
-                <p className="flex items-center gap-1.5 truncate text-xs font-semibold text-emerald-200">
+                <p className="flex items-center gap-1.5 truncate text-xs font-semibold text-[#0E7A34] dark:text-[#4ADE80]">
                   <Mic className="h-3.5 w-3.5 shrink-0 animate-pulse" />
                   <span>gravando áudio...</span>
                 </p>
               ) : peerActivity === 'recording_video' ? (
-                <p className="flex items-center gap-1.5 truncate text-xs font-semibold text-emerald-200">
+                <p className="flex items-center gap-1.5 truncate text-xs font-semibold text-[#0E7A34] dark:text-[#4ADE80]">
                   <Video className="h-3.5 w-3.5 shrink-0 animate-pulse" />
                   <span>gravando vídeo...</span>
                 </p>
               ) : peerActivity === 'typing' ? (
-                <p className="flex items-center gap-1 truncate text-xs font-semibold text-emerald-200">
+                <p className="flex items-center gap-1 truncate text-xs font-semibold text-[#0E7A34] dark:text-[#4ADE80]">
                   <span>digitando</span>
                   <span className="inline-flex items-center gap-0.5" aria-hidden="true">
-                    <span className="h-1 w-1 animate-bounce rounded-full bg-emerald-200 [animation-delay:0ms]" />
-                    <span className="h-1 w-1 animate-bounce rounded-full bg-emerald-200 [animation-delay:150ms]" />
-                    <span className="h-1 w-1 animate-bounce rounded-full bg-emerald-200 [animation-delay:300ms]" />
+                    <span className="h-1 w-1 animate-bounce rounded-full bg-[#0E7A34] dark:bg-[#4ADE80] [animation-delay:0ms]" />
+                    <span className="h-1 w-1 animate-bounce rounded-full bg-[#0E7A34] dark:bg-[#4ADE80] [animation-delay:150ms]" />
+                    <span className="h-1 w-1 animate-bounce rounded-full bg-[#0E7A34] dark:bg-[#4ADE80] [animation-delay:300ms]" />
                   </span>
                 </p>
               ) : (
                 <p
                   className={`truncate text-xs ${
                     peerPresenceDisplay.isOnline
-                      ? 'font-semibold text-emerald-200'
-                      : 'text-emerald-100/80'
+                      ? 'font-semibold text-[#0E7A34] dark:text-[#4ADE80]'
+                      : 'text-slate-500 dark:text-slate-400'
                   }`}
                 >
                   {peerPresenceDisplay.isOnline
@@ -5217,7 +5217,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                 type="button"
                 onClick={onOpenStorefront}
                 title="Abrir vitrine"
-                className="flex h-9 items-center gap-1.5 rounded-full bg-[#16A34A] px-3 text-xs font-semibold text-white shadow-sm ring-1 ring-white/25 transition hover:bg-[#15803D] sm:h-10 sm:px-3.5"
+                className="flex h-9 items-center gap-1.5 rounded-full bg-[#16A34A] px-3 text-xs font-semibold text-white shadow-sm transition hover:bg-[#15803D] sm:h-10 sm:px-3.5"
               >
                 <Store className="h-4 w-4 shrink-0" />
                 <span className="hidden sm:inline">Vitrine</span>
@@ -5229,7 +5229,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                 onClick={() => enterSelectionMode()}
                 title="Selecionar mensagens para apagar"
                 aria-label="Selecionar mensagens para apagar"
-                className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-[#15803D] bg-[#0B6630] text-white transition hover:bg-[#0E7A34] dark:border-[#1E4B37] dark:bg-[#133325] dark:hover:bg-[#18402F]"
+                className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-slate-200 bg-[#F1F5F9] text-slate-700 transition hover:bg-[#E2E8F0] dark:border-white/10 dark:bg-[#202C33] dark:text-slate-100 dark:hover:bg-[#2A3942]"
               >
                 <CheckSquare className="h-4 w-4" />
               </button>
@@ -5241,7 +5241,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                   onClick={() => setShowCreatePollModal(true)}
                   title="Criar enquete no grupo"
                   aria-label="Criar enquete"
-                  className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-[#15803D] bg-[#0B6630] text-white transition hover:bg-[#0E7A34] dark:border-[#1E4B37] dark:bg-[#133325] dark:hover:bg-[#18402F]"
+                  className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-slate-200 bg-[#F1F5F9] text-slate-700 transition hover:bg-[#E2E8F0] dark:border-white/10 dark:bg-[#202C33] dark:text-slate-100 dark:hover:bg-[#2A3942]"
                 >
                   <BarChart3 className="h-4 w-4" />
                 </button>
@@ -5250,7 +5250,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                   onClick={groupInfo.onOpenGroupInfo}
                   title="Participantes e dados do grupo"
                   aria-label="Participantes e dados do grupo"
-                  className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-[#15803D] bg-[#0B6630] text-white transition hover:bg-[#0E7A34] dark:border-[#1E4B37] dark:bg-[#133325] dark:hover:bg-[#18402F]"
+                  className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-slate-200 bg-[#F1F5F9] text-slate-700 transition hover:bg-[#E2E8F0] dark:border-white/10 dark:bg-[#202C33] dark:text-slate-100 dark:hover:bg-[#2A3942]"
                 >
                   <Users className="h-4 w-4" />
                 </button>
@@ -5262,7 +5262,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                   disabled={isPeerBlocked}
                   onClick={() => onStartCall('audio')}
                   title={isPeerBlocked ? 'Contato bloqueado' : 'Ligação de voz'}
-                  className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-[#15803D] bg-[#0B6630] text-white transition hover:bg-[#0E7A34] disabled:opacity-45 dark:border-[#1E4B37] dark:bg-[#133325] dark:hover:bg-[#18402F]"
+                  className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-slate-200 bg-[#F1F5F9] text-slate-700 transition hover:bg-[#E2E8F0] disabled:opacity-45 dark:border-white/10 dark:bg-[#202C33] dark:text-slate-100 dark:hover:bg-[#2A3942]"
                 >
                   <Phone className="h-4 w-4" />
                 </button>
@@ -5271,7 +5271,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                   disabled={isPeerBlocked}
                   onClick={() => onStartCall('video')}
                   title={isPeerBlocked ? 'Contato bloqueado' : 'Chamada de vídeo'}
-                  className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-[#15803D] bg-[#0B6630] text-white transition hover:bg-[#0E7A34] disabled:opacity-45 dark:border-[#1E4B37] dark:bg-[#133325] dark:hover:bg-[#18402F]"
+                  className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-slate-200 bg-[#F1F5F9] text-slate-700 transition hover:bg-[#E2E8F0] disabled:opacity-45 dark:border-white/10 dark:bg-[#202C33] dark:text-slate-100 dark:hover:bg-[#2A3942]"
                 >
                   <Video className="h-4 w-4" />
                 </button>
@@ -5283,7 +5283,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                 onClick={() => setShowHeaderMenu((v) => !v)}
                 aria-label="Mais opções da conversa"
                 title="Mais opções"
-                className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-[#15803D] bg-[#0B6630] text-white transition hover:bg-[#0E7A34] dark:border-[#1E4B37] dark:bg-[#133325] dark:hover:bg-[#18402F]"
+                className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-slate-200 bg-[#F1F5F9] text-slate-700 transition hover:bg-[#E2E8F0] dark:border-white/10 dark:bg-[#202C33] dark:text-slate-100 dark:hover:bg-[#2A3942]"
               >
                 <MoreVertical className="h-4 w-4" />
               </button>

@@ -10373,16 +10373,16 @@ export default function App() {
 
       {/* Main Content Workspace */}
       <div className="flex flex-1 flex-col min-w-0 overflow-hidden">
-        {/* Mobile Compact Emerald Wave Header (hidden when inside an active mobile chat thread) */}
+        {/* Mobile Compact Clean Neutral Header (hidden when inside an active mobile chat thread) */}
         {!mobileInChat && (
-          <header className="chatfi-header-wave relative z-20 flex md:hidden items-center justify-between gap-2 px-4 pb-4 header-pt-safe text-white shrink-0">
+          <header className="chatfi-header-wave relative z-0 flex md:hidden items-center justify-between gap-2 border-b border-slate-200 px-4 pb-3 header-pt-safe text-slate-900 dark:border-white/10 dark:text-white shrink-0">
             <div className="flex min-w-0 items-center gap-2.5">
-              <ChatFiLogo className="h-9 w-9 shrink-0 rounded-xl shadow-sm ring-1 ring-white/25" />
+              <ChatFiLogo className="h-9 w-9 shrink-0 rounded-xl shadow-sm ring-1 ring-slate-200 dark:ring-white/15" />
               <div className="min-w-0 leading-tight">
-                <span className="block truncate text-lg font-extrabold tracking-tight text-white">
-                  Chat<span className="text-[#4ADE80]">Fi</span>
+                <span className="block truncate text-lg font-extrabold tracking-tight text-slate-900 dark:text-white">
+                  Chat<span className="text-[#0E7A34] dark:text-[#4ADE80]">Fi</span>
                 </span>
-                <span className="block truncate text-[11px] font-medium text-emerald-100">
+                <span className="block truncate text-[11px] font-medium text-slate-500 dark:text-slate-400">
                   Conectando pessoas!
                 </span>
               </div>
@@ -10393,12 +10393,12 @@ export default function App() {
                 onClick={() => toggleThemeMode()}
                 title={themeMode === 'dark' ? 'Ativar modo claro' : 'Ativar modo escuro'}
                 aria-label={themeMode === 'dark' ? 'Ativar modo claro' : 'Ativar modo escuro'}
-                className="flex h-9 w-9 items-center justify-center rounded-full border border-[#15803D] bg-[#0B6630] text-white transition hover:bg-[#0E7A34] active:scale-95 dark:border-[#1E4B37] dark:bg-[#133325] dark:hover:bg-[#18402F]"
+                className="flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-[#F1F5F9] text-slate-700 transition hover:bg-[#E2E8F0] active:scale-95 dark:border-white/10 dark:bg-[#202C33] dark:text-slate-100 dark:hover:bg-[#2A3942]"
               >
                 {themeMode === 'dark' ? (
                   <Sun className="h-4 w-4 text-amber-300" />
                 ) : (
-                  <Moon className="h-4 w-4 text-emerald-100" />
+                  <Moon className="h-4 w-4 text-slate-700" />
                 )}
               </button>
               <PWAInstallButton compact />
@@ -10482,7 +10482,7 @@ export default function App() {
             activeTab === 'chats' ? 'overflow-hidden' : 'overflow-y-auto'
           } ${
             !mobileInChat
-              ? '-mt-3 rounded-t-[24px] bg-[#F2F7F4] shadow-[0_-6px_20px_rgba(3,51,22,0.18)] md:mt-0 md:rounded-none md:bg-transparent md:shadow-none'
+              ? 'bg-[#F2F7F4] md:bg-transparent'
               : ''
           }`}
         >

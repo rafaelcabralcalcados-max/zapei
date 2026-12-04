@@ -73,7 +73,7 @@ export function applyAppearanceToDom(prefs: AppearancePrefs): void {
 
   const themeMeta = document.querySelector('meta[name="theme-color"]');
   if (themeMeta) {
-    themeMeta.setAttribute('content', isDark ? '#0B1F16' : '#064E23');
+    themeMeta.setAttribute('content', isDark ? '#111B21' : '#FFFFFF');
   }
 }
 
