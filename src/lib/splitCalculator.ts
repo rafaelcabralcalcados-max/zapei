@@ -8,14 +8,15 @@ import type {
 /**
  * ChatFi Payment Split & Asaas Fee Constants
  *
- * 1) Platform commission: 5% over seller base total (anunciante + margem do revendedor).
+ * 1) Platform commission: 2% over seller base total (anunciante + margem do revendedor).
  *    On Pix: adds Asaas Pix gateway fee (R$ 1,99) — already embedded in the buyer's
  *    storefront display price so the buyer sees the exact Pix total before checkout.
- *    Example: R$ 5,00 (anunciante) + 5% revendedor = R$ 5,25 -> + 5% ChatFi (R$ 0,26) = R$ 5,51 -> + R$ 1,99 Asaas = R$ 7,50.
- * 2) Credit Card (1x..12x): adds 5% ChatFi + card processing MDR + R$ 0,49 fixed fee + installment
+ *    Example: R$ 100,00 (anunciante + margem) -> + 2% ChatFi (R$ 2,00) = R$ 102,00 -> + R$ 1,99 Asaas = R$ 103,99.
+ * 2) Credit Card (1x..12x): adds 2% ChatFi + card processing MDR + R$ 0,49 fixed fee + installment
  *    interest so Manufacturer, Reseller, and ChatFi receive their net shares intact.
  */
-export const CHATFI_COMMISSION_RATE = 0.05;
+export const CHATFI_COMMISSION_RATE = 0.02;
+export const CHATFI_COMMISSION_PERCENT_LABEL = `${Number((CHATFI_COMMISSION_RATE * 100).toFixed(2))}%`;
 export const CHATFI_MIN_NET_BRL = 0;
 export const PIX_GATEWAY_FEE_BRL = 1.99;
 export const PIX_MIN_GROSS_BRL = PIX_GATEWAY_FEE_BRL;
@@ -32,7 +33,7 @@ export function roundBRL(value: number): number {
 
 /**
  * Final all-in Pix price displayed to the buyer directly on the storefront:
- * sellerBasePrice + 5% ChatFi + R$ 1,99 Asaas Pix.
+ * sellerBasePrice + 2% ChatFi + R$ 1,99 Asaas Pix.
  */
 export function computeBuyerDisplayPrice(sellerBasePrice: number): number {
   const base = roundBRL(Math.max(0, sellerBasePrice));

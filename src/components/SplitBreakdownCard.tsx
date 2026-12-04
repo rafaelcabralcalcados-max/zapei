@@ -5,6 +5,7 @@ import { formatBRL } from '../lib/gradeParser';
 import { formatAsaasStatusLabel } from '../lib/asaasService';
 import {
   CARD_MIN_THRESHOLD_BRL,
+  CHATFI_COMMISSION_PERCENT_LABEL,
   MINIMUM_FEE_THRESHOLD_BRL,
   PIX_GATEWAY_FEE_BRL,
   PIX_MIN_GROSS_BRL,
@@ -154,7 +155,7 @@ export const SplitBreakdownCard: React.FC<SplitBreakdownCardProps> = ({
                 </strong>{' '}
                 pedidos abaixo de {formatBRL(MINIMUM_FEE_THRESHOLD_BRL)} somam o piso bruto de{' '}
                 {formatBRL(PIX_MIN_GROSS_BRL)} no Pix (R$ 5,00 líquido + R$ 1,99 Pix). No Cartão de
-                Crédito, soma-se 5% ({formatBRL(breakdown.platformGrossFee)}) e os custos do
+                Crédito, soma-se {CHATFI_COMMISSION_PERCENT_LABEL} ({formatBRL(breakdown.platformGrossFee)}) e os custos do
                 cartão ao comprador.
               </>
             )}
@@ -187,8 +188,8 @@ export const SplitBreakdownCard: React.FC<SplitBreakdownCardProps> = ({
           <div className="flex items-center justify-between gap-2">
             <span className="font-medium text-slate-700">
               {breakdown.paymentMethod === 'pix'
-                ? 'Taxa ChatFi (5%) + Tarifa Pix Asaas'
-                : 'Taxa da plataforma ChatFi (5%)'}
+                ? `Taxa ChatFi (${CHATFI_COMMISSION_PERCENT_LABEL}) + Tarifa Pix Asaas`
+                : `Taxa da plataforma ChatFi (${CHATFI_COMMISSION_PERCENT_LABEL})`}
             </span>
             <span className="font-mono font-bold text-slate-900 tabular-nums">
               +{formatBRL(breakdown.platformGrossFee)}
@@ -196,8 +197,8 @@ export const SplitBreakdownCard: React.FC<SplitBreakdownCardProps> = ({
           </div>
           <p className="mt-0.5 text-[10px] text-slate-500">
             {breakdown.paymentMethod === 'pix'
-              ? `Já embutido no preço exibido na vitrine · Líquido ChatFi (5%): ${formatBRL(breakdown.platformNetFee)} + Pix Asaas: ${formatBRL(breakdown.gatewayFee)}`
-              : `Líquido ChatFi (5%): ${formatBRL(breakdown.platformNetFee)} (${breakdown.effectivePlatformRatePct.toFixed(2)}% sobre base)`}
+              ? `Já embutido no preço exibido na vitrine · Líquido ChatFi (${CHATFI_COMMISSION_PERCENT_LABEL}): ${formatBRL(breakdown.platformNetFee)} + Pix Asaas: ${formatBRL(breakdown.gatewayFee)}`
+              : `Líquido ChatFi (${CHATFI_COMMISSION_PERCENT_LABEL}): ${formatBRL(breakdown.platformNetFee)} (${breakdown.effectivePlatformRatePct.toFixed(2)}% sobre base)`}
           </p>
         </div>
 

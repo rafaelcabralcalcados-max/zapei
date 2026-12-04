@@ -85,6 +85,7 @@ import {
 } from '../lib/gradeParser';
 import {
   calculateOrderSplit,
+  CHATFI_COMMISSION_PERCENT_LABEL,
   MINIMUM_FEE_THRESHOLD_BRL,
   PIX_MIN_GROSS_BRL,
 } from '../lib/splitCalculator';
@@ -2540,7 +2541,7 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                               <strong className="text-[#0E7A34]">
                                 {formatBRL(pixPreview.buyerChargedTotal)}
                               </strong>{' '}
-                              (5% ChatFi + R$ 1,99 Asaas já inclusos)
+                              ({CHATFI_COMMISSION_PERCENT_LABEL} ChatFi + R$ 1,99 Asaas já inclusos)
                             </div>
                           );
                         })()}

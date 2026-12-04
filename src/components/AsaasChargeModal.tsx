@@ -24,6 +24,7 @@ import {
   type AsaasOrderStatusResult,
   type CreateAsaasChargeResult,
 } from '../lib/asaasService';
+import { CHATFI_COMMISSION_PERCENT_LABEL } from '../lib/splitCalculator';
 import { SplitStepsGuide } from './SplitStepsGuide';
 
 export interface AsaasChargeModalData {
@@ -725,7 +726,8 @@ export const AsaasChargeModal: React.FC<AsaasChargeModalProps> = ({
                 )}
                 <div className="flex items-center justify-between py-2">
                   <span className="text-slate-600">
-                    Taxa ChatFi ({breakdown.minimumRuleApplied ? 'tarifa mínima' : '5%'})
+                    Taxa ChatFi (
+                    {breakdown.minimumRuleApplied ? 'tarifa mínima' : CHATFI_COMMISSION_PERCENT_LABEL})
                   </span>
                   <span className="font-mono font-bold text-slate-900 tabular-nums">
                     {formatBRL(breakdown.platformGrossFee)}
