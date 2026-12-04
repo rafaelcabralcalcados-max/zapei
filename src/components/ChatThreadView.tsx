@@ -918,7 +918,7 @@ const RealAudioBubble: React.FC<{
                 }`}
               >
                 <CheckCheck className="h-3 w-3 shrink-0" />
-                <span>Ouvido</span>
+                <span>Visto</span>
               </span>
             ) : !isMine ? (
               <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#0E7A34]">
