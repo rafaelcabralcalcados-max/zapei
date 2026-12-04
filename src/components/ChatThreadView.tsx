@@ -1209,28 +1209,13 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   const messagesContentRef = useRef<HTMLDivElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const activePrintCleanupRef = useRef<(() => void) | null>(null);
-  const isNearBottomRef = useRef<boolean>(true);
-  const programmaticScrollUntilRef = useRef<number>(0);
-  const hasPositionedNonEmptyRef = useRef<boolean>(false);
   const chatOpenedAtRef = useRef<number>(Date.now());
-  const userManuallyScrolledRef = useRef<boolean>(false);
-  const touchStartYRef = useRef<number | null>(null);
-  const isUserTouchingRef = useRef<boolean>(false);
-  const lastScrollTopRef = useRef<number>(0);
   const lastScrollHeightRef = useRef<number>(0);
   const lastChatKeyRef = useRef<string | null>(null);
   const prevMessageCountRef = useRef<number>(0);
   const prevLastMsgIdRef = useRef<string | null>(null);
-  const prevFirstMsgIdRef = useRef<string | null>(null);
-  const pendingPrependRef = useRef<{
-    prevScrollHeight: number;
-    prevScrollTop: number;
-    prevFirstId: string | null;
-  } | null>(null);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [pendingNewMessagesCount, setPendingNewMessagesCount] = useState(0);
-  const [initialScrollReady, setInitialScrollReady] = useState(false);
-  const initialScrollReadyRef = useRef<boolean>(false);
 
   const activeChatId = useMemo(
     () => (groupInfo ? groupInfo.group.groupId : getDeterministicChatId(myUid, peer.uid)),
@@ -1412,142 +1397,51 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     return () => window.removeEventListener('focus', handleFocusBack);
   }, [nativeVideoCaptureActive]);
 
-  const snapToBottomImmediate = useCallback(() => {
+  // The messages scroll container uses CSS `flex-col-reverse`, so `scrollTop === 0` IS the bottom
+  // of the conversation natively. Opening a chat, loading images/order cards, or prepending older
+  // messages at the top all expand upward off-screen without ever moving the visible messages.
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
     const container = messagesContainerRef.current;
-    isNearBottomRef.current = true;
-    programmaticScrollUntilRef.current = Date.now() + 250;
     setShowScrollToBottom(false);
     setPendingNewMessagesCount(0);
-    if (container) {
-      const targetTop = Math.max(0, container.scrollHeight - container.clientHeight);
-      container.scrollTop = targetTop;
-      lastScrollTopRef.current = container.scrollTop;
+    if (!container) return;
+    if (Math.abs(container.scrollTop) <= 2) {
       lastScrollHeightRef.current = container.scrollHeight;
+      return;
     }
-  }, []);
-
-  const scrollToBottom = useCallback(
-    (behavior: ScrollBehavior = 'smooth') => {
-      userManuallyScrolledRef.current = false;
-      if (behavior === 'auto') {
-        snapToBottomImmediate();
-        return;
-      }
-      const container = messagesContainerRef.current;
-      isNearBottomRef.current = true;
-      programmaticScrollUntilRef.current = Date.now() + 700;
-      setShowScrollToBottom(false);
-      setPendingNewMessagesCount(0);
-      if (container) {
-        const targetTop = Math.max(0, container.scrollHeight - container.clientHeight);
-        lastScrollHeightRef.current = container.scrollHeight;
-        container.scrollTo({
-          top: targetTop,
-          behavior: 'smooth',
-        });
-      }
-    },
-    [snapToBottomImmediate]
-  );
-
-  const handleMessagesWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
-    if (e.deltaY < 0) {
-      programmaticScrollUntilRef.current = 0;
-      userManuallyScrolledRef.current = true;
-      isNearBottomRef.current = false;
+    if (behavior === 'auto') {
+      container.scrollTop = 0;
+    } else {
+      container.scrollTo({
+        top: 0,
+        behavior: 'smooth',
+      });
     }
-  }, []);
-
-  const handleMessagesTouchStart = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
-    isUserTouchingRef.current = true;
-    if (e.touches.length > 0) {
-      touchStartYRef.current = e.touches[0].clientY;
-    }
-  }, []);
-
-  const handleMessagesTouchMove = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
-    if (touchStartYRef.current === null || e.touches.length === 0) return;
-    const currentY = e.touches[0].clientY;
-    // Dragging finger downward scrolls the chat upward to read older messages.
-    if (currentY - touchStartYRef.current > 6) {
-      programmaticScrollUntilRef.current = 0;
-      userManuallyScrolledRef.current = true;
-      isNearBottomRef.current = false;
-      setShowScrollToBottom(true);
-    }
-  }, []);
-
-  const handleMessagesTouchEnd = useCallback(() => {
-    isUserTouchingRef.current = false;
-    touchStartYRef.current = null;
+    lastScrollHeightRef.current = container.scrollHeight;
   }, []);
 
   const triggerLoadOlderMessages = useCallback(() => {
     if (!hasOlderMessages || loadingOlderMessages || !onLoadOlderMessages) return;
-    const container = messagesContainerRef.current;
-    const firstId = renderedMessagesRef.current.length > 0 ? renderedMessagesRef.current[0].id : null;
-    if (container && !pendingPrependRef.current) {
-      pendingPrependRef.current = {
-        prevScrollHeight: container.scrollHeight,
-        prevScrollTop: container.scrollTop,
-        prevFirstId: firstId,
-      };
-    }
     void onLoadOlderMessages();
   }, [hasOlderMessages, loadingOlderMessages, onLoadOlderMessages]);
 
-  // Read-only scroll observer: NEVER mutates scrollTop or auto-loads older pages inside onScroll
-  // so opening or reading a conversation never bounces up and down by itself.
+  // Read-only scroll observer: in flex-col-reverse, scrollTop === 0 is bottom and negative is up.
   const handleMessagesScroll = useCallback(() => {
     const el = messagesContainerRef.current;
     if (!el) return;
-    const currentTop = el.scrollTop;
-    const prevTop = lastScrollTopRef.current;
-    const currentHeight = el.scrollHeight;
-    lastScrollTopRef.current = currentTop;
-    lastScrollHeightRef.current = currentHeight;
-
-    const distanceFromBottom = currentHeight - currentTop - el.clientHeight;
-    const nearBottom = distanceFromBottom <= 32;
-    const scrolledUp = currentTop < prevTop - 1;
-
-    if (nearBottom && !scrolledUp && !pendingPrependRef.current) {
-      programmaticScrollUntilRef.current = 0;
-      isNearBottomRef.current = true;
-      userManuallyScrolledRef.current = false;
+    lastScrollHeightRef.current = el.scrollHeight;
+    const distanceFromBottom = Math.abs(el.scrollTop);
+    if (distanceFromBottom <= 48) {
       setShowScrollToBottom(false);
       setPendingNewMessagesCount(0);
-      return;
-    }
-
-    if (Date.now() < programmaticScrollUntilRef.current && !scrolledUp && !isUserTouchingRef.current) {
-      return;
-    }
-
-    if (scrolledUp || distanceFromBottom > 32) {
-      userManuallyScrolledRef.current = true;
-      isNearBottomRef.current = false;
+    } else {
       setShowScrollToBottom(true);
     }
   }, []);
 
-  // Safety timeout: never keep messages hidden for more than 800ms even on very slow connections
-  useEffect(() => {
-    if (initialScrollReady) return undefined;
-    const timer = window.setTimeout(() => {
-      if (!userManuallyScrolledRef.current && !hasPositionedNonEmptyRef.current) {
-        snapToBottomImmediate();
-      }
-      initialScrollReadyRef.current = true;
-      setInitialScrollReady(true);
-    }, 800);
-    return () => window.clearTimeout(timer);
-  }, [initialScrollReady, activeChatId, snapToBottomImmediate]);
-
   useLayoutEffect(() => {
     const container = messagesContainerRef.current;
     const count = renderedMessages.length;
-    const firstMsgId = count > 0 ? renderedMessages[0].id : null;
     const lastMsg = count > 0 ? renderedMessages[count - 1] : null;
     const lastMsgId = lastMsg ? lastMsg.id : null;
     const chatChanged = lastChatKeyRef.current !== activeChatId;
@@ -1557,99 +1451,29 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       chatOpenedAtRef.current = Date.now();
       prevMessageCountRef.current = count;
       prevLastMsgIdRef.current = lastMsgId;
-      prevFirstMsgIdRef.current = firstMsgId;
-      pendingPrependRef.current = null;
-      hasPositionedNonEmptyRef.current = !isLoadingInitialMessages && count > 0;
-      userManuallyScrolledRef.current = false;
-      isNearBottomRef.current = true;
-      programmaticScrollUntilRef.current = 0;
       setShowScrollToBottom(false);
       setPendingNewMessagesCount(0);
-
-      if (isLoadingInitialMessages) {
-        initialScrollReadyRef.current = false;
-        setInitialScrollReady(false);
-        return undefined;
+      if (container) {
+        if (container.scrollTop !== 0) {
+          container.scrollTop = 0;
+        }
+        lastScrollHeightRef.current = container.scrollHeight;
       }
-
-      // Position ONCE synchronously before paint so the chat opens already at the bottom
-      // with zero visible scrolling or bouncing afterwards.
-      snapToBottomImmediate();
-      initialScrollReadyRef.current = true;
-      setInitialScrollReady(true);
-      return undefined;
-    }
-
-    if (isLoadingInitialMessages) {
-      prevMessageCountRef.current = count;
-      prevLastMsgIdRef.current = lastMsgId;
-      prevFirstMsgIdRef.current = firstMsgId;
       return undefined;
     }
 
     const prevCount = prevMessageCountRef.current;
     const prevLastId = prevLastMsgIdRef.current;
-    const prevFirstId = prevFirstMsgIdRef.current;
+    const isNewBottomMessage =
+      prevLastId !== null && lastMsgId !== null && lastMsgId !== prevLastId;
 
-    // First reveal after initial cloud/local hydration finishes: snap ONCE synchronously and reveal.
-    if (!initialScrollReadyRef.current || (!hasPositionedNonEmptyRef.current && count > 0)) {
-      if (count > 0) {
-        hasPositionedNonEmptyRef.current = true;
-      }
-      if (!userManuallyScrolledRef.current && !isUserTouchingRef.current) {
-        snapToBottomImmediate();
-      } else if (container) {
-        lastScrollTopRef.current = container.scrollTop;
-        lastScrollHeightRef.current = container.scrollHeight;
-      }
-      prevMessageCountRef.current = count;
-      prevLastMsgIdRef.current = lastMsgId;
-      prevFirstMsgIdRef.current = firstMsgId;
-      initialScrollReadyRef.current = true;
-      setInitialScrollReady(true);
-      return undefined;
-    }
-
-    // Older messages prepended at the top (via "Carregar mensagens anteriores" OR async IndexedDB merge):
-    // compensate scrollTop synchronously before paint so visible messages stay locked in place (zero jump!).
-    const olderPrepended =
-      count > prevCount &&
-      lastMsgId !== null &&
-      lastMsgId === prevLastId &&
-      (Boolean(pendingPrependRef.current) ||
-        (prevFirstId !== null && firstMsgId !== null && firstMsgId !== prevFirstId));
-
-    if (olderPrepended) {
-      if (container) {
-        const baseHeight = pendingPrependRef.current
-          ? pendingPrependRef.current.prevScrollHeight
-          : lastScrollHeightRef.current;
-        const baseTop = pendingPrependRef.current
-          ? pendingPrependRef.current.prevScrollTop
-          : container.scrollTop;
-        const heightDelta = container.scrollHeight - baseHeight;
-        if (heightDelta > 0) {
-          container.scrollTop = baseTop + heightDelta;
-        }
-        lastScrollTopRef.current = container.scrollTop;
-        lastScrollHeightRef.current = container.scrollHeight;
-      }
-      pendingPrependRef.current = null;
-      prevMessageCountRef.current = count;
-      prevLastMsgIdRef.current = lastMsgId;
-      prevFirstMsgIdRef.current = firstMsgId;
-      return undefined;
-    }
-
-    const isNewBottomMessage = lastMsgId !== null && lastMsgId !== prevLastId;
     prevMessageCountRef.current = count;
     prevLastMsgIdRef.current = lastMsgId;
-    prevFirstMsgIdRef.current = firstMsgId;
+
+    if (!container) return undefined;
 
     if (!isNewBottomMessage) {
-      if (container) {
-        lastScrollHeightRef.current = container.scrollHeight;
-      }
+      lastScrollHeightRef.current = container.scrollHeight;
       return undefined;
     }
 
@@ -1658,36 +1482,32 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       (lastMsg?.createdAtMs || 0) >= chatOpenedAtRef.current - 5000;
 
     if (sentByMeNow) {
-      scrollToBottom('smooth');
-      return undefined;
-    }
-
-    if (isNearBottomRef.current && !userManuallyScrolledRef.current && !isUserTouchingRef.current) {
-      if (Date.now() - chatOpenedAtRef.current < 1500) {
-        snapToBottomImmediate();
-      } else {
+      if (Math.abs(container.scrollTop) > 4) {
         scrollToBottom('smooth');
+      } else {
+        lastScrollHeightRef.current = container.scrollHeight;
       }
       return undefined;
     }
 
-    // User is reading older messages: never scroll away; only update the unread badge.
-    const addedMessages =
-      count > prevCount ? renderedMessages.slice(prevCount) : lastMsg ? [lastMsg] : [];
-    const incomingAddedCount = addedMessages.filter((m) => m.senderId !== myUid).length;
-    if (incomingAddedCount > 0) {
-      setPendingNewMessagesCount((prev) => prev + incomingAddedCount);
+    // If user is scrolled up reading older messages, compensate scrollTop when a new message
+    // appends at the bottom so their reading position stays locked in place.
+    if (Math.abs(container.scrollTop) > 48) {
+      const heightDelta = container.scrollHeight - lastScrollHeightRef.current;
+      if (heightDelta > 0) {
+        container.scrollTop = container.scrollTop - heightDelta;
+      }
+      const addedMessages =
+        count > prevCount ? renderedMessages.slice(prevCount) : lastMsg ? [lastMsg] : [];
+      const incomingAddedCount = addedMessages.filter((m) => m.senderId !== myUid).length;
+      if (incomingAddedCount > 0) {
+        setPendingNewMessagesCount((prev) => prev + incomingAddedCount);
+      }
+      setShowScrollToBottom(true);
     }
-    setShowScrollToBottom(true);
+    lastScrollHeightRef.current = container.scrollHeight;
     return undefined;
-  }, [
-    renderedMessages,
-    activeChatId,
-    isLoadingInitialMessages,
-    myUid,
-    snapToBottomImmediate,
-    scrollToBottom,
-  ]);
+  }, [renderedMessages, activeChatId, myUid, scrollToBottom]);
 
   useEffect(() => {
     setReplyingTo(null);
@@ -2733,9 +2553,6 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       }
     }
     if (!matchedMsg) return;
-    programmaticScrollUntilRef.current = 0;
-    userManuallyScrolledRef.current = true;
-    isNearBottomRef.current = false;
     if (typeof document !== 'undefined') {
       const escaped =
         typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
@@ -4543,16 +4360,11 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
         <div
           ref={messagesContainerRef}
           onScroll={handleMessagesScroll}
-          onWheel={handleMessagesWheel}
-          onTouchStart={handleMessagesTouchStart}
-          onTouchMove={handleMessagesTouchMove}
-          onTouchEnd={handleMessagesTouchEnd}
-          onTouchCancel={handleMessagesTouchEnd}
-          className="chatfi-chat-wallpaper flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2.5 py-3.5 sm:px-5 [overflow-anchor:none]"
+          className="chatfi-chat-wallpaper flex flex-1 min-h-0 flex-col-reverse overflow-y-auto overflow-x-hidden px-2.5 sm:px-5 [overflow-anchor:none]"
         >
           <div
             ref={messagesContentRef}
-            className={`space-y-2.5 ${initialScrollReady ? 'opacity-100' : 'opacity-0'}`}
+            className="flex min-h-full w-full shrink-0 flex-col justify-start space-y-2.5 py-3.5"
           >
             {hasOlderMessages && onLoadOlderMessages && (
               <div className="flex justify-center pb-1 pt-0.5">
@@ -4576,17 +4388,24 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
               </div>
             )}
             {renderedMessages.length === 0 ? (
-          <div className="mx-auto mt-10 max-w-sm rounded-2xl border border-emerald-900/10 bg-white/92 p-5 text-center shadow-sm backdrop-blur-xs">
-            <p className="text-sm font-semibold text-slate-800">
-              {groupInfo ? `Grupo "${groupInfo.group.name}"` : `Conversa iniciada com ${peer.name}`}
-            </p>
-            <p className="mt-1 text-xs text-slate-500">
-              {groupInfo
-                ? 'Envie mensagens, áudios, fotos, documentos ou crie uma enquete leve para os participantes.'
-                : 'Envie texto, áudio, fotos da câmera ou galeria, ou inicie uma ligação de voz ou vídeo em tela cheia.'}
-            </p>
-          </div>
-        ) : (
+              isLoadingInitialMessages ? (
+                <div className="mx-auto my-auto flex items-center gap-2 rounded-full border border-emerald-900/10 bg-white/90 px-4 py-2 text-xs font-medium text-slate-600 shadow-xs">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0E7A34]" />
+                  <span>Carregando conversa...</span>
+                </div>
+              ) : (
+                <div className="mx-auto mt-10 max-w-sm rounded-2xl border border-emerald-900/10 bg-white/92 p-5 text-center shadow-sm backdrop-blur-xs">
+                  <p className="text-sm font-semibold text-slate-800">
+                    {groupInfo ? `Grupo "${groupInfo.group.name}"` : `Conversa iniciada com ${peer.name}`}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    {groupInfo
+                      ? 'Envie mensagens, áudios, fotos, documentos ou crie uma enquete leve para os participantes.'
+                      : 'Envie texto, áudio, fotos da câmera ou galeria, ou inicie uma ligação de voz ou vídeo em tela cheia.'}
+                  </p>
+                </div>
+              )
+            ) : (
           renderedMessages.map((msg, msgIdx) => {
             const isMine = msg.senderId === myUid;
             const parsedQuote = parseQuotedMessage(msg.text || '');
