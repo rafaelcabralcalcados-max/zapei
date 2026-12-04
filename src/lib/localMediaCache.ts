@@ -60,8 +60,52 @@ const STORE_NAME = 'media_items';
 const MANUALLY_DELETED_LS_KEY = 'zapei_manually_deleted_media_v1';
 const MAX_DELETED_TRACKED = 2000;
 
-const objectUrlMap = new Map<string, string>();
+interface CachedObjectUrlEntry {
+  url: string;
+  mimeType: string;
+}
+
+const objectUrlMap = new Map<string, CachedObjectUrlEntry>();
 const changeListeners = new Set<() => void>();
+
+export async function sniffAudioBlobMimeType(blob: Blob, fallbackMime?: string): Promise<string> {
+  try {
+    const headerBuf = await blob.slice(0, 16).arrayBuffer();
+    const b = new Uint8Array(headerBuf);
+    if (b.length >= 8) {
+      // ISO BMFF / MP4 / M4A ("ftyp" at offset 4) — iPhone/iOS Safari voice recordings
+      if (b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) {
+        return 'audio/mp4';
+      }
+      // EBML / WebM / Matroska — Android & Desktop Chrome voice recordings
+      if (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3) {
+        return 'audio/webm';
+      }
+      // Ogg ("OggS")
+      if (b[0] === 0x4f && b[1] === 0x67 && b[2] === 0x67 && b[3] === 0x53) {
+        return 'audio/ogg';
+      }
+      // WAV ("RIFF")
+      if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46) {
+        return 'audio/wav';
+      }
+      // MP3 ("ID3" or sync frame 0xFF 0xE0)
+      if (
+        (b[0] === 0x49 && b[1] === 0x44 && b[2] === 0x33) ||
+        (b[0] === 0xff && (b[1] & 0xe0) === 0xe0)
+      ) {
+        return 'audio/mpeg';
+      }
+    }
+  } catch {
+    // Ignore header sniff errors
+  }
+  const cleanFallback =
+    fallbackMime && fallbackMime !== 'application/octet-stream' ? fallbackMime : '';
+  if (cleanFallback) return cleanFallback;
+  if (blob.type && blob.type !== 'application/octet-stream') return blob.type;
+  return 'audio/webm';
+}
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 
@@ -148,7 +192,7 @@ export function isMediaManuallyDeletedLocally(messageId: string): boolean {
   return readManuallyDeletedSet().has(messageId);
 }
 
-const MAX_CACHED_OBJECT_URLS = 80;
+const MAX_CACHED_OBJECT_URLS = 400;
 
 /**
  * Returns a cached Object URL for instant zero-network rendering in <img>, <audio>, or <video>.
@@ -160,34 +204,47 @@ export function getOrCreateMediaObjectUrl(
   blob: Blob,
   preferredMimeType?: string
 ): string {
+  const cleanPreferred =
+    preferredMimeType && preferredMimeType !== 'application/octet-stream'
+      ? preferredMimeType
+      : '';
+  const cleanBlobType =
+    blob.type && blob.type !== 'application/octet-stream' ? blob.type : '';
+  // Always honor an explicit/sniffed preferredMimeType over a potentially stale blob.type
+  const effectiveType = cleanPreferred || cleanBlobType || '';
+
   const existing = objectUrlMap.get(messageId);
   if (existing) {
-    // Refresh recency in Map insertion order
+    if (!effectiveType || existing.mimeType === effectiveType) {
+      // Refresh recency in Map insertion order
+      objectUrlMap.delete(messageId);
+      objectUrlMap.set(messageId, existing);
+      return existing.url;
+    }
+    // MIME type was corrected (e.g., iPhone MP4 previously tagged as audio/webm): replace stale URL
     objectUrlMap.delete(messageId);
-    objectUrlMap.set(messageId, existing);
-    return existing;
+    try {
+      URL.revokeObjectURL(existing.url);
+    } catch {
+      // Ignore revoke error
+    }
   }
-  const effectiveType =
-    blob.type && blob.type !== 'application/octet-stream'
-      ? blob.type
-      : preferredMimeType && preferredMimeType !== 'application/octet-stream'
-        ? preferredMimeType
-        : '';
+
   const typedBlob =
     effectiveType && blob.type !== effectiveType
       ? new Blob([blob], { type: effectiveType })
       : blob;
   const created = URL.createObjectURL(typedBlob);
-  objectUrlMap.set(messageId, created);
+  objectUrlMap.set(messageId, { url: created, mimeType: effectiveType });
 
   while (objectUrlMap.size > MAX_CACHED_OBJECT_URLS) {
     const oldestKey = objectUrlMap.keys().next().value as string | undefined;
     if (!oldestKey || oldestKey === messageId) break;
-    const oldestUrl = objectUrlMap.get(oldestKey);
+    const oldestEntry = objectUrlMap.get(oldestKey);
     objectUrlMap.delete(oldestKey);
-    if (oldestUrl) {
+    if (oldestEntry?.url) {
       try {
-        URL.revokeObjectURL(oldestUrl);
+        URL.revokeObjectURL(oldestEntry.url);
       } catch {
         // ignore revoke errors
       }
@@ -206,10 +263,14 @@ export async function saveLocalMedia(record: LocalMediaRecord): Promise<string> 
       : record.mediaType === 'video'
         ? 'video/mp4'
         : 'image/jpeg';
-  const resolvedMime =
+  const declaredMime =
     (record.mimeType && record.mimeType !== 'application/octet-stream' ? record.mimeType : '') ||
     (record.blob.type && record.blob.type !== 'application/octet-stream' ? record.blob.type : '') ||
     fallbackMime;
+  const resolvedMime =
+    record.mediaType === 'audio'
+      ? await sniffAudioBlobMimeType(record.blob, declaredMime)
+      : declaredMime;
   const typedBlob =
     record.blob.type === resolvedMime ? record.blob : new Blob([record.blob], { type: resolvedMime });
 
@@ -313,9 +374,13 @@ export async function getLocalMediaObjectUrlsForChat(
           : item.mediaType === 'video'
             ? 'video/mp4'
             : 'image/jpeg';
+      const resolvedMime =
+        item.mediaType === 'audio'
+          ? await sniffAudioBlobMimeType(item.blob, item.mimeType || fallbackMime)
+          : item.mimeType || fallbackMime;
       result.set(item.messageId, {
-        url: getOrCreateMediaObjectUrl(item.messageId, item.blob, item.mimeType || fallbackMime),
-        record: item,
+        url: getOrCreateMediaObjectUrl(item.messageId, item.blob, resolvedMime),
+        record: resolvedMime === item.mimeType ? item : { ...item, mimeType: resolvedMime },
       });
     }
   }
@@ -460,9 +525,9 @@ export async function deleteLocalMediaItems(messageIds: string[]): Promise<numbe
   const deletedSet = readManuallyDeletedSet();
   for (const id of messageIds) {
     deletedSet.add(id);
-    const url = objectUrlMap.get(id);
-    if (url) {
-      URL.revokeObjectURL(url);
+    const entry = objectUrlMap.get(id);
+    if (entry?.url) {
+      URL.revokeObjectURL(entry.url);
       objectUrlMap.delete(id);
     }
   }

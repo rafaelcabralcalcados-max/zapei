@@ -760,8 +760,8 @@ const RealAudioBubble: React.FC<{
         : duration || '0:00';
 
   return (
-    <div className="flex min-w-[244px] sm:min-w-[272px] items-center gap-2.5 py-0.5 select-none">
-      {/* Unmistakable WhatsApp-style Play / Pause button (clickable on PC & mobile) */}
+    <div className="flex w-full min-w-[205px] max-w-full items-center gap-2 py-0.5 select-none">
+      {/* Prominent sender avatar photo (always visible on mobile & PC) + mic badge */}
       <button
         type="button"
         onClick={(e) => {
@@ -769,7 +769,60 @@ const RealAudioBubble: React.FC<{
           onTogglePlay();
         }}
         disabled={!mediaUrl}
-        className={`flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full shadow-xs transition active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 ${
+        className={`relative flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full shadow-xs transition active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 ${
+          isMine
+            ? isListened
+              ? 'ring-2 ring-sky-200/85'
+              : 'ring-2 ring-white/45'
+            : isListened
+              ? 'ring-2 ring-[#0284C7]'
+              : 'ring-2 ring-[#0E7A34]/75'
+        }`}
+        title={isPlaying ? 'Pausar áudio' : 'Reproduzir áudio'}
+        aria-label={isPlaying ? 'Pausar áudio' : 'Reproduzir áudio'}
+      >
+        {senderAvatarUrl ? (
+          <img
+            src={senderAvatarUrl}
+            alt={senderName}
+            className="h-full w-full rounded-full object-cover"
+          />
+        ) : (
+          <span
+            className="flex h-full w-full items-center justify-center rounded-full text-xs font-bold text-white"
+            style={{
+              backgroundColor:
+                senderAvatarBg || (isListened ? '#0284C7' : '#0E7A34'),
+            }}
+          >
+            {senderInitials || senderName.slice(0, 2).toUpperCase()}
+          </span>
+        )}
+        <span
+          aria-hidden="true"
+          className={`absolute -bottom-0.5 -right-0.5 flex h-4.5 w-4.5 items-center justify-center rounded-full text-white ring-2 ${
+            isMine
+              ? isListened
+                ? 'bg-[#0284C7] ring-[#0B632A]'
+                : 'bg-[#16A34A] ring-[#0B632A]'
+              : isListened
+                ? 'bg-[#0284C7] ring-sky-50'
+                : 'bg-[#0E7A34] ring-white'
+          }`}
+        >
+          <Mic className="h-2.5 w-2.5" />
+        </span>
+      </button>
+
+      {/* Crisp Play / Pause control right beside the person's photo */}
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onTogglePlay();
+        }}
+        disabled={!mediaUrl}
+        className={`flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full shadow-xs transition active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 ${
           isMine
             ? 'bg-white text-[#0E7A34] hover:bg-emerald-50'
             : isListened
@@ -780,9 +833,9 @@ const RealAudioBubble: React.FC<{
         aria-label={isPlaying ? 'Pausar áudio' : 'Reproduzir áudio'}
       >
         {isPlaying ? (
-          <Pause className="h-4 w-4 fill-current" />
+          <Pause className="h-3.5 w-3.5 fill-current" />
         ) : (
-          <Play className="h-4 w-4 fill-current ml-0.5" />
+          <Play className="h-3.5 w-3.5 fill-current ml-0.5" />
         )}
       </button>
 
@@ -849,7 +902,7 @@ const RealAudioBubble: React.FC<{
             style={{ left: `${progressPct}%` }}
           />
         </div>
-        <div className="flex items-center justify-between gap-2 text-[11px] opacity-95">
+        <div className="flex items-center justify-between gap-1.5 text-[11px] opacity-95">
           <div className="flex min-w-0 items-center gap-1.5">
             <span
               className={`font-mono tabular-nums ${
@@ -876,8 +929,11 @@ const RealAudioBubble: React.FC<{
           </div>
           <button
             type="button"
-            onClick={onCycleSpeed}
-            className={`cursor-pointer rounded-full px-2 py-0.5 font-mono text-[10px] font-bold transition ${
+            onClick={(e) => {
+              e.stopPropagation();
+              onCycleSpeed();
+            }}
+            className={`shrink-0 cursor-pointer rounded-full px-2 py-0.5 font-mono text-[10px] font-bold transition ${
               isMine
                 ? 'bg-white/20 text-white hover:bg-white/30'
                 : isListened
@@ -890,58 +946,6 @@ const RealAudioBubble: React.FC<{
           </button>
         </div>
       </div>
-
-      {/* Compact sender avatar + mic badge (WhatsApp-style on the right) */}
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          onTogglePlay();
-        }}
-        disabled={!mediaUrl}
-        className={`relative hidden h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full shadow-xs sm:flex ${
-          isMine
-            ? isListened
-              ? 'ring-2 ring-sky-200/85'
-              : 'ring-2 ring-white/40'
-            : isListened
-              ? 'ring-2 ring-[#0284C7]'
-              : 'ring-2 ring-[#0E7A34]/70'
-        }`}
-        aria-label={isPlaying ? 'Pausar áudio' : 'Reproduzir áudio'}
-      >
-        {senderAvatarUrl ? (
-          <img
-            src={senderAvatarUrl}
-            alt={senderName}
-            className="h-full w-full rounded-full object-cover"
-          />
-        ) : (
-          <span
-            className="flex h-full w-full items-center justify-center rounded-full text-[11px] font-bold text-white"
-            style={{
-              backgroundColor:
-                senderAvatarBg || (isListened ? '#0284C7' : '#0E7A34'),
-            }}
-          >
-            {senderInitials || senderName.slice(0, 2).toUpperCase()}
-          </span>
-        )}
-        <span
-          aria-hidden="true"
-          className={`absolute -bottom-0.5 -left-0.5 flex h-4 w-4 items-center justify-center rounded-full text-white ring-2 ${
-            isMine
-              ? isListened
-                ? 'bg-[#0284C7] ring-[#0B632A]'
-                : 'bg-[#16A34A] ring-[#0B632A]'
-              : isListened
-                ? 'bg-[#0284C7] ring-sky-50'
-                : 'bg-[#0E7A34] ring-white'
-          }`}
-        >
-          <Mic className="h-2.5 w-2.5" />
-        </span>
-      </button>
     </div>
   );
 };
@@ -2012,6 +2016,24 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     ) => {
       const currentStatus = resolvedMedia[msg.id]?.status;
       if (currentStatus === 'downloading') return;
+      if (onReadyAction === 'play_audio') {
+        unlockCallAudio();
+        try {
+          const AudioCtxCtor =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+          if (AudioCtxCtor) {
+            if (!voiceFallbackCtxRef.current || voiceFallbackCtxRef.current.state === 'closed') {
+              voiceFallbackCtxRef.current = new AudioCtxCtor();
+            }
+            if (voiceFallbackCtxRef.current.state === 'suspended') {
+              void voiceFallbackCtxRef.current.resume().catch(() => {});
+            }
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
       if (isOffline && !msg.mediaUrl?.startsWith('data:')) {
         setResolvedMedia((prev) => ({
           ...prev,
@@ -2075,10 +2097,23 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     [isOffline, mediaDownloadMode, myUid, notify, peer.name, peer.uid, resolvedMedia]
   );
 
-  // --- SHARED BLESSED VOICE AUDIO ENGINE + SEAMLESS SEQUENTIAL PLAYBACK ---
-  // Reusing a single DOM-mounted <audio> element ensures iOS Safari PWA keeps autoplay permission
-  // alive when automatically advancing to the next voice message (including newly arrived ones).
+  // --- SHARED BLESSED VOICE AUDIO ENGINE + WEB AUDIO FALLBACK + SEQUENTIAL PLAYBACK ---
+  // Reuses a single DOM-mounted <audio> element (keeps iOS Safari PWA autoplay alive) and
+  // transparently falls back to Web Audio API (AudioContext.decodeAudioData) on Desktop/PC
+  // whenever <audio> hits codec, MIME, iframe, or blob-container quirks.
   const sharedVoiceAudioRef = useRef<HTMLAudioElement | null>(null);
+  const voiceFallbackCtxRef = useRef<AudioContext | null>(null);
+  const webAudioActiveRef = useRef<{
+    messageId: string;
+    buffer: AudioBuffer;
+    source: AudioBufferSourceNode;
+    startedAtCtxTime: number;
+    offsetSec: number;
+    speed: 1 | 1.5 | 2;
+    token: number;
+  } | null>(null);
+  const webAudioBufferCacheRef = useRef<Map<string, AudioBuffer>>(new Map());
+  const isSwitchingVoiceTrackRef = useRef(false);
   const voiceEngineKeyRef = useRef(
     `chat_voice_engine_${Math.random().toString(36).slice(2, 8)}`
   );
@@ -2108,6 +2143,61 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   resolvedMediaRef.current = resolvedMedia;
   const handleMarkAudioListenedRef = useRef(handleMarkAudioListened);
   handleMarkAudioListenedRef.current = handleMarkAudioListened;
+
+  const ensureVoiceFallbackAudioContext = useCallback((): AudioContext | null => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const AudioCtxCtor =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtxCtor) return null;
+      if (!voiceFallbackCtxRef.current || voiceFallbackCtxRef.current.state === 'closed') {
+        voiceFallbackCtxRef.current = new AudioCtxCtor();
+      }
+      if (voiceFallbackCtxRef.current.state === 'suspended') {
+        void voiceFallbackCtxRef.current.resume().catch(() => {});
+      }
+      return voiceFallbackCtxRef.current;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const getWebAudioCurrentTime = useCallback((): number => {
+    const active = webAudioActiveRef.current;
+    const ctx = voiceFallbackCtxRef.current;
+    if (!active || !ctx) return 0;
+    const elapsed = Math.max(0, ctx.currentTime - active.startedAtCtxTime) * active.speed;
+    return Math.min(active.buffer.duration, active.offsetSec + elapsed);
+  }, []);
+
+  const stopWebAudioPlayback = useCallback(
+    (savePosition: boolean) => {
+      const active = webAudioActiveRef.current;
+      if (!active) return;
+      webAudioActiveRef.current = null;
+      if (savePosition) {
+        const curSec = (() => {
+          const ctx = voiceFallbackCtxRef.current;
+          if (!ctx) return active.offsetSec;
+          const elapsed = Math.max(0, ctx.currentTime - active.startedAtCtxTime) * active.speed;
+          return Math.min(active.buffer.duration, active.offsetSec + elapsed);
+        })();
+        if (Number.isFinite(curSec) && curSec > 0 && curSec < active.buffer.duration - 0.08) {
+          voicePositionsRef.current.set(active.messageId, curSec);
+          setVoiceSavedPositions((prev) => ({ ...prev, [active.messageId]: curSec }));
+        }
+      }
+      try {
+        active.source.onended = null;
+        active.source.stop();
+        active.source.disconnect();
+      } catch {
+        // Ignore already-stopped source
+      }
+    },
+    []
+  );
 
   const resolveMediaUrlFromSnapshot = (
     msg: ChatMessage,
@@ -2149,9 +2239,11 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   const stopSharedVoicePlayback = useCallback(
     (resetActive = false) => {
       clearVoiceTimers();
+      isSwitchingVoiceTrackRef.current = false;
       pendingAutoPlayRef.current = null;
       voicePendingSeekRef.current = null;
       voicePlayTokenRef.current = 0;
+      stopWebAudioPlayback(!resetActive);
       const el = sharedVoiceAudioRef.current;
       const currentId = activeVoiceIdRef.current;
       if (el) {
@@ -2183,7 +2275,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
         setActiveVoiceTimeSec(0);
       }
     },
-    [clearVoiceTimers]
+    [clearVoiceTimers, stopWebAudioPlayback]
   );
 
   // Register shared voice engine in global exclusive media coordinator
@@ -2197,6 +2289,10 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       if (el && activeChatAudioElement === el) {
         activeChatAudioElement = null;
       }
+      if (voiceFallbackCtxRef.current && voiceFallbackCtxRef.current.state !== 'closed') {
+        void voiceFallbackCtxRef.current.close().catch(() => {});
+        voiceFallbackCtxRef.current = null;
+      }
     };
   }, [stopSharedVoicePlayback]);
 
@@ -2204,18 +2300,36 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   useEffect(() => {
     stopSharedVoicePlayback(true);
     voicePositionsRef.current.clear();
+    webAudioBufferCacheRef.current.clear();
     setVoiceSavedPositions({});
     setVoiceDurationsById({});
   }, [activeChatId, stopSharedVoicePlayback]);
 
-  // Battery-efficient ~8fps progress loop while voice message is playing (pauses automatically when hidden)
+  // Battery-efficient ~10fps progress loop while voice message is playing (supports both <audio> and Web Audio fallback)
   useEffect(() => {
     if (!isVoicePlaying) return undefined;
     const tick = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      const el = sharedVoiceAudioRef.current;
       const id = activeVoiceIdRef.current;
-      if (el && id && !voiceDraggingRef.current) {
+      if (!id || voiceDraggingRef.current) return;
+
+      const webActive = webAudioActiveRef.current;
+      if (webActive && webActive.messageId === id) {
+        const curSec = getWebAudioCurrentTime();
+        const dur = webActive.buffer.duration;
+        if (Number.isFinite(dur) && dur > 0) {
+          setVoiceDurationsById((prev) => (prev[id] === dur ? prev : { ...prev, [id]: dur }));
+        }
+        setActiveVoiceTimeSec(curSec);
+        voicePositionsRef.current.set(id, curSec);
+        if (curSec > 0.15) {
+          handleMarkAudioListenedRef.current(id);
+        }
+        return;
+      }
+
+      const el = sharedVoiceAudioRef.current;
+      if (el) {
         if (Number.isFinite(el.duration) && el.duration > 0) {
           setVoiceDurationsById((prev) =>
             prev[id] === el.duration ? prev : { ...prev, [id]: el.duration }
@@ -2226,7 +2340,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       }
     };
     tick();
-    const timerId = window.setInterval(tick, 120);
+    const timerId = window.setInterval(tick, 100);
     const onVisibility = () => {
       if (document.visibilityState === 'visible') tick();
     };
@@ -2235,120 +2349,247 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       window.clearInterval(timerId);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [isVoicePlaying]);
+  }, [getWebAudioCurrentTime, isVoicePlaying]);
+
+  const startVoiceMessagePlaybackRef = useRef<
+    (
+      messageId: string,
+      srcUrl: string,
+      options?: { fromStart?: boolean; autoScroll?: boolean }
+    ) => void
+  >(() => {});
+
+  const handleVoiceTrackEnded = useCallback(
+    (endedId: string | null) => {
+      clearVoiceTimers();
+      isSwitchingVoiceTrackRef.current = false;
+      stopWebAudioPlayback(false);
+      voicePlayTokenRef.current = 0;
+
+      if (endedId) {
+        handleMarkAudioListenedRef.current(endedId);
+        voicePositionsRef.current.set(endedId, 0);
+        setVoiceSavedPositions((prev) => ({ ...prev, [endedId]: 0 }));
+      }
+
+      // Check for the next sequential voice message from the same sender
+      const currentMsgs = renderedMessagesRef.current;
+      const endedIdx = endedId ? currentMsgs.findIndex((m) => m.id === endedId) : -1;
+      let nextAudioMsg: ChatMessage | null = null;
+      if (endedIdx !== -1) {
+        const endedMsg = currentMsgs[endedIdx];
+        for (let i = endedIdx + 1; i < currentMsgs.length; i += 1) {
+          const candidate = currentMsgs[i];
+          if (candidate.senderId !== endedMsg.senderId) break;
+          if (candidate.type === 'audio') {
+            nextAudioMsg = candidate;
+            break;
+          }
+        }
+      }
+
+      if (nextAudioMsg) {
+        const nextUrl = resolveMediaUrlFromSnapshot(nextAudioMsg, resolvedMediaRef.current);
+        if (nextUrl) {
+          startVoiceMessagePlaybackRef.current(nextAudioMsg.id, nextUrl, {
+            fromStart: true,
+            autoScroll: true,
+          });
+          return;
+        }
+        pendingAutoPlayRef.current = {
+          messageId: nextAudioMsg.id,
+          expiresAt: Date.now() + 10_000,
+        };
+      }
+
+      setIsVoicePlaying(false);
+      setActiveVoiceTimeSec(0);
+      if (sharedVoiceAudioRef.current) {
+        if (activeChatAudioElement === sharedVoiceAudioRef.current) {
+          activeChatAudioElement = null;
+        }
+        try {
+          sharedVoiceAudioRef.current.currentTime = 0;
+        } catch {
+          // Ignore
+        }
+      }
+    },
+    [clearVoiceTimers, stopWebAudioPlayback]
+  );
+
+  const playVoiceViaWebAudioFallback = useCallback(
+    async (
+      messageId: string,
+      srcUrl: string,
+      startSec: number,
+      token: number
+    ): Promise<boolean> => {
+      if (token !== activeChatAudioToken || voicePlayTokenRef.current !== token) {
+        return false;
+      }
+      const ctx = ensureVoiceFallbackAudioContext();
+      if (!ctx) return false;
+      try {
+        if (ctx.state === 'suspended') {
+          await ctx.resume();
+        }
+
+        let audioBuffer = webAudioBufferCacheRef.current.get(messageId) || null;
+        if (!audioBuffer) {
+          let rawArrayBuffer: ArrayBuffer | null = null;
+          const localRec = await getLocalMedia(messageId).catch(() => null);
+          if (localRec?.blob && localRec.blob.size > 0) {
+            rawArrayBuffer = await localRec.blob.arrayBuffer();
+          } else if (srcUrl) {
+            const res = await fetch(srcUrl);
+            if (res.ok) {
+              rawArrayBuffer = await res.arrayBuffer();
+            }
+          }
+          if (!rawArrayBuffer || rawArrayBuffer.byteLength === 0) {
+            return false;
+          }
+          if (token !== activeChatAudioToken || voicePlayTokenRef.current !== token) {
+            return false;
+          }
+          audioBuffer = await ctx.decodeAudioData(rawArrayBuffer.slice(0));
+          if (webAudioBufferCacheRef.current.size >= 12) {
+            const oldestKey = webAudioBufferCacheRef.current.keys().next().value as string | undefined;
+            if (oldestKey) webAudioBufferCacheRef.current.delete(oldestKey);
+          }
+          webAudioBufferCacheRef.current.set(messageId, audioBuffer);
+        }
+
+        if (token !== activeChatAudioToken || voicePlayTokenRef.current !== token) {
+          return false;
+        }
+
+        // Silence native <audio> without resetting activeVoiceId
+        const el = sharedVoiceAudioRef.current;
+        if (el && !el.paused) {
+          isSwitchingVoiceTrackRef.current = true;
+          try {
+            el.pause();
+          } catch {
+            // Ignore
+          }
+          isSwitchingVoiceTrackRef.current = false;
+        }
+
+        stopWebAudioPlayback(false);
+
+        const safeOffset =
+          Number.isFinite(startSec) && startSec > 0 && startSec < audioBuffer.duration - 0.08
+            ? startSec
+            : 0;
+        const speed = voiceSpeedRef.current;
+        const source = ctx.createBufferSource();
+        source.buffer = audioBuffer;
+        source.playbackRate.value = speed;
+        source.connect(ctx.destination);
+
+        const activeEntry = {
+          messageId,
+          buffer: audioBuffer,
+          source,
+          startedAtCtxTime: ctx.currentTime,
+          offsetSec: safeOffset,
+          speed,
+          token,
+        };
+        webAudioActiveRef.current = activeEntry;
+
+        source.onended = () => {
+          if (webAudioActiveRef.current !== activeEntry) return;
+          webAudioActiveRef.current = null;
+          if (token !== activeChatAudioToken || voicePlayTokenRef.current !== token) return;
+          handleVoiceTrackEnded(messageId);
+        };
+
+        source.start(0, safeOffset);
+
+        setVoiceDurationsById((prev) =>
+          prev[messageId] === audioBuffer.duration
+            ? prev
+            : { ...prev, [messageId]: audioBuffer.duration }
+        );
+        setActiveVoiceId(messageId);
+        setActiveVoiceTimeSec(safeOffset);
+        voicePositionsRef.current.set(messageId, safeOffset);
+        setIsVoicePlaying(true);
+        handleMarkAudioListenedRef.current(messageId);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [ensureVoiceFallbackAudioContext, handleVoiceTrackEnded, stopWebAudioPlayback]
+  );
 
   const reloadAndPlayVoiceOnce = useCallback(
-    (el: HTMLAudioElement, resumeSec: number, token: number) => {
+    (el: HTMLAudioElement, resumeSec: number, token: number, fallbackUrl: string) => {
       if (voiceRetriedOnceRef.current) return;
       if (token !== activeChatAudioToken || activeChatAudioElement !== el) return;
       voiceRetriedOnceRef.current = true;
       clearVoiceTimers();
 
-      const attemptResume = () => {
-        cleanupListeners();
-        if (
-          token !== activeChatAudioToken ||
-          voicePlayTokenRef.current !== token ||
-          activeChatAudioElement !== el
-        ) {
-          return;
-        }
-        try {
-          el.muted = false;
-          el.volume = 1;
-          el.playbackRate = voiceSpeedRef.current;
-          if (resumeSec > 0.05 && Number.isFinite(el.duration) && resumeSec < el.duration) {
-            el.currentTime = resumeSec;
-          } else {
-            el.currentTime = 0;
-          }
-        } catch {
-          // Ignore seek errors before seekable range is ready
-        }
-        void el.play().catch(() => {
-          if (voicePlayTokenRef.current === token) {
-            setIsVoicePlaying(false);
-          }
-        });
-      };
+      const msgId = activeVoiceIdRef.current;
+      if (!msgId) return;
 
-      const cleanupListeners = () => {
-        el.removeEventListener('canplay', attemptResume);
-        el.removeEventListener('loadeddata', attemptResume);
-        if (voiceRetryTimerRef.current !== null) {
-          window.clearTimeout(voiceRetryTimerRef.current);
-          voiceRetryTimerRef.current = null;
-        }
-        voiceRetryCleanupRef.current = null;
-      };
+      void (async () => {
+        // 1) Try Web Audio API decodeAudioData first — bypasses all Desktop Chrome <audio> MIME/container quirks
+        const webAudioOk = await playVoiceViaWebAudioFallback(msgId, fallbackUrl, resumeSec, token);
+        if (webAudioOk) return;
+        if (token !== activeChatAudioToken || voicePlayTokenRef.current !== token) return;
 
-      const attemptFreshLocalRecovery = async (el: HTMLAudioElement, resumeSec: number, token: number) => {
-        const msgId = activeVoiceIdRef.current;
-        if (!msgId) return false;
+        // 2) Fallback: rebuild fresh sniffed Blob URL from IndexedDB and retry native <audio>
         try {
           const localRec = await getLocalMedia(msgId);
-          if (!localRec?.blob || localRec.blob.size === 0) return false;
-          if (token !== activeChatAudioToken || activeChatAudioElement !== el) return false;
-          const sniffedMime = await detectAudioMimeFromBlob(localRec.blob, localRec.mimeType);
-          const retypedBlob =
-            localRec.blob.type === sniffedMime
-              ? localRec.blob
-              : new Blob([localRec.blob], { type: sniffedMime });
-          const freshUrl = URL.createObjectURL(retypedBlob);
-          setResolvedMedia((prev) => ({
-            ...prev,
-            [msgId]: {
-              status: 'ready',
-              url: freshUrl,
-              sizeBytes: localRec.sizeBytes || retypedBlob.size,
-              mimeType: sniffedMime,
-            },
-          }));
-          el.src = freshUrl;
-          el.muted = false;
-          el.volume = 1;
-          el.playbackRate = voiceSpeedRef.current;
-          el.load();
-          if (resumeSec > 0.05) {
-            voicePendingSeekRef.current = resumeSec;
-          }
-          await el.play();
-          return true;
-        } catch {
-          return false;
-        }
-      };
-
-      voiceRetryCleanupRef.current = cleanupListeners;
-      el.addEventListener('canplay', attemptResume, { once: true });
-      el.addEventListener('loadeddata', attemptResume, { once: true });
-      try {
-        el.load();
-      } catch {
-        // Ignore
-      }
-      voiceRetryTimerRef.current = window.setTimeout(() => {
-        if (
-          token !== activeChatAudioToken ||
-          voicePlayTokenRef.current !== token ||
-          activeChatAudioElement !== el
-        ) {
-          return;
-        }
-        if (el.readyState >= 2 && el.paused) {
-          attemptResume();
-        } else if (el.error || el.readyState === 0) {
-          cleanupListeners();
-          void attemptFreshLocalRecovery(el, resumeSec, token).then((ok) => {
-            if (!ok && voicePlayTokenRef.current === token) {
-              setIsVoicePlaying(false);
-              notify('Não foi possível reproduzir este áudio neste navegador.');
+          if (localRec?.blob && localRec.blob.size > 0) {
+            if (token !== activeChatAudioToken || activeChatAudioElement !== el) return;
+            const sniffedMime = await detectAudioMimeFromBlob(localRec.blob, localRec.mimeType);
+            const retypedBlob =
+              localRec.blob.type === sniffedMime
+                ? localRec.blob
+                : new Blob([localRec.blob], { type: sniffedMime });
+            const freshUrl = URL.createObjectURL(retypedBlob);
+            setResolvedMedia((prev) => ({
+              ...prev,
+              [msgId]: {
+                status: 'ready',
+                url: freshUrl,
+                sizeBytes: localRec.sizeBytes || retypedBlob.size,
+                mimeType: sniffedMime,
+              },
+            }));
+            isSwitchingVoiceTrackRef.current = true;
+            el.src = freshUrl;
+            el.muted = false;
+            el.volume = 1;
+            el.playbackRate = voiceSpeedRef.current;
+            el.load();
+            if (resumeSec > 0.05) {
+              voicePendingSeekRef.current = resumeSec;
             }
-          });
+            await el.play();
+            isSwitchingVoiceTrackRef.current = false;
+            setIsVoicePlaying(true);
+            handleMarkAudioListenedRef.current(msgId);
+            return;
+          }
+        } catch {
+          isSwitchingVoiceTrackRef.current = false;
         }
-      }, 320);
+
+        if (voicePlayTokenRef.current === token) {
+          setIsVoicePlaying(false);
+          notify('Não foi possível reproduzir este áudio neste navegador.');
+        }
+      })();
     },
-    [clearVoiceTimers, notify]
+    [clearVoiceTimers, notify, playVoiceViaWebAudioFallback]
   );
 
   const startVoiceMessagePlayback = useCallback(
@@ -2365,7 +2606,9 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
 
       // Save previous message's pause timestamp when switching tracks
       const prevId = activeVoiceIdRef.current;
-      if (prevId && prevId !== messageId && !el.ended && Number.isFinite(el.currentTime)) {
+      if (webAudioActiveRef.current) {
+        stopWebAudioPlayback(prevId !== messageId);
+      } else if (prevId && prevId !== messageId && !el.ended && Number.isFinite(el.currentTime)) {
         const saved = el.currentTime;
         voicePositionsRef.current.set(prevId, saved);
         setVoiceSavedPositions((prev) => ({ ...prev, [prevId]: saved }));
@@ -2375,11 +2618,6 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       voicePlayTokenRef.current = myToken;
       voiceRetriedOnceRef.current = false;
 
-      const switchingTrack =
-        voiceLoadedMsgIdRef.current !== messageId ||
-        !el.src ||
-        el.src !== srcUrl ||
-        Boolean(el.error);
       activeVoiceIdRef.current = messageId;
       setActiveVoiceId(messageId);
 
@@ -2389,11 +2627,42 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
         startSec = 0;
       }
 
+      setActiveVoiceTimeSec(startSec);
+      voicePositionsRef.current.set(messageId, startSec);
+
+      if (options?.autoScroll && typeof document !== 'undefined') {
+        const bubbleEl = document.querySelector(`[data-chat-msg-id="${CSS.escape(messageId)}"]`);
+        bubbleEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+
+      // If this track was already decoded into Web Audio cache, play immediately via Web Audio (0ms)
+      if (webAudioBufferCacheRef.current.has(messageId)) {
+        void playVoiceViaWebAudioFallback(messageId, srcUrl, startSec, myToken).then((ok) => {
+          if (!ok && voicePlayTokenRef.current === myToken) {
+            setIsVoicePlaying(false);
+            notify('Não foi possível reproduzir este áudio neste navegador.');
+          }
+        });
+        return;
+      }
+
+      const switchingTrack =
+        voiceLoadedMsgIdRef.current !== messageId ||
+        !el.src ||
+        el.src !== srcUrl ||
+        el.readyState === 0 ||
+        Boolean(el.error);
+
+      isSwitchingVoiceTrackRef.current = true;
       if (switchingTrack) {
         voiceLoadedMsgIdRef.current = messageId;
         voicePendingSeekRef.current = startSec > 0.05 ? startSec : null;
         el.src = srcUrl;
-      } else if (options?.fromStart || el.ended || (Number.isFinite(el.duration) && el.duration > 0 && el.currentTime >= el.duration - 0.08)) {
+      } else if (
+        options?.fromStart ||
+        el.ended ||
+        (Number.isFinite(el.duration) && el.duration > 0 && el.currentTime >= el.duration - 0.08)
+      ) {
         startSec = 0;
         voicePendingSeekRef.current = null;
         try {
@@ -2412,18 +2681,12 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       el.muted = false;
       el.volume = 1;
       el.playbackRate = voiceSpeedRef.current;
-      setActiveVoiceTimeSec(startSec);
-      voicePositionsRef.current.set(messageId, startSec);
-
-      if (options?.autoScroll && typeof document !== 'undefined') {
-        const bubbleEl = document.querySelector(`[data-chat-msg-id="${CSS.escape(messageId)}"]`);
-        bubbleEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      }
 
       const playPromise = el.play();
       if (playPromise && typeof playPromise.then === 'function') {
         playPromise
           .then(() => {
+            isSwitchingVoiceTrackRef.current = false;
             if (myToken !== activeChatAudioToken || activeChatAudioElement !== el) {
               try {
                 el.pause();
@@ -2441,38 +2704,53 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
             voiceStallTimerRef.current = window.setTimeout(() => {
               if (myToken !== activeChatAudioToken || activeChatAudioElement !== el) return;
               if (!sharedVoiceAudioRef.current || sharedVoiceAudioRef.current !== el) return;
+              if (webAudioActiveRef.current) return;
               if (el.paused || el.ended) return;
               const progressed = Math.abs(el.currentTime - startSec) > 0.02;
               if (!progressed || el.readyState < 2) {
-                reloadAndPlayVoiceOnce(el, startSec, myToken);
+                reloadAndPlayVoiceOnce(el, startSec, myToken, srcUrl);
               }
-            }, 450);
+            }, 550);
           })
           .catch(() => {
+            isSwitchingVoiceTrackRef.current = false;
             if (myToken !== activeChatAudioToken || activeChatAudioElement !== el) return;
-            reloadAndPlayVoiceOnce(el, startSec, myToken);
+            reloadAndPlayVoiceOnce(el, startSec, myToken, srcUrl);
           });
+      } else {
+        isSwitchingVoiceTrackRef.current = false;
       }
     },
-    [clearVoiceTimers, reloadAndPlayVoiceOnce, voiceDurationsById]
+    [
+      clearVoiceTimers,
+      notify,
+      playVoiceViaWebAudioFallback,
+      reloadAndPlayVoiceOnce,
+      stopWebAudioPlayback,
+      voiceDurationsById,
+    ]
   );
+  startVoiceMessagePlaybackRef.current = startVoiceMessagePlayback;
 
   const handleToggleVoiceMessage = useCallback(
     (messageId: string, srcUrl?: string) => {
       if (!srcUrl) return;
       unlockCallAudio();
+      ensureVoiceFallbackAudioContext();
       const el = sharedVoiceAudioRef.current;
-      if (activeVoiceIdRef.current === messageId && el && !el.paused) {
+      const isWebAudioPlayingThis = webAudioActiveRef.current?.messageId === messageId;
+      const isNativePlayingThis = activeVoiceIdRef.current === messageId && Boolean(el && !el.paused);
+      if (isWebAudioPlayingThis || isNativePlayingThis) {
         activeChatAudioToken += 1;
         stopSharedVoicePlayback(false);
-        if (activeChatAudioElement === el) {
+        if (el && activeChatAudioElement === el) {
           activeChatAudioElement = null;
         }
         return;
       }
       startVoiceMessagePlayback(messageId, srcUrl, { fromStart: false });
     },
-    [startVoiceMessagePlayback, stopSharedVoicePlayback]
+    [ensureVoiceFallbackAudioContext, startVoiceMessagePlayback, stopSharedVoicePlayback]
   );
 
   const handleSeekVoiceMessage = useCallback(
@@ -2481,6 +2759,14 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       voicePositionsRef.current.set(messageId, nextSec);
       if (activeVoiceIdRef.current === messageId) {
         setActiveVoiceTimeSec(nextSec);
+        if (webAudioActiveRef.current?.messageId === messageId) {
+          if (!isDraggingNow) {
+            const activeTok = voicePlayTokenRef.current;
+            const resolvedUrl = resolvedMediaRef.current[messageId]?.url || '';
+            void playVoiceViaWebAudioFallback(messageId, resolvedUrl, nextSec, activeTok);
+          }
+          return;
+        }
         const el = sharedVoiceAudioRef.current;
         if (el) {
           try {
@@ -2493,7 +2779,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
         setVoiceSavedPositions((prev) => ({ ...prev, [messageId]: nextSec }));
       }
     },
-    []
+    [playVoiceViaWebAudioFallback]
   );
 
   const handleCycleVoiceSpeed = useCallback(() => {
@@ -2503,6 +2789,19 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     setVoiceSpeed(next);
     if (sharedVoiceAudioRef.current) {
       sharedVoiceAudioRef.current.playbackRate = next;
+    }
+    const webActive = webAudioActiveRef.current;
+    const ctx = voiceFallbackCtxRef.current;
+    if (webActive && ctx) {
+      const elapsed = Math.max(0, ctx.currentTime - webActive.startedAtCtxTime) * webActive.speed;
+      webActive.offsetSec = Math.min(webActive.buffer.duration, webActive.offsetSec + elapsed);
+      webActive.startedAtCtxTime = ctx.currentTime;
+      webActive.speed = next;
+      try {
+        webActive.source.playbackRate.value = next;
+      } catch {
+        // Ignore
+      }
     }
   }, []);
 
@@ -5649,7 +5948,11 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                       ? { transform: `translateX(${swipeOffset}px)`, transition: 'none' }
                       : { transition: 'transform 180ms ease-out' }
                   }
-                  className={`relative max-w-[86%] min-w-0 overflow-hidden break-words rounded-2xl transition-all sm:max-w-[70%] ${
+                  className={`relative min-w-0 overflow-hidden break-words rounded-2xl transition-all ${
+                    !isDeletedForAll && msg.type === 'audio'
+                      ? 'w-[288px] max-w-[90%] sm:w-[310px] sm:max-w-[82%]'
+                      : 'max-w-[86%] sm:max-w-[70%]'
+                  } ${
                     selectionMode ? 'pointer-events-none' : ''
                   } ${
                     isStickerReady && !parsedQuote
@@ -8658,6 +8961,7 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
           }
         }}
         onPlay={(e) => {
+          isSwitchingVoiceTrackRef.current = false;
           const el = e.currentTarget;
           if (activeChatAudioElement !== el) {
             const tok = stopAllChatMediaExcept(el, voiceEngineKeyRef.current);
@@ -8669,6 +8973,9 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
           }
         }}
         onPause={() => {
+          if (isSwitchingVoiceTrackRef.current || webAudioActiveRef.current) {
+            return;
+          }
           if (voiceStallTimerRef.current !== null) {
             window.clearTimeout(voiceStallTimerRef.current);
             voiceStallTimerRef.current = null;
@@ -8676,64 +8983,11 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
           setIsVoicePlaying(false);
         }}
         onEnded={() => {
-          clearVoiceTimers();
-          const endedId = activeVoiceIdRef.current;
-          voicePlayTokenRef.current = 0;
-
-          if (endedId) {
-            handleMarkAudioListenedRef.current(endedId);
-            voicePositionsRef.current.set(endedId, 0);
-            setVoiceSavedPositions((prev) => ({ ...prev, [endedId]: 0 }));
-          }
-
-          // Check for the next sequential voice message from the same sender
-          const currentMsgs = renderedMessagesRef.current;
-          const endedIdx = endedId ? currentMsgs.findIndex((m) => m.id === endedId) : -1;
-          let nextAudioMsg: ChatMessage | null = null;
-          if (endedIdx !== -1) {
-            const endedMsg = currentMsgs[endedIdx];
-            for (let i = endedIdx + 1; i < currentMsgs.length; i += 1) {
-              const candidate = currentMsgs[i];
-              if (candidate.senderId !== endedMsg.senderId) break;
-              if (candidate.type === 'audio') {
-                nextAudioMsg = candidate;
-                break;
-              }
-            }
-          }
-
-          if (nextAudioMsg) {
-            const nextUrl = resolveMediaUrlFromSnapshot(nextAudioMsg, resolvedMediaRef.current);
-            if (nextUrl) {
-              // Immediately advance on the exact same blessed <audio> element (works natively on iOS Safari PWA)
-              startVoiceMessagePlayback(nextAudioMsg.id, nextUrl, {
-                fromStart: true,
-                autoScroll: true,
-              });
-              return;
-            }
-            // Audio just arrived and is still finishing local download: queue auto-play as soon as ready
-            pendingAutoPlayRef.current = {
-              messageId: nextAudioMsg.id,
-              expiresAt: Date.now() + 10_000,
-            };
-          }
-
-          setIsVoicePlaying(false);
-          setActiveVoiceTimeSec(0);
-          if (sharedVoiceAudioRef.current) {
-            if (activeChatAudioElement === sharedVoiceAudioRef.current) {
-              activeChatAudioElement = null;
-            }
-            try {
-              sharedVoiceAudioRef.current.currentTime = 0;
-            } catch {
-              // Ignore
-            }
-          }
+          if (webAudioActiveRef.current) return;
+          handleVoiceTrackEnded(activeVoiceIdRef.current);
         }}
         onTimeUpdate={(e) => {
-          if (voiceDraggingRef.current) return;
+          if (voiceDraggingRef.current || webAudioActiveRef.current) return;
           const el = e.currentTarget;
           const id = activeVoiceIdRef.current;
           if (id && Number.isFinite(el.duration) && el.duration > 0) {
@@ -8751,20 +9005,21 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
           setActiveVoiceTimeSec(el.currentTime);
         }}
         onError={() => {
+          if (webAudioActiveRef.current) return;
           const el = sharedVoiceAudioRef.current;
           const tok = voicePlayTokenRef.current;
+          const activeId = activeVoiceIdRef.current;
           if (
             el &&
+            activeId &&
             tok > 0 &&
             tok === activeChatAudioToken &&
             activeChatAudioElement === el &&
             !voiceRetriedOnceRef.current
           ) {
-            const resumeSec =
-              activeVoiceIdRef.current
-                ? voicePositionsRef.current.get(activeVoiceIdRef.current) || 0
-                : 0;
-            reloadAndPlayVoiceOnce(el, resumeSec, tok);
+            const resumeSec = voicePositionsRef.current.get(activeId) || 0;
+            const fallbackUrl = resolvedMediaRef.current[activeId]?.url || el.src || '';
+            reloadAndPlayVoiceOnce(el, resumeSec, tok, fallbackUrl);
           } else {
             clearVoiceTimers();
             setIsVoicePlaying(false);

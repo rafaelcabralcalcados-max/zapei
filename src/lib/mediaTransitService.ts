@@ -183,13 +183,17 @@ export async function sendMediaWithTransitBridge(
     throw new Error('O arquivo ultrapassa o limite máximo de 25 MB.');
   }
 
-  const mimeType = params.mimeType || blob.type || (
+  const declaredMimeType = params.mimeType || blob.type || (
     mediaType === 'image'
       ? 'image/jpeg'
       : mediaType === 'video'
         ? 'video/mp4'
         : 'audio/webm'
   );
+  const mimeType =
+    mediaType === 'audio'
+      ? await detectAudioMimeFromBlob(blob, declaredMimeType)
+      : declaredMimeType;
 
   const chatId = getDeterministicChatId(myUid, recipientId);
   const messageId = `m_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -493,9 +497,13 @@ export async function sendGroupMediaWithTransitBridge(params: {
     authUser,
   } = params;
 
-  const mimeType =
+  const declaredMimeType =
     blob.type ||
     (mediaType === 'audio' ? 'audio/webm' : mediaType === 'video' ? 'video/mp4' : 'image/jpeg');
+  const mimeType =
+    mediaType === 'audio'
+      ? await detectAudioMimeFromBlob(blob, declaredMimeType)
+      : declaredMimeType;
   const isPdfFile = mimeType === 'application/pdf';
 
   if (mediaType !== 'video' && blob.size > MAX_MEDIA_BYTES) {
@@ -706,13 +714,21 @@ async function downloadTransitBlob(msg: ChatMessage): Promise<Blob | null> {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (!response.ok) return null;
-    return await response.blob();
+    const resContentType = (response.headers.get('content-type') || '').toLowerCase();
+    if (resContentType.includes('text/html') || resContentType.includes('application/json')) {
+      return null;
+    }
+    const fetchedBlob = await response.blob();
+    return fetchedBlob.size > 0 ? fetchedBlob : null;
   }
 
   if (msg.mediaUrl && (msg.mediaUrl.startsWith('https://') || msg.mediaUrl.startsWith('http://'))) {
     const response = await fetch(msg.mediaUrl);
     if (!response.ok) return null;
-    return await response.blob();
+    const resContentType = (response.headers.get('content-type') || '').toLowerCase();
+    if (resContentType.includes('text/html')) return null;
+    const fetchedBlob = await response.blob();
+    return fetchedBlob.size > 0 ? fetchedBlob : null;
   }
 
   return null;
