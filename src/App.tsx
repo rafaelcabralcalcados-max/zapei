@@ -212,6 +212,7 @@ import {
   type PeerChatActivity,
 } from './lib/realtimeClient';
 import {
+  getCachedLocalChatMessagesSync,
   purgeLocalMessagesByOrderIds,
   subscribeLocalChatMessages,
   subscribeLocalChatThreads,
@@ -4034,35 +4035,51 @@ export default function App() {
     const peerUid = selectedPeer.uid;
     const peerName = selectedPeer.name;
     const cachedCloud = chatMessagesCacheRef.current.get(chatId);
-    // Seed immediately from in-memory session cache if available so re-opening a chat
-    // renders the complete latest messages on frame 1 without flashing incomplete local history.
+    const cachedLocal = getCachedLocalChatMessagesSync(authUser.uid, chatId);
+    const buildMsgListSig = (list: ChatMessage[]) =>
+      list
+        .map(
+          (m) =>
+            `${m.id}|${m.createdAtMs || 0}|${m.deliveryStatus || ''}|${m.mediaDelivered ? 1 : 0}|${m.deletedForAll ? 1 : 0}|${m.orderStatusLabel || ''}|${m.text || ''}`
+        )
+        .join('~');
+
+    // Seed immediately from in-memory caches so opening a chat renders once cleanly on frame 1
+    // without wiping local history and re-inserting it milliseconds later.
     setActiveMessages(cachedCloud || []);
     setOlderChatMessages([]);
     setOlderChatLoadedId(null);
     setActiveChatHasMore(false);
     setActiveChatOldestMs(null);
-    setLocalActiveMessages([]);
-    setLocalActiveChatId(null);
+    setLocalActiveMessages(cachedLocal);
+    setLocalActiveChatId(cachedLocal.length > 0 ? chatId : null);
     setActiveChatLoadedId(cachedCloud ? chatId : null);
     seenActiveMsgIdsRef.current.clear();
     activeChatHydratedRef.current = false;
     activeChatOpenedAtRef.current = Date.now();
 
+    let hasEmittedCloud = Boolean(cachedCloud);
+    let lastCloudSig = cachedCloud ? buildMsgListSig(cachedCloud) : '';
+    let lastLocalSig = cachedLocal.length > 0 ? buildMsgListSig(cachedLocal) : '';
     let cancelled = false;
     const unsubFirestore = subscribeChatMessages(
       chatId,
       authUser.uid,
       (msgs, meta) => {
         if (cancelled) return;
+        const nextSig = buildMsgListSig(msgs);
         chatMessagesCacheRef.current.set(chatId, msgs);
-        setActiveMessages(msgs);
         setActiveChatLoadedId(chatId);
         if (olderChatLoadedIdRef.current !== chatId) {
           setActiveChatHasMore(Boolean(meta?.hasMore));
           setActiveChatOldestMs(meta?.oldestMs ?? null);
         }
-        // Keep local IndexedDB store synced with all cloud messages (including received media)
-        // so future cold starts already have the latest messages immediately.
+        if (!hasEmittedCloud || nextSig !== lastCloudSig) {
+          hasEmittedCloud = true;
+          lastCloudSig = nextSig;
+          setActiveMessages(msgs);
+        }
+        // Keep local IndexedDB store synced with cloud messages without emitting redundant loops
         if (msgs.length > 0) {
           void upsertLocalChatMessagesBatch(
             authUser.uid,
@@ -4080,8 +4097,12 @@ export default function App() {
     );
     const unsubLocal = subscribeLocalChatMessages(authUser.uid, chatId, (localMsgs) => {
       if (cancelled) return;
-      setLocalActiveMessages(localMsgs);
+      const nextLocalSig = buildMsgListSig(localMsgs);
       setLocalActiveChatId(chatId);
+      if (nextLocalSig !== lastLocalSig) {
+        lastLocalSig = nextLocalSig;
+        setLocalActiveMessages(localMsgs);
+      }
     });
     const unsubPeerDir =
       peerUid !== OFFICIAL_SUPPORT_UID
@@ -9601,9 +9622,10 @@ export default function App() {
 
   // Merge Firestore active chat messages with local IndexedDB messages + pending offline outbox,
   // applying "Limpar conversa" cutoffs, blocked sender cutoffs, "Apagar para mim" and "Apagar para todos".
+  const selectedPeerUid = selectedPeer?.uid ?? null;
   const mergedActiveMessages = useMemo(() => {
-    if (!profile || !selectedPeer) return [];
-    const activeChatId = getDeterministicChatId(profile.uid, selectedPeer.uid);
+    if (!profileUid || !selectedPeerUid) return [];
+    const activeChatId = getDeterministicChatId(profileUid, selectedPeerUid);
     const pendingForChat = pendingOutboxByChatId.get(activeChatId);
     const clearedCutoff = chatPrefs.clearedAtByChatId[activeChatId] || 0;
     const blockedSet = new Set(chatPrefs.blockedUids);
@@ -9688,8 +9710,8 @@ export default function App() {
     localActiveMessages,
     localActiveChatId,
     pendingOutboxByChatId,
-    profile,
-    selectedPeer,
+    profileUid,
+    selectedPeerUid,
     deletedForMeIds,
     deletedForAllMap,
     expiredCancelledOrderIds,

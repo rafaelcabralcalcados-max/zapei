@@ -203,6 +203,18 @@ export async function loadLocalThreads(ownerUid: string): Promise<ChatThreadSumm
     .map(({ storageKey: _sk, ownerUid: _ou, ...summary }) => summary);
 }
 
+export function getCachedLocalChatMessagesSync(
+  ownerUid: string,
+  chatId: string
+): ChatMessage[] {
+  if (!ownerUid || !chatId) return [];
+  const map = messagesCacheByKey.get(`${ownerUid}::${chatId}`);
+  if (!map || map.size === 0) return [];
+  return Array.from(map.values())
+    .sort((a, b) => a.createdAtMs - b.createdAtMs || a.id.localeCompare(b.id))
+    .map(({ storageKey: _sk, ownerUid: _ou, ...msg }) => msg);
+}
+
 export async function loadLocalChatMessages(
   ownerUid: string,
   chatId: string
@@ -346,14 +358,20 @@ export async function upsertLocalChatMessagesBatch(
   if (!ownerUid || (items.length === 0 && (!extraThreads || extraThreads.length === 0))) return;
 
   const threadsMap = getThreadsMap(ownerUid);
-  const touchedChatIds = new Set<string>();
+  const changedMessageChatIds = new Set<string>();
+  let threadsChanged = false;
   const messagesToWrite: StoredLocalMessage[] = [];
   const threadsToWrite = new Map<string, StoredLocalThread>();
 
   if (extraThreads) {
     for (const t of extraThreads) {
       const existing = threadsMap.get(t.id);
-      if (!existing || t.updatedAtMs >= existing.updatedAtMs) {
+      if (
+        !existing ||
+        t.updatedAtMs > existing.updatedAtMs ||
+        t.lastMessage !== existing.lastMessage ||
+        t.otherName !== existing.otherName
+      ) {
         const storedThread: StoredLocalThread = {
           ...t,
           storageKey: `${ownerUid}::${t.id}`,
@@ -361,6 +379,7 @@ export async function upsertLocalChatMessagesBatch(
         };
         threadsMap.set(t.id, storedThread);
         threadsToWrite.set(t.id, storedThread);
+        threadsChanged = true;
       }
     }
   }
@@ -389,9 +408,23 @@ export async function upsertLocalChatMessagesBatch(
         message.deliveryStatus
       ),
     };
-    chatMap.set(message.id, mergedMsg);
-    messagesToWrite.push(mergedMsg);
-    touchedChatIds.add(message.chatId);
+
+    const msgActuallyChanged =
+      !existingMsg ||
+      existingMsg.text !== mergedMsg.text ||
+      existingMsg.timestamp !== mergedMsg.timestamp ||
+      existingMsg.createdAtMs !== mergedMsg.createdAtMs ||
+      existingMsg.deliveryStatus !== mergedMsg.deliveryStatus ||
+      existingMsg.mediaDelivered !== mergedMsg.mediaDelivered ||
+      existingMsg.mediaUrl !== mergedMsg.mediaUrl ||
+      existingMsg.deletedForAll !== mergedMsg.deletedForAll ||
+      existingMsg.orderStatusLabel !== mergedMsg.orderStatusLabel;
+
+    if (msgActuallyChanged) {
+      chatMap.set(message.id, mergedMsg);
+      messagesToWrite.push(mergedMsg);
+      changedMessageChatIds.add(message.chatId);
+    }
 
     const existingThread = threadsMap.get(message.chatId);
     const [userA, userB] = [ownerUid, otherUid].sort();
@@ -433,8 +466,22 @@ export async function upsertLocalChatMessagesBatch(
       storageKey: `${ownerUid}::${message.chatId}`,
       ownerUid,
     };
-    threadsMap.set(message.chatId, nextThread);
-    threadsToWrite.set(message.chatId, nextThread);
+
+    const threadActuallyChanged =
+      !existingThread ||
+      existingThread.lastMessage !== nextThread.lastMessage ||
+      existingThread.updatedAtMs !== nextThread.updatedAtMs ||
+      existingThread.otherName !== nextThread.otherName;
+
+    if (threadActuallyChanged) {
+      threadsMap.set(message.chatId, nextThread);
+      threadsToWrite.set(message.chatId, nextThread);
+      threadsChanged = true;
+    }
+  }
+
+  if (messagesToWrite.length === 0 && threadsToWrite.size === 0) {
+    return;
   }
 
   const db = await openChatDb();
@@ -454,8 +501,10 @@ export async function upsertLocalChatMessagesBatch(
     });
   }
 
-  touchedChatIds.forEach((cid) => emitMessages(ownerUid, cid));
-  emitThreads(ownerUid);
+  changedMessageChatIds.forEach((cid) => emitMessages(ownerUid, cid));
+  if (threadsChanged) {
+    emitThreads(ownerUid);
+  }
 }
 
 function pickBestDeliveryStatus(

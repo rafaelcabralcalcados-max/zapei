@@ -1210,12 +1210,19 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
   const endRef = useRef<HTMLDivElement | null>(null);
   const activePrintCleanupRef = useRef<(() => void) | null>(null);
   const chatOpenedAtRef = useRef<number>(Date.now());
-  const lastScrollHeightRef = useRef<number>(0);
+  const userScrolledUpRef = useRef<boolean>(false);
+  const hasInitialPositionedRef = useRef<boolean>(false);
+  const showScrollToBottomRef = useRef<boolean>(false);
   const lastChatKeyRef = useRef<string | null>(null);
-  const prevMessageCountRef = useRef<number>(0);
-  const prevLastMsgIdRef = useRef<string | null>(null);
+  const prevMsgSnapshotRef = useRef<{
+    count: number;
+    firstId: string | null;
+    lastId: string | null;
+    scrollHeight: number;
+  }>({ count: 0, firstId: null, lastId: null, scrollHeight: 0 });
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [pendingNewMessagesCount, setPendingNewMessagesCount] = useState(0);
+  const [initialPositioned, setInitialPositioned] = useState(false);
 
   const activeChatId = useMemo(
     () => (groupInfo ? groupInfo.group.groupId : getDeterministicChatId(myUid, peer.uid)),
@@ -1397,51 +1404,84 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     return () => window.removeEventListener('focus', handleFocusBack);
   }, [nativeVideoCaptureActive]);
 
-  // The messages scroll container uses CSS `flex-col-reverse`, so `scrollTop === 0` IS the bottom
-  // of the conversation natively. Opening a chat, loading images/order cards, or prepending older
-  // messages at the top all expand upward off-screen without ever moving the visible messages.
-  const scrollToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
-    const container = messagesContainerRef.current;
-    setShowScrollToBottom(false);
-    setPendingNewMessagesCount(0);
-    if (!container) return;
-    if (Math.abs(container.scrollTop) <= 2) {
-      lastScrollHeightRef.current = container.scrollHeight;
-      return;
-    }
-    if (behavior === 'auto') {
-      container.scrollTop = 0;
-    } else {
-      container.scrollTo({
-        top: 0,
-        behavior: 'smooth',
-      });
-    }
-    lastScrollHeightRef.current = container.scrollHeight;
+  const setShowScrollBtnIfChanged = useCallback((next: boolean) => {
+    if (showScrollToBottomRef.current === next) return;
+    showScrollToBottomRef.current = next;
+    setShowScrollToBottom(next);
   }, []);
+
+  const scrollToBottom = useCallback(
+    (behavior: ScrollBehavior = 'smooth') => {
+      const container = messagesContainerRef.current;
+      userScrolledUpRef.current = false;
+      setShowScrollBtnIfChanged(false);
+      setPendingNewMessagesCount(0);
+      if (!container) return;
+      const targetTop = Math.max(0, container.scrollHeight - container.clientHeight);
+      if (behavior === 'auto') {
+        container.scrollTop = targetTop;
+      } else {
+        container.scrollTo({
+          top: targetTop,
+          behavior: 'smooth',
+        });
+      }
+      prevMsgSnapshotRef.current.scrollHeight = container.scrollHeight;
+    },
+    [setShowScrollBtnIfChanged]
+  );
 
   const triggerLoadOlderMessages = useCallback(() => {
     if (!hasOlderMessages || loadingOlderMessages || !onLoadOlderMessages) return;
+    const container = messagesContainerRef.current;
+    if (container) {
+      prevMsgSnapshotRef.current.scrollHeight = container.scrollHeight;
+    }
     void onLoadOlderMessages();
   }, [hasOlderMessages, loadingOlderMessages, onLoadOlderMessages]);
 
-  // Read-only scroll observer: in flex-col-reverse, scrollTop === 0 is bottom and negative is up.
+  // Strictly read-only scroll observer: NEVER mutates scrollTop and NEVER calls setState unless
+  // crossing the threshold, keeping momentum scrolling 100% smooth and jitter-free.
   const handleMessagesScroll = useCallback(() => {
     const el = messagesContainerRef.current;
     if (!el) return;
-    lastScrollHeightRef.current = el.scrollHeight;
-    const distanceFromBottom = Math.abs(el.scrollTop);
-    if (distanceFromBottom <= 48) {
-      setShowScrollToBottom(false);
-      setPendingNewMessagesCount(0);
-    } else {
-      setShowScrollToBottom(true);
+    prevMsgSnapshotRef.current.scrollHeight = el.scrollHeight;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distanceFromBottom <= 32) {
+      userScrolledUpRef.current = false;
+      if (showScrollToBottomRef.current) {
+        setShowScrollBtnIfChanged(false);
+        setPendingNewMessagesCount(0);
+      }
+    } else if (distanceFromBottom > 60) {
+      userScrolledUpRef.current = true;
+      setShowScrollBtnIfChanged(true);
     }
-  }, []);
+  }, [setShowScrollBtnIfChanged]);
 
+  // Safety fallback so initial fade-in never stays hidden on slow networks
+  useEffect(() => {
+    if (initialPositioned) return undefined;
+    const timer = window.setTimeout(() => {
+      const container = messagesContainerRef.current;
+      if (container && !userScrolledUpRef.current && !hasInitialPositionedRef.current) {
+        container.scrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
+        prevMsgSnapshotRef.current.scrollHeight = container.scrollHeight;
+      }
+      hasInitialPositionedRef.current = true;
+      setInitialPositioned(true);
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [initialPositioned, activeChatId]);
+
+  // Clean synchronous layout positioning:
+  // 1) On entering a conversation, snaps directly to the latest message BEFORE first paint.
+  // 2) When older messages prepend at top, keeps the visible messages locked in place.
+  // 3) When user scrolls up, NEVER fights or pulls them back down.
   useLayoutEffect(() => {
     const container = messagesContainerRef.current;
     const count = renderedMessages.length;
+    const firstMsgId = count > 0 ? renderedMessages[0].id : null;
     const lastMsg = count > 0 ? renderedMessages[count - 1] : null;
     const lastMsgId = lastMsg ? lastMsg.id : null;
     const chatChanged = lastChatKeyRef.current !== activeChatId;
@@ -1449,31 +1489,103 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     if (chatChanged) {
       lastChatKeyRef.current = activeChatId;
       chatOpenedAtRef.current = Date.now();
-      prevMessageCountRef.current = count;
-      prevLastMsgIdRef.current = lastMsgId;
-      setShowScrollToBottom(false);
+      userScrolledUpRef.current = false;
+      setShowScrollBtnIfChanged(false);
       setPendingNewMessagesCount(0);
-      if (container) {
-        if (container.scrollTop !== 0) {
-          container.scrollTop = 0;
+
+      if (count > 0) {
+        if (container) {
+          container.scrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
         }
-        lastScrollHeightRef.current = container.scrollHeight;
+        hasInitialPositionedRef.current = true;
+        setInitialPositioned(true);
+      } else if (!isLoadingInitialMessages) {
+        hasInitialPositionedRef.current = false;
+        setInitialPositioned(true);
+      } else {
+        hasInitialPositionedRef.current = false;
+        setInitialPositioned(false);
       }
+
+      prevMsgSnapshotRef.current = {
+        count,
+        firstId: firstMsgId,
+        lastId: lastMsgId,
+        scrollHeight: container ? container.scrollHeight : 0,
+      };
       return undefined;
     }
 
-    const prevCount = prevMessageCountRef.current;
-    const prevLastId = prevLastMsgIdRef.current;
+    const prev = prevMsgSnapshotRef.current;
+
+    // First non-empty batch after initial load: position ONCE synchronously before paint
+    if (!hasInitialPositionedRef.current && count > 0) {
+      if (container && !userScrolledUpRef.current) {
+        container.scrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
+      }
+      hasInitialPositionedRef.current = true;
+      setInitialPositioned(true);
+      prevMsgSnapshotRef.current = {
+        count,
+        firstId: firstMsgId,
+        lastId: lastMsgId,
+        scrollHeight: container ? container.scrollHeight : 0,
+      };
+      return undefined;
+    }
+
+    if (!isLoadingInitialMessages && !initialPositioned) {
+      setInitialPositioned(true);
+    }
+
+    if (!container) {
+      prevMsgSnapshotRef.current = {
+        count,
+        firstId: firstMsgId,
+        lastId: lastMsgId,
+        scrollHeight: 0,
+      };
+      return undefined;
+    }
+
+    // Older messages prepended at top (either via button OR async IndexedDB hydration)
+    const olderPrepended =
+      count > prev.count &&
+      lastMsgId !== null &&
+      lastMsgId === prev.lastId &&
+      prev.firstId !== null &&
+      firstMsgId !== null &&
+      firstMsgId !== prev.firstId;
+
+    if (olderPrepended) {
+      if (!userScrolledUpRef.current) {
+        container.scrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
+      } else {
+        const heightDelta = container.scrollHeight - prev.scrollHeight;
+        if (heightDelta > 0) {
+          container.scrollTop = container.scrollTop + heightDelta;
+        }
+      }
+      prevMsgSnapshotRef.current = {
+        count,
+        firstId: firstMsgId,
+        lastId: lastMsgId,
+        scrollHeight: container.scrollHeight,
+      };
+      return undefined;
+    }
+
     const isNewBottomMessage =
-      prevLastId !== null && lastMsgId !== null && lastMsgId !== prevLastId;
+      prev.lastId !== null && lastMsgId !== null && lastMsgId !== prev.lastId;
 
-    prevMessageCountRef.current = count;
-    prevLastMsgIdRef.current = lastMsgId;
-
-    if (!container) return undefined;
+    prevMsgSnapshotRef.current = {
+      count,
+      firstId: firstMsgId,
+      lastId: lastMsgId,
+      scrollHeight: container.scrollHeight,
+    };
 
     if (!isNewBottomMessage) {
-      lastScrollHeightRef.current = container.scrollHeight;
       return undefined;
     }
 
@@ -1482,32 +1594,37 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
       (lastMsg?.createdAtMs || 0) >= chatOpenedAtRef.current - 5000;
 
     if (sentByMeNow) {
-      if (Math.abs(container.scrollTop) > 4) {
-        scrollToBottom('smooth');
+      scrollToBottom('smooth');
+      return undefined;
+    }
+
+    if (!userScrolledUpRef.current) {
+      if (Date.now() - chatOpenedAtRef.current < 1500) {
+        container.scrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
       } else {
-        lastScrollHeightRef.current = container.scrollHeight;
+        scrollToBottom('smooth');
       }
       return undefined;
     }
 
-    // If user is scrolled up reading older messages, compensate scrollTop when a new message
-    // appends at the bottom so their reading position stays locked in place.
-    if (Math.abs(container.scrollTop) > 48) {
-      const heightDelta = container.scrollHeight - lastScrollHeightRef.current;
-      if (heightDelta > 0) {
-        container.scrollTop = container.scrollTop - heightDelta;
-      }
-      const addedMessages =
-        count > prevCount ? renderedMessages.slice(prevCount) : lastMsg ? [lastMsg] : [];
-      const incomingAddedCount = addedMessages.filter((m) => m.senderId !== myUid).length;
-      if (incomingAddedCount > 0) {
-        setPendingNewMessagesCount((prev) => prev + incomingAddedCount);
-      }
-      setShowScrollToBottom(true);
+    // User is reading older messages: never scroll away; only increment unread badge
+    const addedMessages =
+      count > prev.count ? renderedMessages.slice(prev.count) : lastMsg ? [lastMsg] : [];
+    const incomingAddedCount = addedMessages.filter((m) => m.senderId !== myUid).length;
+    if (incomingAddedCount > 0) {
+      setPendingNewMessagesCount((n) => n + incomingAddedCount);
     }
-    lastScrollHeightRef.current = container.scrollHeight;
+    setShowScrollBtnIfChanged(true);
     return undefined;
-  }, [renderedMessages, activeChatId, myUid, scrollToBottom]);
+  }, [
+    renderedMessages,
+    activeChatId,
+    isLoadingInitialMessages,
+    initialPositioned,
+    myUid,
+    scrollToBottom,
+    setShowScrollBtnIfChanged,
+  ]);
 
   useEffect(() => {
     setReplyingTo(null);
@@ -1595,26 +1712,51 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     });
   }, []);
 
-  // Preload all permanently stored IndexedDB media for this chat instantaneously
+  const messagesRef = useRef<ChatMessage[]>(messages);
+  messagesRef.current = messages;
+
+  const mediaMessagesKey = useMemo(
+    () =>
+      messages
+        .filter(
+          (m) =>
+            (m.type === 'image' || m.type === 'audio' || m.type === 'video') &&
+            (!isPeerBlocked || m.senderId === myUid)
+        )
+        .map(
+          (m) =>
+            `${m.id}:${m.mediaUrl ? 1 : 0}:${m.mediaTransitPath ? 1 : 0}:${m.mediaDelivered ? 1 : 0}:${m.deletedForAll ? 1 : 0}`
+        )
+        .join('|'),
+    [messages, isPeerBlocked, myUid]
+  );
+
+  // Preload all permanently stored IndexedDB media for this chat in ONE batched update
+  // without wiping already-resolved statuses (prevents placeholder/media flip-flopping).
   useEffect(() => {
     let cancelled = false;
     void getLocalMediaObjectUrlsForChat(activeChatId).then((cachedMap) => {
-      if (cancelled) return;
+      if (cancelled || cachedMap.size === 0) return;
       setResolvedMedia((prev) => {
-        const next: Record<string, MediaResolveResult> = {};
-        // Preserve downloading/expired states only for items not yet in cache
-        for (const [id, val] of Object.entries(prev)) {
-          if (val.status === 'downloading') next[id] = val;
-        }
+        let changed = false;
+        const next: Record<string, MediaResolveResult> = { ...prev };
         cachedMap.forEach((entry, msgId) => {
-          next[msgId] = {
-            status: 'ready',
-            url: entry.url,
-            sizeBytes: entry.record.sizeBytes,
-            mimeType: entry.record.mimeType,
-          };
+          const cur = prev[msgId];
+          if (
+            cur?.status !== 'ready' ||
+            cur.url !== entry.url ||
+            cur.sizeBytes !== entry.record.sizeBytes
+          ) {
+            next[msgId] = {
+              status: 'ready',
+              url: entry.url,
+              sizeBytes: entry.record.sizeBytes,
+              mimeType: entry.record.mimeType,
+            };
+            changed = true;
+          }
         });
-        return next;
+        return changed ? next : prev;
       });
     });
     return () => {
@@ -1622,28 +1764,33 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
     };
   }, [activeChatId, localCacheTick]);
 
-  // Resolve media according to user download setting:
-  // - 'never' (default): zero automatic downloads; only loads already-cached IndexedDB blobs or shows awaiting_download
-  // - 'auto': downloads uncached media into IndexedDB (+ marks delivered + cleans temporary cloud transit)
+  // Resolve media according to user download setting in ONE batched state update per wave
+  // (eliminates 20-30 back-to-back per-message re-renders on chat open).
   useEffect(() => {
     let cancelled = false;
-    const mediaMessages = messages.filter(
+    const mediaMessages = messagesRef.current.filter(
       (m) =>
         (m.type === 'image' || m.type === 'audio' || m.type === 'video') &&
         (!isPeerBlocked || m.senderId === myUid)
     );
     if (mediaMessages.length === 0) return undefined;
 
-    for (const msg of mediaMessages) {
-      void (async () => {
-        if (mediaDownloadMode === 'auto') {
-          setResolvedMedia((prev) => {
-            const cur = prev[msg.id];
-            if (cur?.status === 'ready' || cur?.status === 'downloading') return prev;
-            return { ...prev, [msg.id]: { status: 'downloading' } };
-          });
+    if (mediaDownloadMode === 'auto') {
+      setResolvedMedia((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const msg of mediaMessages) {
+          const cur = prev[msg.id];
+          if (cur?.status === 'ready' || cur?.status === 'downloading') continue;
+          next[msg.id] = { status: 'downloading' };
+          changed = true;
         }
+        return changed ? next : prev;
+      });
+    }
 
+    void Promise.all(
+      mediaMessages.map(async (msg) => {
         const result = await receiveAndDeliverTransitMedia({
           msg,
           myUid,
@@ -1652,33 +1799,45 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
           manualTrigger: false,
           autoDownloadMode: mediaDownloadMode,
         });
-
-        if (cancelled) return;
-        setResolvedMedia((prev) => {
-          const cur = prev[msg.id];
+        return { msgId: msg.id, result };
+      })
+    ).then((entries) => {
+      if (cancelled || entries.length === 0) return;
+      setResolvedMedia((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const { msgId, result } of entries) {
+          const cur = prev[msgId];
           if (cur?.status === 'downloading' && mediaDownloadMode === 'never') {
-            return prev;
+            continue;
           }
           if (
             mediaDownloadMode === 'never' &&
             (cur?.status === 'unavailable' || cur?.status === 'offline_waiting') &&
             result.status === 'awaiting_download'
           ) {
-            return prev;
+            continue;
           }
-          return {
-            ...prev,
-            [msg.id]: result,
-          };
-        });
-      })();
-    }
+          if (
+            cur?.status === result.status &&
+            cur?.url === result.url &&
+            cur?.sizeBytes === result.sizeBytes &&
+            cur?.mimeType === result.mimeType
+          ) {
+            continue;
+          }
+          next[msgId] = result;
+          changed = true;
+        }
+        return changed ? next : prev;
+      });
+    });
 
     return () => {
       cancelled = true;
     };
   }, [
-    messages,
+    mediaMessagesKey,
     myUid,
     peer.uid,
     peer.name,
@@ -4360,14 +4519,14 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
         <div
           ref={messagesContainerRef}
           onScroll={handleMessagesScroll}
-          className="chatfi-chat-wallpaper flex flex-1 min-h-0 flex-col-reverse overflow-y-auto overflow-x-hidden px-2.5 sm:px-5 [overflow-anchor:none]"
+          className="chatfi-chat-wallpaper flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2.5 py-3.5 sm:px-5"
         >
           <div
             ref={messagesContentRef}
-            className="flex min-h-full w-full shrink-0 flex-col justify-start space-y-2.5 py-3.5"
+            className={`space-y-2.5 ${initialPositioned ? 'opacity-100' : 'opacity-0'}`}
           >
             {hasOlderMessages && onLoadOlderMessages && (
-              <div className="flex justify-center pb-1 pt-0.5">
+              <div className="flex justify-center pb-1 pt-0.5 [overflow-anchor:none]">
                 <button
                   type="button"
                   disabled={loadingOlderMessages}
@@ -5168,9 +5327,13 @@ export const ChatThreadView: React.FC<ChatThreadViewProps> = ({
                           <img
                             src={resolvedUrl}
                             alt={hasRealCaption ? cleanBodyText : 'Foto enviada'}
-                            loading="lazy"
+                            loading={
+                              resolvedUrl.startsWith('blob:') || resolvedUrl.startsWith('data:')
+                                ? 'eager'
+                                : 'lazy'
+                            }
                             decoding="async"
-                            className="max-h-72 w-full rounded-xl object-cover"
+                            className="h-52 w-full rounded-xl object-cover sm:h-60"
                           />
                           {msg.deliveryStatus === 'sending' && (
                             <div className="pointer-events-none absolute bottom-2 left-2 inline-flex items-center gap-1.5 rounded-full bg-black/65 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur-xs">
