@@ -992,12 +992,12 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                         <button
                           type="button"
                           onClick={() => setSelectedProductListing(listing)}
-                          className="group relative h-52 w-full overflow-hidden bg-slate-100 text-left"
+                          className="group relative flex h-52 w-full items-center justify-center overflow-hidden bg-white p-2 text-left"
                         >
                           <img
                             src={cardImages[0] || listing.product.imageUrl}
                             alt={listing.product.name}
-                            className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                            className="h-full w-full object-contain transition duration-300 group-hover:scale-105"
                           />
                           {showLotBadge && (
                             <span className="absolute left-3 top-3 rounded-lg bg-[#0D2B3E]/90 px-2.5 py-1 text-[11px] font-semibold text-white">
@@ -2980,7 +2980,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
           >
             <div className="relative flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
               <div
-                className="relative h-64 shrink-0 bg-slate-100 sm:h-72 select-none"
+                className="relative flex h-64 shrink-0 items-center justify-center bg-white p-2 sm:h-80 sm:p-3 select-none"
                 onTouchStart={(e) => {
                   detailSwipeStartXRef.current = e.touches[0]?.clientX ?? null;
                 }}
@@ -3001,7 +3001,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                 <img
                   src={activePhotoUrl}
                   alt={`${detailListing.product.name} — foto ${activePhotoIndex + 1}`}
-                  className="h-full w-full object-cover"
+                  className="h-full w-full object-contain"
                 />
                 {detailShowLotBadge && (
                   <span className="absolute left-3.5 top-3.5 rounded-lg bg-[#0D2B3E]/90 px-2.5 py-1 text-xs font-semibold text-white">
@@ -3061,16 +3061,16 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                       type="button"
                       onClick={() => setDetailPhotoIdx(idx)}
                       aria-label={`Ver foto ${idx + 1}`}
-                      className={`h-12 w-14 overflow-hidden rounded-lg border-2 transition ${
+                      className={`flex h-12 w-14 items-center justify-center overflow-hidden rounded-lg border-2 bg-white p-0.5 transition ${
                         idx === activePhotoIndex
                           ? 'border-[#0E7A34] ring-2 ring-[#0E7A34]/25'
-                          : 'border-transparent opacity-70 hover:opacity-100'
+                          : 'border-slate-200 opacity-75 hover:opacity-100'
                       }`}
                     >
                       <img
                         src={img}
                         alt={`Miniatura ${idx + 1}`}
-                        className="h-full w-full object-cover"
+                        className="h-full w-full object-contain"
                       />
                     </button>
                   ))}

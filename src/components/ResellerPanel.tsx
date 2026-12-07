@@ -1428,11 +1428,11 @@ export const ResellerPanel: React.FC<ResellerPanelProps> = ({
                     key={cardKey}
                     className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"
                   >
-                    <div className="relative h-48 w-full bg-slate-100">
+                    <div className="relative flex h-48 w-full items-center justify-center bg-white p-2">
                       <img
                         src={productImages[activeImgIdx] || product.imageUrl}
                         alt={product.name}
-                        className="h-full w-full object-cover"
+                        className="h-full w-full object-contain"
                       />
                       {productImages.length > 1 && (
                         <>

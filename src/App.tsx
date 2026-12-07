@@ -11491,8 +11491,9 @@ export default function App() {
                                 )
                               )}
                             </button>
-                            <button
-                              type="button"
+                            <div
+                              role="button"
+                              tabIndex={0}
                               onClick={() => {
                                 if (chatRowSuppressClickRef.current) {
                                   chatRowSuppressClickRef.current = false;
@@ -11504,7 +11505,17 @@ export default function App() {
                                 }
                                 openRowPeer();
                               }}
-                              className="min-w-0 flex-1 text-left"
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  if (isChatSelectionActive) {
+                                    toggleChatSelection(thread.id);
+                                    return;
+                                  }
+                                  openRowPeer();
+                                }
+                              }}
+                              className="min-w-0 flex-1 cursor-pointer text-left"
                             >
                               <div className="flex items-center justify-between gap-2">
                                 <span className="flex min-w-0 items-center gap-1.5">
@@ -11576,7 +11587,24 @@ export default function App() {
                                       Boolean(matchedContact?.hasStorefront || dir?.hasStorefront),
                                       dir?.commercialBanned
                                     ) && (
-                                      <Store className="h-4 w-4 text-[#0E7A34]" />
+                                      <button
+                                        type="button"
+                                        onPointerDown={(e) => e.stopPropagation()}
+                                        onTouchStart={(e) => e.stopPropagation()}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          if (isChatSelectionActive) {
+                                            toggleChatSelection(thread.id);
+                                            return;
+                                          }
+                                          void openStorefrontByUid(thread.otherUid);
+                                        }}
+                                        title={`Abrir vitrine de ${displayName}`}
+                                        aria-label={`Abrir vitrine de ${displayName}`}
+                                        className="flex h-7 w-7 -mr-1 items-center justify-center rounded-lg text-[#0E7A34] transition hover:bg-emerald-500/15 hover:scale-105 active:scale-95 cursor-pointer"
+                                      >
+                                        <Store className="h-4 w-4" />
+                                      </button>
                                     )}
                                   {isUnread && (
                                     <span
@@ -11586,7 +11614,7 @@ export default function App() {
                                   )}
                                 </div>
                               </div>
-                            </button>
+                            </div>
                             {!isChatSelectionActive && (
                               <button
                                 type="button"

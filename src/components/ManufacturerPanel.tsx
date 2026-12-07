@@ -1616,7 +1616,7 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                             return (
                               <div
                                 key={`slot-${slotIdx}`}
-                                className={`group relative aspect-square overflow-hidden rounded-xl border bg-slate-100 ${
+                                className={`group relative flex aspect-square items-center justify-center overflow-hidden rounded-xl border bg-white p-1 ${
                                   slotIdx === 0
                                     ? 'border-[#0E7A34] ring-2 ring-[#0E7A34]/20'
                                     : 'border-slate-200'
@@ -1625,7 +1625,7 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                                 <img
                                   src={imgUrl}
                                   alt={`Foto ${slotIdx + 1} do anúncio`}
-                                  className="h-full w-full object-cover"
+                                  className="h-full w-full object-contain"
                                 />
                                 {slotIdx === 0 ? (
                                   <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-0.5 rounded-md bg-[#0E7A34] px-1.5 py-0.5 text-[10px] font-bold text-white shadow-xs">
@@ -2449,11 +2449,11 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                           : 'border-slate-200 bg-white'
                       }`}
                     >
-                      <div className="relative h-28 w-full shrink-0 overflow-hidden rounded-xl bg-slate-100 sm:h-28 sm:w-28">
+                      <div className="relative flex h-28 w-full shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-100 bg-white p-1 sm:h-28 sm:w-28">
                         <img
                           src={product.imageUrl}
                           alt={product.name}
-                          className="h-full w-full object-cover"
+                          className="h-full w-full object-contain"
                         />
                         {resolveProductImages(product).length > 1 && (
                           <span className="absolute bottom-1.5 left-1.5 inline-flex items-center gap-1 rounded-md bg-slate-900/75 px-1.5 py-0.5 text-[10px] font-bold text-white">
