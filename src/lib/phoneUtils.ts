@@ -377,6 +377,8 @@ export async function compressImageFileToMaxBytes(
   maxDataUrlChars = 240000
 ): Promise<string> {
   const attempts: Array<[number, number]> = [
+    [1400, 0.86],
+    [1200, 0.82],
     [960, 0.78],
     [840, 0.72],
     [680, 0.64],

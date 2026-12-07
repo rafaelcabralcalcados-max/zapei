@@ -21,6 +21,7 @@ import {
   Plus,
   QrCode,
   RefreshCw,
+  RotateCcw,
   Search,
   Send,
   ShieldCheck,
@@ -32,6 +33,8 @@ import {
   Truck,
   X,
   XCircle,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import type {
   BuyerReleaseOption,
@@ -308,13 +311,79 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   const [selectedProductListing, setSelectedProductListing] =
     useState<CatalogListing | null>(null);
   const [detailPhotoIdx, setDetailPhotoIdx] = useState(0);
+  const [productLightboxOpen, setProductLightboxOpen] = useState(false);
+  const [lightboxZoom, setLightboxZoom] = useState(1);
+  const [lightboxPan, setLightboxPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isLightboxDragging, setIsLightboxDragging] = useState(false);
   const [zoomReceiptUrl, setZoomReceiptUrl] = useState<string | null>(null);
   const [brokenReceiptUrls, setBrokenReceiptUrls] = useState<Record<string, boolean>>({});
   const detailSwipeStartXRef = useRef<number | null>(null);
+  const detailDidSwipeRef = useRef(false);
+  const lightboxDragStartRef = useRef<{
+    x: number;
+    y: number;
+    panX: number;
+    panY: number;
+  } | null>(null);
+  const lightboxPinchRef = useRef<{ dist: number; zoom: number } | null>(null);
+  const lightboxSwipeStartXRef = useRef<number | null>(null);
+  const lightboxLastTapRef = useRef<number>(0);
+
+  const clampLightboxZoom = (z: number) => Math.min(4, Math.max(1, Math.round(z * 100) / 100));
+  const clampLightboxPan = (x: number, y: number, zoom: number) => {
+    if (zoom <= 1) return { x: 0, y: 0 };
+    const maxOffset = Math.min(600, Math.round((zoom - 1) * 260));
+    return {
+      x: Math.max(-maxOffset, Math.min(maxOffset, x)),
+      y: Math.max(-maxOffset, Math.min(maxOffset, y)),
+    };
+  };
+  const resetLightboxTransform = () => {
+    setLightboxZoom(1);
+    setLightboxPan({ x: 0, y: 0 });
+  };
 
   useEffect(() => {
     setDetailPhotoIdx(0);
+    setProductLightboxOpen(false);
+    resetLightboxTransform();
   }, [selectedProductListing?.product.id]);
+
+  useEffect(() => {
+    resetLightboxTransform();
+  }, [detailPhotoIdx, productLightboxOpen]);
+
+  useEffect(() => {
+    if (!productLightboxOpen || !selectedProductListing) return;
+    const total = resolveProductImages(selectedProductListing.product).length;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setProductLightboxOpen(false);
+      } else if (e.key === 'ArrowLeft' && total > 1) {
+        e.preventDefault();
+        setDetailPhotoIdx((prev) => (prev - 1 + total) % total);
+      } else if (e.key === 'ArrowRight' && total > 1) {
+        e.preventDefault();
+        setDetailPhotoIdx((prev) => (prev + 1) % total);
+      } else if (e.key === '+' || e.key === '=') {
+        e.preventDefault();
+        setLightboxZoom((z) => clampLightboxZoom(z + 0.5));
+      } else if (e.key === '-') {
+        e.preventDefault();
+        setLightboxZoom((z) => {
+          const next = clampLightboxZoom(z - 0.5);
+          if (next <= 1) setLightboxPan({ x: 0, y: 0 });
+          return next;
+        });
+      } else if (e.key === '0') {
+        e.preventDefault();
+        resetLightboxTransform();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [productLightboxOpen, selectedProductListing]);
 
   // Android system Back arrow (◀) inside Storefront: close topmost modal/detail, then sub-view, then storefront
   useSystemBackHandler(
@@ -357,6 +426,11 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     Boolean(zoomReceiptUrl),
     () => setZoomReceiptUrl(null),
     BACK_PRIORITY.LIGHTBOX
+  );
+  useSystemBackHandler(
+    productLightboxOpen,
+    () => setProductLightboxOpen(false),
+    BACK_PRIORITY.LIGHTBOX + 1
   );
 
   const anchorDiscountPct = Math.min(
@@ -2980,8 +3054,9 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
           >
             <div className="relative flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
               <div
-                className="relative flex h-64 shrink-0 items-center justify-center bg-white p-2 sm:h-80 sm:p-3 select-none"
+                className="group relative flex h-64 shrink-0 items-center justify-center bg-white p-2 sm:h-80 sm:p-3 select-none"
                 onTouchStart={(e) => {
+                  detailDidSwipeRef.current = false;
                   detailSwipeStartXRef.current = e.touches[0]?.clientX ?? null;
                 }}
                 onTouchEnd={(e) => {
@@ -2991,6 +3066,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                   const endX = e.changedTouches[0]?.clientX ?? startX;
                   const delta = endX - startX;
                   if (Math.abs(delta) < 35) return;
+                  detailDidSwipeRef.current = true;
                   setDetailPhotoIdx((prev) =>
                     delta < 0
                       ? (prev + 1) % detailImages.length
@@ -3001,7 +3077,15 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                 <img
                   src={activePhotoUrl}
                   alt={`${detailListing.product.name} — foto ${activePhotoIndex + 1}`}
-                  className="h-full w-full object-contain"
+                  onClick={() => {
+                    if (detailDidSwipeRef.current) {
+                      detailDidSwipeRef.current = false;
+                      return;
+                    }
+                    setProductLightboxOpen(true);
+                  }}
+                  title="Clique para ampliar e dar zoom"
+                  className="h-full w-full cursor-zoom-in object-contain transition duration-200 group-hover:scale-[1.015]"
                 />
                 {detailShowLotBadge && (
                   <span className="absolute left-3.5 top-3.5 rounded-lg bg-[#0D2B3E]/90 px-2.5 py-1 text-xs font-semibold text-white">
@@ -3014,15 +3098,31 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                     {anchorDiscountPct}% OFF
                   </span>
                 )}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setProductLightboxOpen(true);
+                  }}
+                  aria-label="Ampliar foto com zoom"
+                  title="Ampliar foto com zoom"
+                  className={`absolute ${
+                    detailPackOriginal ? 'left-3.5 top-12' : 'left-3.5 bottom-3'
+                  } inline-flex items-center gap-1.5 rounded-lg bg-slate-900/75 px-2.5 py-1.5 text-[11px] font-bold text-white shadow-sm backdrop-blur-xs transition hover:bg-slate-900/90 active:scale-95 cursor-pointer`}
+                >
+                  <ZoomIn className="h-3.5 w-3.5 shrink-0" />
+                  <span>Ampliar</span>
+                </button>
                 {detailImages.length > 1 && (
                   <>
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={(e) => {
+                        e.stopPropagation();
                         setDetailPhotoIdx(
                           (prev) => (prev - 1 + detailImages.length) % detailImages.length
-                        )
-                      }
+                        );
+                      }}
                       aria-label="Foto anterior"
                       className="absolute left-2.5 top-1/2 -translate-y-1/2 flex h-9 w-9 items-center justify-center rounded-full bg-slate-900/65 text-white shadow-sm transition hover:bg-slate-900/85"
                     >
@@ -3030,9 +3130,10 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
-                        setDetailPhotoIdx((prev) => (prev + 1) % detailImages.length)
-                      }
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDetailPhotoIdx((prev) => (prev + 1) % detailImages.length);
+                      }}
                       aria-label="Próxima foto"
                       className="absolute right-2.5 top-1/2 -translate-y-1/2 flex h-9 w-9 items-center justify-center rounded-full bg-slate-900/65 text-white shadow-sm transition hover:bg-slate-900/85"
                     >
@@ -3463,6 +3564,303 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
           />
         </div>
       )}
+
+      {/* Fullscreen Interactive Product Photo Zoom Lightbox */}
+      {productLightboxOpen && selectedProductListing && (() => {
+        const lbImages = resolveProductImages(selectedProductListing.product);
+        const lbIdx = Math.min(detailPhotoIdx, Math.max(0, lbImages.length - 1));
+        const lbUrl = lbImages[lbIdx] || selectedProductListing.product.imageUrl;
+
+        const handleStepZoom = (delta: number) => {
+          setLightboxZoom((prev) => {
+            const next = clampLightboxZoom(prev + delta);
+            setLightboxPan((p) => clampLightboxPan(p.x, p.y, next));
+            return next;
+          });
+        };
+
+        const handleToggleDoubleZoom = () => {
+          setLightboxZoom((prev) => {
+            const next = prev > 1.25 ? 1 : 2.5;
+            if (next <= 1) setLightboxPan({ x: 0, y: 0 });
+            return next;
+          });
+        };
+
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Foto ampliada de ${selectedProductListing.product.name}`}
+            className="fixed inset-0 z-[120] flex h-[var(--app-height,100dvh)] w-full flex-col overflow-hidden bg-slate-950/96 text-white backdrop-blur-sm select-none"
+          >
+            {/* Top Toolbar */}
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-black/45 px-safe pb-2.5 header-pt-safe sm:px-5">
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-bold text-white">
+                  {selectedProductListing.product.name}
+                </p>
+                <p className="text-[11px] text-slate-300">
+                  {lbImages.length > 1
+                    ? `Foto ${lbIdx + 1} de ${lbImages.length} · `
+                    : ''}
+                  {lightboxZoom > 1
+                    ? 'Arraste para mover · Toque 2x para restaurar'
+                    : 'Toque 2x, use a pinça ou os botões para zoom'}
+                </p>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleStepZoom(-0.5)}
+                  disabled={lightboxZoom <= 1}
+                  aria-label="Diminuir zoom"
+                  title="Diminuir zoom"
+                  className="flex h-9 w-9 items-center justify-center rounded-full bg-white/12 text-white transition hover:bg-white/22 disabled:opacity-35 cursor-pointer"
+                >
+                  <ZoomOut className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={resetLightboxTransform}
+                  title="Restaurar tamanho original"
+                  className="flex h-9 min-w-[54px] items-center justify-center rounded-full bg-white/12 px-2.5 font-mono text-xs font-bold text-white tabular-nums transition hover:bg-white/22 cursor-pointer"
+                >
+                  {Math.round(lightboxZoom * 100)}%
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleStepZoom(0.5)}
+                  disabled={lightboxZoom >= 4}
+                  aria-label="Aumentar zoom"
+                  title="Aumentar zoom"
+                  className="flex h-9 w-9 items-center justify-center rounded-full bg-white/12 text-white transition hover:bg-white/22 disabled:opacity-35 cursor-pointer"
+                >
+                  <ZoomIn className="h-4 w-4" />
+                </button>
+                {lightboxZoom > 1 && (
+                  <button
+                    type="button"
+                    onClick={resetLightboxTransform}
+                    aria-label="Resetar zoom"
+                    title="Resetar zoom"
+                    className="hidden sm:flex h-9 w-9 items-center justify-center rounded-full bg-white/12 text-white transition hover:bg-white/22 cursor-pointer"
+                  >
+                    <RotateCcw className="h-4 w-4" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setProductLightboxOpen(false)}
+                  aria-label="Fechar foto ampliada"
+                  title="Fechar"
+                  className="ml-1 flex h-9 w-9 items-center justify-center rounded-full bg-white/18 text-white transition hover:bg-white/30 cursor-pointer"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Interactive Zoom & Pan Stage */}
+            <div
+              className={`relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-3 sm:p-6 touch-none ${
+                lightboxZoom > 1
+                  ? isLightboxDragging
+                    ? 'cursor-grabbing'
+                    : 'cursor-grab'
+                  : 'cursor-zoom-in'
+              }`}
+              onWheel={(e) => {
+                e.preventDefault();
+                const delta = e.deltaY < 0 ? 0.35 : -0.35;
+                handleStepZoom(delta);
+              }}
+              onMouseDown={(e) => {
+                if (lightboxZoom <= 1) return;
+                e.preventDefault();
+                setIsLightboxDragging(true);
+                lightboxDragStartRef.current = {
+                  x: e.clientX,
+                  y: e.clientY,
+                  panX: lightboxPan.x,
+                  panY: lightboxPan.y,
+                };
+              }}
+              onMouseMove={(e) => {
+                if (!lightboxDragStartRef.current) return;
+                const dx = e.clientX - lightboxDragStartRef.current.x;
+                const dy = e.clientY - lightboxDragStartRef.current.y;
+                setLightboxPan(
+                  clampLightboxPan(
+                    lightboxDragStartRef.current.panX + dx,
+                    lightboxDragStartRef.current.panY + dy,
+                    lightboxZoom
+                  )
+                );
+              }}
+              onMouseUp={() => {
+                lightboxDragStartRef.current = null;
+                setIsLightboxDragging(false);
+              }}
+              onMouseLeave={() => {
+                lightboxDragStartRef.current = null;
+                setIsLightboxDragging(false);
+              }}
+              onTouchStart={(e) => {
+                if (e.touches.length === 2) {
+                  const dx = e.touches[0].clientX - e.touches[1].clientX;
+                  const dy = e.touches[0].clientY - e.touches[1].clientY;
+                  lightboxPinchRef.current = {
+                    dist: Math.hypot(dx, dy) || 1,
+                    zoom: lightboxZoom,
+                  };
+                  lightboxDragStartRef.current = null;
+                  lightboxSwipeStartXRef.current = null;
+                } else if (e.touches.length === 1) {
+                  const t = e.touches[0];
+                  const now = Date.now();
+                  if (now - lightboxLastTapRef.current < 280) {
+                    lightboxLastTapRef.current = 0;
+                    handleToggleDoubleZoom();
+                    return;
+                  }
+                  lightboxLastTapRef.current = now;
+                  if (lightboxZoom > 1) {
+                    setIsLightboxDragging(true);
+                    lightboxDragStartRef.current = {
+                      x: t.clientX,
+                      y: t.clientY,
+                      panX: lightboxPan.x,
+                      panY: lightboxPan.y,
+                    };
+                    lightboxSwipeStartXRef.current = null;
+                  } else {
+                    lightboxSwipeStartXRef.current = t.clientX;
+                  }
+                }
+              }}
+              onTouchMove={(e) => {
+                if (e.touches.length === 2 && lightboxPinchRef.current) {
+                  const dx = e.touches[0].clientX - e.touches[1].clientX;
+                  const dy = e.touches[0].clientY - e.touches[1].clientY;
+                  const curDist = Math.hypot(dx, dy) || 1;
+                  const nextZoom = clampLightboxZoom(
+                    lightboxPinchRef.current.zoom * (curDist / lightboxPinchRef.current.dist)
+                  );
+                  setLightboxZoom(nextZoom);
+                  setLightboxPan((p) => clampLightboxPan(p.x, p.y, nextZoom));
+                } else if (e.touches.length === 1 && lightboxDragStartRef.current) {
+                  const t = e.touches[0];
+                  const dx = t.clientX - lightboxDragStartRef.current.x;
+                  const dy = t.clientY - lightboxDragStartRef.current.y;
+                  setLightboxPan(
+                    clampLightboxPan(
+                      lightboxDragStartRef.current.panX + dx,
+                      lightboxDragStartRef.current.panY + dy,
+                      lightboxZoom
+                    )
+                  );
+                }
+              }}
+              onTouchEnd={(e) => {
+                if (e.touches.length < 2) {
+                  lightboxPinchRef.current = null;
+                }
+                if (e.touches.length === 0) {
+                  lightboxDragStartRef.current = null;
+                  setIsLightboxDragging(false);
+                  if (
+                    lightboxZoom <= 1 &&
+                    lightboxSwipeStartXRef.current !== null &&
+                    lbImages.length > 1
+                  ) {
+                    const endX = e.changedTouches[0]?.clientX ?? lightboxSwipeStartXRef.current;
+                    const delta = endX - lightboxSwipeStartXRef.current;
+                    lightboxSwipeStartXRef.current = null;
+                    if (Math.abs(delta) >= 42) {
+                      setDetailPhotoIdx((prev) =>
+                        delta < 0
+                          ? (prev + 1) % lbImages.length
+                          : (prev - 1 + lbImages.length) % lbImages.length
+                      );
+                    }
+                  } else {
+                    lightboxSwipeStartXRef.current = null;
+                  }
+                }
+              }}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                handleToggleDoubleZoom();
+              }}
+            >
+              <img
+                src={lbUrl}
+                alt={`${selectedProductListing.product.name} — foto ${lbIdx + 1} ampliada`}
+                draggable={false}
+                style={{
+                  transform: `translate3d(${lightboxPan.x}px, ${lightboxPan.y}px, 0) scale(${lightboxZoom})`,
+                  transition: isLightboxDragging ? 'none' : 'transform 160ms ease-out',
+                }}
+                className="max-h-[82dvh] max-w-[94vw] rounded-2xl bg-white object-contain shadow-2xl will-change-transform"
+              />
+
+              {lbImages.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setDetailPhotoIdx((prev) => (prev - 1 + lbImages.length) % lbImages.length);
+                    }}
+                    aria-label="Foto anterior"
+                    className="absolute left-3 top-1/2 -translate-y-1/2 flex h-11 w-11 items-center justify-center rounded-full bg-black/55 text-white ring-1 ring-white/20 backdrop-blur-xs transition hover:bg-black/80 active:scale-95 cursor-pointer"
+                  >
+                    <ChevronLeft className="h-6 w-6" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setDetailPhotoIdx((prev) => (prev + 1) % lbImages.length);
+                    }}
+                    aria-label="Próxima foto"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 flex h-11 w-11 items-center justify-center rounded-full bg-black/55 text-white ring-1 ring-white/20 backdrop-blur-xs transition hover:bg-black/80 active:scale-95 cursor-pointer"
+                  >
+                    <ChevronRight className="h-6 w-6" />
+                  </button>
+                </>
+              )}
+            </div>
+
+            {/* Bottom Thumbnail Strip */}
+            {lbImages.length > 1 && (
+              <div className="flex shrink-0 items-center justify-center gap-2 overflow-x-auto border-t border-white/10 bg-black/50 px-safe pt-2.5 pb-safe-dock">
+                {lbImages.map((img, idx) => (
+                  <button
+                    key={`lb-thumb-${idx}`}
+                    type="button"
+                    onClick={() => setDetailPhotoIdx(idx)}
+                    aria-label={`Ver foto ${idx + 1}`}
+                    className={`flex h-12 w-14 shrink-0 items-center justify-center overflow-hidden rounded-lg border-2 bg-white p-0.5 transition cursor-pointer ${
+                      idx === lbIdx
+                        ? 'border-[#22C55E] ring-2 ring-[#22C55E]/35'
+                        : 'border-white/20 opacity-60 hover:opacity-100'
+                    }`}
+                  >
+                    <img
+                      src={img}
+                      alt={`Miniatura ${idx + 1}`}
+                      className="h-full w-full object-contain"
+                    />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 };
