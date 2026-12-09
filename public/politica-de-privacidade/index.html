@@ -1,0 +1,811 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Política de Privacidade — ChatFi</title>
+    <meta
+      name="description"
+      content="Política de Privacidade oficial do aplicativo ChatFi (br.com.chatfi.app), em conformidade com a LGPD (Lei nº 13.709/2018)."
+    />
+    <meta name="robots" content="index, follow" />
+    <link rel="canonical" href="https://chatfi.com.br/politica-de-privacidade" />
+    <meta property="og:title" content="Política de Privacidade — ChatFi" />
+    <meta
+      property="og:description"
+      content="Saiba como o aplicativo ChatFi (br.com.chatfi.app) coleta, utiliza, protege e trata seus dados pessoais em conformidade com a LGPD."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://chatfi.com.br/politica-de-privacidade" />
+    <meta name="theme-color" content="#FFFFFF" />
+    <style>
+      :root {
+        --bg: #f6f8f7;
+        --surface: #ffffff;
+        --surface-soft: #f1f6f3;
+        --border: #e2e8e5;
+        --text: #111827;
+        --text-secondary: #374151;
+        --text-muted: #6b7280;
+        --brand: #0e7a34;
+        --brand-dark: #0b5d27;
+        --brand-soft: #ecfdf3;
+        --brand-border: #bbf7d0;
+        --radius: 16px;
+        --shadow: 0 4px 20px rgba(15, 23, 42, 0.05);
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      html {
+        scroll-behavior: smooth;
+        -webkit-text-size-adjust: 100%;
+      }
+
+      body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial,
+          sans-serif;
+        background-color: var(--bg);
+        color: var(--text);
+        line-height: 1.68;
+        font-size: 16px;
+      }
+
+      a {
+        color: var(--brand);
+        text-decoration: none;
+      }
+
+      a:hover,
+      a:focus-visible {
+        text-decoration: underline;
+      }
+
+      .topbar {
+        background-color: var(--surface);
+        border-bottom: 1px solid var(--border);
+        position: sticky;
+        top: 0;
+        z-index: 20;
+      }
+
+      .topbar-inner {
+        max-width: 920px;
+        margin: 0 auto;
+        padding: 14px 20px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        flex-wrap: wrap;
+      }
+
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        color: var(--text);
+        font-weight: 800;
+        font-size: 1.125rem;
+        letter-spacing: -0.02em;
+      }
+
+      .brand:hover {
+        text-decoration: none;
+      }
+
+      .brand-mark {
+        width: 36px;
+        height: 36px;
+        border-radius: 10px;
+        background: linear-gradient(135deg, #16a34a 0%, #0e7a34 100%);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        color: #ffffff;
+        flex-shrink: 0;
+      }
+
+      .brand-accent {
+        color: var(--brand);
+      }
+
+      .topbar-link {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 14px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background-color: var(--surface);
+        color: var(--text-secondary);
+        font-size: 0.875rem;
+        font-weight: 600;
+        transition: background-color 0.15s ease, border-color 0.15s ease;
+      }
+
+      .topbar-link:hover {
+        background-color: var(--surface-soft);
+        border-color: var(--brand-border);
+        color: var(--brand-dark);
+        text-decoration: none;
+      }
+
+      .container {
+        max-width: 920px;
+        margin: 0 auto;
+        padding: 28px 20px 56px;
+      }
+
+      .hero {
+        background-color: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 28px 28px 24px;
+        box-shadow: var(--shadow);
+        margin-bottom: 22px;
+      }
+
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 12px;
+        border-radius: 999px;
+        background-color: var(--brand-soft);
+        border: 1px solid var(--brand-border);
+        color: var(--brand-dark);
+        font-size: 0.8125rem;
+        font-weight: 700;
+        margin-bottom: 14px;
+      }
+
+      h1 {
+        margin: 0 0 10px;
+        font-size: clamp(1.65rem, 3.2vw, 2.2rem);
+        line-height: 1.22;
+        letter-spacing: -0.025em;
+        color: var(--text);
+      }
+
+      .hero-subtitle {
+        margin: 0 0 20px;
+        color: var(--text-secondary);
+        font-size: 1rem;
+      }
+
+      .meta-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+        gap: 12px;
+        padding-top: 18px;
+        border-top: 1px solid var(--border);
+      }
+
+      .meta-item {
+        background-color: var(--surface-soft);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 12px 14px;
+      }
+
+      .meta-label {
+        display: block;
+        font-size: 0.75rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--text-muted);
+        margin-bottom: 3px;
+      }
+
+      .meta-value {
+        display: block;
+        font-size: 0.9375rem;
+        font-weight: 600;
+        color: var(--text);
+        word-break: break-word;
+      }
+
+      .mono {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono",
+          "Courier New", monospace;
+        font-size: 0.875rem;
+      }
+
+      .toc {
+        background-color: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 20px 24px;
+        margin-bottom: 22px;
+        box-shadow: var(--shadow);
+      }
+
+      .toc-title {
+        margin: 0 0 12px;
+        font-size: 0.875rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--text-muted);
+      }
+
+      .toc-list {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+        gap: 8px 18px;
+      }
+
+      .toc-list a {
+        display: inline-block;
+        padding: 4px 0;
+        font-size: 0.9375rem;
+        font-weight: 600;
+        color: var(--text-secondary);
+      }
+
+      .toc-list a:hover {
+        color: var(--brand);
+      }
+
+      .content {
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+      }
+
+      .card {
+        background-color: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 24px 28px;
+        box-shadow: var(--shadow);
+        scroll-margin-top: 84px;
+      }
+
+      .card h2 {
+        margin: 0 0 12px;
+        font-size: 1.25rem;
+        line-height: 1.3;
+        letter-spacing: -0.015em;
+        color: var(--text);
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .section-num {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        background-color: var(--brand-soft);
+        border: 1px solid var(--brand-border);
+        color: var(--brand-dark);
+        font-size: 0.875rem;
+        font-weight: 800;
+        flex-shrink: 0;
+      }
+
+      .card p {
+        margin: 0 0 12px;
+        color: var(--text-secondary);
+      }
+
+      .card p:last-child {
+        margin-bottom: 0;
+      }
+
+      .card ul {
+        margin: 8px 0 12px;
+        padding-left: 20px;
+        color: var(--text-secondary);
+      }
+
+      .card li {
+        margin-bottom: 8px;
+      }
+
+      .card li:last-child {
+        margin-bottom: 0;
+      }
+
+      .card strong {
+        color: var(--text);
+      }
+
+      .callout {
+        margin-top: 14px;
+        padding: 14px 16px;
+        border-radius: 12px;
+        background-color: var(--brand-soft);
+        border: 1px solid var(--brand-border);
+        color: #064e23;
+        font-size: 0.9375rem;
+      }
+
+      .callout strong {
+        color: #053b1a;
+      }
+
+      .permissions-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 12px;
+        margin: 14px 0;
+      }
+
+      .perm-box {
+        border: 1px solid var(--border);
+        background-color: var(--surface-soft);
+        border-radius: 12px;
+        padding: 14px 16px;
+      }
+
+      .perm-box h3 {
+        margin: 0 0 6px;
+        font-size: 0.96rem;
+        color: var(--text);
+      }
+
+      .perm-box p {
+        margin: 0;
+        font-size: 0.875rem;
+        color: var(--text-secondary);
+        line-height: 1.55;
+      }
+
+      .contact-card {
+        background: linear-gradient(180deg, #ffffff 0%, #f3faf6 100%);
+        border: 1px solid var(--brand-border);
+      }
+
+      .contact-actions {
+        margin-top: 16px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 12px;
+      }
+
+      .btn-primary {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        padding: 11px 18px;
+        border-radius: 12px;
+        background-color: var(--brand);
+        color: #ffffff;
+        font-weight: 700;
+        font-size: 0.9375rem;
+        transition: background-color 0.15s ease;
+      }
+
+      .btn-primary:hover {
+        background-color: var(--brand-dark);
+        color: #ffffff;
+        text-decoration: none;
+      }
+
+      .btn-secondary {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 11px 16px;
+        border-radius: 12px;
+        border: 1px solid var(--border);
+        background-color: var(--surface);
+        color: var(--text);
+        font-weight: 600;
+        font-size: 0.9375rem;
+      }
+
+      .btn-secondary:hover {
+        background-color: var(--surface-soft);
+        text-decoration: none;
+      }
+
+      .footer {
+        margin-top: 32px;
+        padding-top: 20px;
+        border-top: 1px solid var(--border);
+        text-align: center;
+        color: var(--text-muted);
+        font-size: 0.875rem;
+      }
+
+      .footer p {
+        margin: 4px 0;
+      }
+
+      @media (max-width: 640px) {
+        .container {
+          padding: 18px 14px 40px;
+        }
+
+        .hero,
+        .toc,
+        .card {
+          padding: 18px 16px;
+          border-radius: 14px;
+        }
+
+        .topbar-inner {
+          padding: 12px 14px;
+        }
+
+        .card h2 {
+          font-size: 1.125rem;
+        }
+
+        .btn-primary,
+        .btn-secondary {
+          width: 100%;
+        }
+      }
+
+      @media print {
+        body {
+          background: #ffffff;
+        }
+        .topbar,
+        .toc,
+        .contact-actions {
+          display: none;
+        }
+        .hero,
+        .card {
+          box-shadow: none;
+          border: 1px solid #d1d5db;
+          break-inside: avoid;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a href="https://chatfi.com.br" class="brand" aria-label="Página inicial do ChatFi">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+            </svg>
+          </span>
+          <span>Chat<span class="brand-accent">Fi</span></span>
+        </a>
+        <a href="https://chatfi.com.br" class="topbar-link">Acessar ChatFi</a>
+      </div>
+    </header>
+
+    <main class="container">
+      <section class="hero" aria-labelledby="policy-title">
+        <span class="badge">Documento Público Oficial · LGPD (Lei nº 13.709/2018)</span>
+        <h1 id="policy-title">Política de Privacidade — ChatFi</h1>
+        <p class="hero-subtitle">
+          Esta Política de Privacidade explica de forma clara e transparente como o aplicativo
+          <strong>ChatFi</strong> coleta, utiliza, armazena e protege os dados pessoais de seus
+          usuários, em conformidade com a Lei Geral de Proteção de Dados Pessoais (LGPD — Lei nº
+          13.709/2018) e as diretrizes de privacidade das lojas de aplicativos.
+        </p>
+
+        <div class="meta-grid">
+          <div class="meta-item">
+            <span class="meta-label">Aplicativo</span>
+            <span class="meta-value">ChatFi</span>
+          </div>
+          <div class="meta-item">
+            <span class="meta-label">Pacote (Application ID)</span>
+            <span class="meta-value mono">br.com.chatfi.app</span>
+          </div>
+          <div class="meta-item">
+            <span class="meta-label">Site Oficial</span>
+            <span class="meta-value">
+              <a href="https://chatfi.com.br">https://chatfi.com.br</a>
+            </span>
+          </div>
+          <div class="meta-item">
+            <span class="meta-label">Responsável / Controlador</span>
+            <span class="meta-value">Rafael Cabral de Oliveira</span>
+          </div>
+          <div class="meta-item">
+            <span class="meta-label">Contato e Suporte</span>
+            <span class="meta-value">
+              <a href="mailto:rafaelcabraldeoli@gmail.com">rafaelcabraldeoli@gmail.com</a>
+            </span>
+          </div>
+          <div class="meta-item">
+            <span class="meta-label">Última Atualização</span>
+            <span class="meta-value">Dezembro de 2026</span>
+          </div>
+        </div>
+      </section>
+
+      <nav class="toc" aria-label="Índice da Política de Privacidade">
+        <p class="toc-title">Navegação rápida</p>
+        <ol class="toc-list">
+          <li><a href="#identificacao">1. Identificação do Aplicativo e Responsável</a></li>
+          <li><a href="#dados-coletados">2. Dados Coletados ou Processados</a></li>
+          <li><a href="#uso-dos-dados">3. Como os Dados São Utilizados</a></li>
+          <li><a href="#permissoes">4. Permissões do Dispositivo</a></li>
+          <li><a href="#compartilhamento">5. Compartilhamento de Dados</a></li>
+          <li><a href="#lgpd-seguranca-exclusao">6. LGPD, Retenção, Segurança e Exclusão</a></li>
+          <li><a href="#contato">7. Canal Oficial de Contato e Suporte</a></li>
+        </ol>
+      </nav>
+
+      <div class="content">
+        <section id="identificacao" class="card">
+          <h2><span class="section-num">1</span>Identificação do Aplicativo e Responsável</h2>
+          <p>
+            Esta Política de Privacidade aplica-se ao aplicativo <strong>ChatFi</strong>,
+            identificado pelo nome de pacote <strong class="mono">br.com.chatfi.app</strong>, e aos
+            serviços web associados disponibilizados no domínio oficial
+            <a href="https://chatfi.com.br"><strong>https://chatfi.com.br</strong></a>
+            (incluindo esta página pública acessível em
+            <span class="mono">/politica-de-privacidade</span> e <span class="mono">/privacidade</span>).
+          </p>
+          <p>
+            O responsável legal e controlador pelo tratamento dos dados pessoais no âmbito do
+            ChatFi é <strong>Rafael Cabral de Oliveira</strong>, com canal oficial de atendimento,
+            privacidade e suporte pelo e-mail
+            <a href="mailto:rafaelcabraldeoli@gmail.com"><strong>rafaelcabraldeoli@gmail.com</strong></a>.
+          </p>
+          <p>
+            Ao criar uma conta ou utilizar os recursos do ChatFi, o usuário declara estar ciente das
+            práticas descritas nesta Política.
+          </p>
+        </section>
+
+        <section id="dados-coletados" class="card">
+          <h2><span class="section-num">2</span>Dados Coletados ou Processados</h2>
+          <p>
+            Para oferecer as funcionalidades de comunicação, conta e recursos disponíveis no ChatFi,
+            poderemos coletar ou processar apenas os dados estritamente necessários, conforme o uso
+            realizado pelo usuário:
+          </p>
+          <ul>
+            <li>
+              <strong>Dados de cadastro e conta:</strong> nome de exibição, foto de perfil
+              (opcional), recado/status, preferências de interface e dados de identificação da conta
+              criada pelo usuário.
+            </li>
+            <li>
+              <strong>Telefone ou identificador de acesso:</strong> número de telefone celular,
+              e-mail ou identificador único de acesso/Linha Virtual utilizado para autenticação,
+              localização de contatos e segurança da conta.
+            </li>
+            <li>
+              <strong>Mensagens, chamadas e mídias no chat:</strong> mensagens de texto, áudios,
+              imagens, vídeos, documentos, enquetes, metadados básicos de entrega/leitura e
+              sinalização técnica necessária para estabelecer chamadas de áudio e vídeo entre
+              usuários.
+            </li>
+            <li>
+              <strong>Dados técnicos básicos:</strong> informações de dispositivo, sistema
+              operacional, navegador ou versão do aplicativo, registros de conexão/erros técnicos e
+              tokens de notificação push para entrega de alertas em tempo real.
+            </li>
+            <li>
+              <strong>Informações relacionadas a planos e assinaturas:</strong> dados de status de
+              plano, período de vigência, histórico de contratação, identificadores de transação e
+              informações de cobrança processadas junto a provedores de pagamento autorizados
+              (o ChatFi não armazena números completos de cartão de crédito ou códigos de segurança
+              CVV em seus servidores).
+            </li>
+          </ul>
+        </section>
+
+        <section id="uso-dos-dados" class="card">
+          <h2><span class="section-num">3</span>Como os Dados São Utilizados</h2>
+          <p>
+            Os dados pessoais e técnicos tratados pelo ChatFi são utilizados exclusivamente para
+            finalidades legítimas e diretamente ligadas à prestação do serviço:
+          </p>
+          <ul>
+            <li>
+              <strong>Funcionamento do chat e chamadas:</strong> viabilizar o envio e recebimento de
+              mensagens, mídias, áudios, grupos, vitrines comerciais e chamadas de voz e vídeo com
+              baixa latência.
+            </li>
+            <li>
+              <strong>Autenticação e gerenciamento da conta:</strong> validar o acesso do usuário,
+              sincronizar sessões em dispositivos autorizados e preservar configurações pessoais.
+            </li>
+            <li>
+              <strong>Segurança e prevenção a fraudes:</strong> detectar atividades suspeitas,
+              prevenir spam, acessos indevidos, abusos e proteger a integridade dos usuários e da
+              plataforma.
+            </li>
+            <li>
+              <strong>Gestão de planos e assinaturas:</strong> ativar, renovar, validar ou cancelar
+              planos contratados e cumprir obrigações administrativas ou legais relacionadas.
+            </li>
+            <li>
+              <strong>Atendimento e suporte ao usuário:</strong> responder dúvidas, solicitações de
+              privacidade, demandas técnicas e comunicações enviadas ao suporte oficial.
+            </li>
+          </ul>
+        </section>
+
+        <section id="permissoes" class="card">
+          <h2><span class="section-num">4</span>Permissões do Dispositivo</h2>
+          <p>
+            O ChatFi solicita permissões do dispositivo somente quando necessárias para executar uma
+            funcionalidade acionada pelo usuário e sempre mediante autorização prévia:
+          </p>
+          <div class="permissions-grid">
+            <div class="perm-box">
+              <h3>Microfone</h3>
+              <p>
+                Utilizado apenas quando o usuário grava mensagens de voz ou participa de chamadas de
+                áudio e vídeo.
+              </p>
+            </div>
+            <div class="perm-box">
+              <h3>Câmera</h3>
+              <p>
+                Utilizada apenas para capturar fotos ou vídeos no chat, atualizar a foto de perfil ou
+                realizar chamadas de vídeo.
+              </p>
+            </div>
+            <div class="perm-box">
+              <h3>Notificações</h3>
+              <p>
+                Utilizadas para avisar sobre novas mensagens, ligações recebidas e atualizações
+                relevantes da conta.
+              </p>
+            </div>
+            <div class="perm-box">
+              <h3>Armazenamento e Mídias</h3>
+              <p>
+                Utilizados para selecionar, enviar, reproduzir e salvar fotos, vídeos, áudios e
+                documentos escolhidos pelo usuário.
+              </p>
+            </div>
+          </div>
+          <p>
+            Caso o usuário opte por utilizar recursos adicionais, como compartilhamento voluntário de
+            localização ou importação de contatos, o acesso também dependerá de consentimento
+            específico. Todas as permissões podem ser gerenciadas ou revogadas a qualquer momento nas
+            configurações do dispositivo ou navegador.
+          </p>
+        </section>
+
+        <section id="compartilhamento" class="card">
+          <h2><span class="section-num">5</span>Compartilhamento de Dados</h2>
+          <div class="callout">
+            <strong>Compromisso de privacidade:</strong> o ChatFi <strong>não vende</strong>,
+            não aluga e não comercializa dados pessoais de seus usuários a terceiros para fins de
+            publicidade comportamental ou corretagem de dados.
+          </div>
+          <p style="margin-top: 14px">
+            O compartilhamento de informações ocorre somente quando estritamente necessário para a
+            operação do aplicativo ou cumprimento da lei:
+          </p>
+          <ul>
+            <li>
+              <strong>Provedores essenciais de infraestrutura e hospedagem:</strong> serviços de
+              nuvem, banco de dados, entrega de notificações push e rede de transmissão de mídia
+              indispensáveis para manter o aplicativo disponível e seguro.
+            </li>
+            <li>
+              <strong>Segurança e autenticação:</strong> ferramentas técnicas utilizadas para
+              validação de login, prevenção a fraudes e proteção contra ataques.
+            </li>
+            <li>
+              <strong>Processamento de pagamentos e assinaturas:</strong> gateways e instituições
+              financeiras autorizadas, exclusivamente quando o usuário contrata planos, assinaturas
+              ou realiza pagamentos dentro da plataforma.
+            </li>
+            <li>
+              <strong>Obrigações legais e regulatórias:</strong> quando exigido por lei, autoridade
+              competente ou ordem judicial válida.
+            </li>
+          </ul>
+        </section>
+
+        <section id="lgpd-seguranca-exclusao" class="card">
+          <h2><span class="section-num">6</span>LGPD, Retenção, Segurança e Exclusão de Dados</h2>
+          <p>
+            O tratamento de dados pessoais no ChatFi observa integralmente os princípios e bases
+            legais previstos na <strong>Lei Geral de Proteção de Dados Pessoais (LGPD — Lei nº 13.709/2018)</strong>,
+            incluindo a execução do contrato de uso do aplicativo, o consentimento do titular quando
+            aplicável, o cumprimento de obrigações legais e a proteção contra fraudes.
+          </p>
+          <p>
+            <strong>Segurança e retenção:</strong> adotamos medidas técnicas e administrativas
+            adequadas para proteger os dados contra acesso não autorizado, perda ou alteração
+            indevida, incluindo transmissão criptografada via <strong>HTTPS/TLS</strong>, controles
+            de autenticação e armazenamento mínimo necessário. Os dados são mantidos apenas pelo
+            tempo necessário para a prestação dos serviços, enquanto a conta permanecer ativa ou pelo
+            prazo exigido por obrigações legais/regulatórias.
+          </p>
+          <p>
+            <strong>Seus direitos conforme a LGPD (art. 18):</strong> você pode solicitar a qualquer
+            momento a confirmação da existência de tratamento, acesso aos dados, correção de dados
+            incompletos ou desatualizados, anonimização, portabilidade, revogação de consentimento e
+            eliminação dos dados pessoais tratados com base no seu consentimento.
+          </p>
+          <p>
+            <strong>Como solicitar exclusão de conta ou dados pessoais:</strong>
+          </p>
+          <ul>
+            <li>
+              Envie uma solicitação para o e-mail oficial
+              <a href="mailto:rafaelcabraldeoli@gmail.com"><strong>rafaelcabraldeoli@gmail.com</strong></a>
+              com o assunto <strong>"Exclusão de Conta e Dados — ChatFi"</strong>.
+            </li>
+            <li>
+              Informe o nome cadastrado e o número de telefone, e-mail ou identificador de acesso
+              vinculado à sua conta para confirmação segura de titularidade.
+            </li>
+            <li>
+              Após a confirmação, a conta e os dados pessoais associados serão excluídos ou
+              anonimizados em prazo razoável e em conformidade com a LGPD (respeitados eventuais
+              registros cuja guarda seja obrigatória por lei, como registros fiscais ou de prevenção
+              a fraudes).
+            </li>
+          </ul>
+          <p>
+            <strong>Alterações nesta Política:</strong> esta Política de Privacidade pode ser
+            atualizada periodicamente para refletir melhorias no aplicativo ou adequações legais. A
+            versão vigente estará sempre disponível publicamente neste endereço.
+          </p>
+        </section>
+
+        <section id="contato" class="card contact-card">
+          <h2><span class="section-num">7</span>Canal Oficial de Contato e Suporte</h2>
+          <p>
+            Em caso de dúvidas sobre esta Política de Privacidade, exercício de direitos previstos na
+            LGPD, solicitações de exclusão de conta/dados ou suporte ao usuário do aplicativo
+            <strong>ChatFi</strong> (<span class="mono">br.com.chatfi.app</span>), entre em contato
+            diretamente pelo canal oficial abaixo:
+          </p>
+          <ul>
+            <li><strong>Responsável:</strong> Rafael Cabral de Oliveira</li>
+            <li>
+              <strong>E-mail oficial de suporte e privacidade:</strong>
+              <a href="mailto:rafaelcabraldeoli@gmail.com">rafaelcabraldeoli@gmail.com</a>
+            </li>
+            <li>
+              <strong>Site oficial:</strong>
+              <a href="https://chatfi.com.br">https://chatfi.com.br</a>
+            </li>
+          </ul>
+          <div class="contact-actions">
+            <a
+              href="mailto:rafaelcabraldeoli@gmail.com?subject=Privacidade%20e%20Suporte%20-%20ChatFi"
+              class="btn-primary"
+            >
+              Enviar e-mail para o suporte
+            </a>
+            <a href="https://chatfi.com.br" class="btn-secondary">Voltar ao site ChatFi</a>
+          </div>
+        </section>
+      </div>
+
+      <footer class="footer">
+        <p>
+          <strong>ChatFi</strong> (<span class="mono">br.com.chatfi.app</span>) · Responsável:
+          Rafael Cabral de Oliveira
+        </p>
+        <p>
+          <a href="https://chatfi.com.br">https://chatfi.com.br</a> · Contato:
+          <a href="mailto:rafaelcabraldeoli@gmail.com">rafaelcabraldeoli@gmail.com</a>
+        </p>
+      </footer>
+    </main>
+  </body>
+</html>

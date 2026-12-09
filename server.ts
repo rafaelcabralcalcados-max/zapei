@@ -6837,54 +6837,18 @@ async function startServer(): Promise<void> {
     );
   });
 
-  // Public unauthenticated LGPD Privacy Policy page (Google Play Console Data Safety link)
-  app.get('/privacidade', (_req: Request, res: Response) => {
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.send(`<!doctype html>
-<html lang="pt-BR">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Política de Privacidade e Termos — ChatFi</title>
-  <style>
-    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 0; background: #f8fafc; color: #0f172a; line-height: 1.6; }
-    header { background: #0B5D27; color: #fff; padding: 24px 16px; }
-    main { max-width: 780px; margin: 24px auto; padding: 0 16px 48px; }
-    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 24px; box-shadow: 0 1px 3px rgba(0,0,0,0.04); }
-    h1 { margin: 0 0 6px; font-size: 1.4rem; }
-    h2 { margin-top: 24px; font-size: 1.05rem; color: #0B5D27; }
-    a { color: #0E7A34; font-weight: 600; }
-    .pill { display: inline-block; background: rgba(255,255,255,0.16); padding: 4px 10px; border-radius: 8px; font-size: 0.78rem; }
-  </style>
-</head>
-<body>
-  <header>
-    <div style="max-width:780px;margin:0 auto;">
-      <span class="pill">ChatFi · LGPD (Lei nº 13.709/2018)</span>
-      <h1 style="margin-top:10px;">Política de Privacidade e Termos de Uso</h1>
-      <p style="margin:0;font-size:0.9rem;opacity:0.92;">Comunicação direta, Linha Virtual por CPF e vitrines comerciais</p>
-    </div>
-  </header>
-  <main>
-    <div class="card">
-      <p>O <strong>ChatFi</strong> trata seus dados pessoais em conformidade com a Lei Geral de Proteção de Dados (LGPD — Lei nº 13.709/2018).</p>
-      <h2>1. Dados coletados e finalidade</h2>
-      <ul>
-        <li><strong>Identidade e acesso:</strong> número de telefone (verificado por SMS) ou CPF (armazenado exclusivamente via hash criptográfico SHA-256) vinculado à sua Linha Virtual (<code>CFI-XXXX-XXXX</code>, limitada a 1 por CPF; linhas reais de operadora não possuem limite por CPF).</li>
-        <li><strong>Mensagens, grupos e mídias:</strong> mensagens e arquivos compartilhados em conversas individuais e grupos ficam armazenados localmente no seu aparelho. Arquivos em trânsito são removidos automaticamente do servidor após a entrega ao destinatário ou expiração.</li>
-        <li><strong>Pedidos e pagamentos:</strong> quando você realiza ou recebe uma compra nas vitrines, os dados necessários de pagamento (Split via Asaas) e entrega (endereço e identificação dos volumes) são compartilhados apenas com os participantes autorizados do pedido. Em vendas com revendedor parceiro, o endereço do comprador não é exibido ao anunciante sem escolha explícita do revendedor.</li>
-        <li><strong>Permissões do aparelho:</strong> câmera, microfone, notificações e armazenamento local são utilizados somente mediante sua ação direta (chamadas de áudio/vídeo, gravação de áudio, captura de fotos/QR Code e salvamento de mídias).</li>
-      </ul>
-      <h2>2. Segurança e prevenção a fraudes</h2>
-      <p>Registros de banimento comercial por má-fé na entrega são preservados para impedir evasão por recadastro, mantendo preservada a comunicação pessoal.</p>
-      <h2>3. Exclusão de conta e contato</h2>
-      <p>Você pode excluir sua conta e seus dados pessoais diretamente pelo app conforme explicado em <a href="/exclusao-de-conta">/exclusao-de-conta</a>. Dúvidas ou solicitações de privacidade: <a href="mailto:suporte.chatfi@gmail.com">suporte.chatfi@gmail.com</a>.</p>
-      <p style="margin-top:24px;"><a href="/">← Voltar para o ChatFi</a></p>
-    </div>
-  </main>
-</body>
-</html>`);
-  });
+  // Public unauthenticated standalone HTML5 LGPD Privacy Policy page (Google Play / App Store link)
+  app.get(
+    ['/politica-de-privacidade', '/politica-de-privacidade/', '/privacidade', '/privacidade/'],
+    (_req: Request, res: Response) => {
+      const prodFile = path.resolve(__dirname, 'dist', 'politica-de-privacidade', 'index.html');
+      const publicFile = path.resolve(__dirname, 'public', 'politica-de-privacidade', 'index.html');
+      const targetFile = fs.existsSync(prodFile) ? prodFile : publicFile;
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.sendFile(targetFile);
+    }
+  );
 
   // Public unauthenticated Account Deletion instructions page (Google Play Console Data Safety link)
   app.get('/exclusao-de-conta', (_req: Request, res: Response) => {
