@@ -79,11 +79,21 @@ export function sanitizeProductColorVariants(
     const stockBoxes = Number.isFinite(parsedStock)
       ? Math.min(100000, Math.max(0, Math.round(parsedStock)))
       : 0;
+    const rawPhotoIdx = obj.photoIndex;
+    const parsedPhotoIdx =
+      rawPhotoIdx !== undefined && rawPhotoIdx !== null && rawPhotoIdx !== ''
+        ? Number(rawPhotoIdx)
+        : NaN;
+    const photoIndex =
+      Number.isInteger(parsedPhotoIdx) && parsedPhotoIdx >= 0 && parsedPhotoIdx < 10
+        ? parsedPhotoIdx
+        : undefined;
 
     out.push({
       name,
       hex: validHex,
       stockBoxes,
+      ...(photoIndex !== undefined ? { photoIndex } : {}),
     });
     if (out.length >= MAX_PRODUCT_COLOR_VARIANTS) break;
   }
@@ -115,6 +125,34 @@ export function getFirstAvailableColorVariant(
 ): ProductColorVariant | undefined {
   if (!Array.isArray(variants) || variants.length === 0) return undefined;
   return variants.find((v) => v.stockBoxes > 0) || variants[0];
+}
+
+/**
+ * Resolves which gallery photo index (0-based) corresponds to a selected color.
+ * Uses the explicit `photoIndex` if linked by the advertiser, and seamlessly falls back
+ * to the color's position index (0 -> photo 1, 1 -> photo 2, ...) for existing ads.
+ */
+export function resolvePhotoIndexForColor(
+  variants: ProductColorVariant[] | undefined,
+  colorName: string | undefined,
+  totalPhotos: number
+): number {
+  if (totalPhotos <= 1 || !Array.isArray(variants) || variants.length === 0 || !colorName) {
+    return 0;
+  }
+  const targetKey = normalizeColorKey(colorName);
+  const idx = variants.findIndex((v) => normalizeColorKey(v.name) === targetKey);
+  if (idx < 0) return 0;
+  const variant = variants[idx];
+  if (
+    typeof variant.photoIndex === 'number' &&
+    Number.isInteger(variant.photoIndex) &&
+    variant.photoIndex >= 0 &&
+    variant.photoIndex < totalPhotos
+  ) {
+    return variant.photoIndex;
+  }
+  return idx < totalPhotos ? idx : 0;
 }
 
 export function adjustColorVariantsStock(

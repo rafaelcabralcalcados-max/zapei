@@ -302,6 +302,11 @@ service cloud.firestore {
             && data.colorVariants[0].stockBoxes is number
             && data.colorVariants[0].stockBoxes >= 0
             && data.colorVariants[0].stockBoxes <= 100000
+            && (!('photoIndex' in data.colorVariants[0]) || (
+              data.colorVariants[0].photoIndex is number
+              && data.colorVariants[0].photoIndex >= 0
+              && data.colorVariants[0].photoIndex < 10
+            ))
           ))
         ))
         && data.gradeRaw is string && data.gradeRaw.size() >= 1 && data.gradeRaw.size() <= 200

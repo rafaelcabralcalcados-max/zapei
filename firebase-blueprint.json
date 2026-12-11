@@ -208,7 +208,7 @@
         "stockBoxes": { "type": "number" },
         "colorVariants": {
           "type": "array",
-          "description": "Optional per-color stock options (up to 24 entries, each with name, optional hex, and stockBoxes)."
+          "description": "Optional per-color stock options (up to 24 entries, each with name, optional hex, stockBoxes, and optional photoIndex 0..9)."
         },
         "gradeRaw": { "type": "string", "minLength": 1, "maxLength": 200 },
         "imageUrl": { "type": "string", "minLength": 1, "maxLength": 350000 },

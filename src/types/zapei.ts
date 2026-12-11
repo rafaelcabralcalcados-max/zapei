@@ -246,6 +246,7 @@ export interface ProductColorVariant {
   name: string;
   hex?: string;
   stockBoxes: number;
+  photoIndex?: number;
 }
 
 export interface Product {

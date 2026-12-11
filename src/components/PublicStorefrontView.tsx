@@ -60,6 +60,7 @@ import {
   getFirstAvailableColorVariant,
   inferPresetColorHex,
   normalizeColorKey,
+  resolvePhotoIndexForColor,
 } from '../lib/colorVariants';
 import {
   MAX_PRODUCT_IMAGES,
@@ -376,7 +377,19 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   };
 
   useEffect(() => {
-    setDetailPhotoIdx(0);
+    const product = selectedProductListing?.product;
+    if (product && product.colorVariants && product.colorVariants.length > 0) {
+      const chosenName = selectedColorByProduct[product.id];
+      const activeColor =
+        (chosenName ? findColorVariant(product.colorVariants, chosenName) : undefined) ||
+        getFirstAvailableColorVariant(product.colorVariants);
+      const imgs = getResolvedGalleryForProduct(product);
+      setDetailPhotoIdx(
+        resolvePhotoIndexForColor(product.colorVariants, activeColor?.name, imgs.length)
+      );
+    } else {
+      setDetailPhotoIdx(0);
+    }
     setProductLightboxOpen(false);
     resetLightboxTransform();
   }, [selectedProductListing?.product.id]);
@@ -1189,6 +1202,15 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                       !singleAsset && hasStructuredGrade(listing.product.gradeRaw);
                     const cardImages = resolveProductImages(listing.product);
                     const cardPhotoCount = resolveProductPhotoCount(listing.product);
+                    const cardPhotoIdx = hasColors
+                      ? resolvePhotoIndexForColor(
+                          colorVariants,
+                          activeColor?.name,
+                          cardImages.length
+                        )
+                      : 0;
+                    const cardDisplayImage =
+                      cardImages[cardPhotoIdx] || cardImages[0] || listing.product.imageUrl;
 
                     return (
                       <article
@@ -1201,8 +1223,12 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                           className="group relative flex h-52 w-full items-center justify-center overflow-hidden bg-white p-2 text-left"
                         >
                           <img
-                            src={cardImages[0] || listing.product.imageUrl}
-                            alt={listing.product.name}
+                            src={cardDisplayImage}
+                            alt={
+                              activeColor
+                                ? `${listing.product.name} — ${activeColor.name}`
+                                : listing.product.name
+                            }
                             className="h-full w-full object-contain transition duration-300 group-hover:scale-105"
                           />
                           {showLotBadge && (
@@ -1641,6 +1667,18 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                           const itemMaxStock = matchedColorVariant
                             ? matchedColorVariant.stockBoxes
                             : listing.product.stockBoxes;
+                          const cartItemImages = resolveProductImages(listing.product);
+                          const cartItemPhotoIdx = colorName
+                            ? resolvePhotoIndexForColor(
+                                listing.product.colorVariants,
+                                colorName,
+                                cartItemImages.length
+                              )
+                            : 0;
+                          const cartItemImageUrl =
+                            cartItemImages[cartItemPhotoIdx] ||
+                            cartItemImages[0] ||
+                            listing.product.imageUrl;
                           return (
                             <div
                               key={`${listing.product.id}-${normalizeColorKey(colorName) || 'default'}`}
@@ -1648,8 +1686,12 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                             >
                               <div className="flex items-center gap-3 min-w-0">
                                 <img
-                                  src={listing.product.imageUrl}
-                                  alt={listing.product.name}
+                                  src={cartItemImageUrl}
+                                  alt={
+                                    colorName
+                                      ? `${listing.product.name} — ${colorName}`
+                                      : listing.product.name
+                                  }
                                   className="h-12 w-12 shrink-0 rounded-lg object-contain bg-slate-50 border border-slate-100"
                                 />
                                 <div className="min-w-0">
@@ -3617,12 +3659,18 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                             key={`detail-color-${variant.name}`}
                             type="button"
                             disabled={isSoldOut}
-                            onClick={() =>
+                            onClick={() => {
                               setSelectedColorByProduct((prev) => ({
                                 ...prev,
                                 [detailListing.product.id]: variant.name,
-                              }))
-                            }
+                              }));
+                              const nextPhotoIdx = resolvePhotoIndexForColor(
+                                detailColorVariants,
+                                variant.name,
+                                detailImages.length
+                              );
+                              setDetailPhotoIdx(nextPhotoIdx);
+                            }}
                             className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
                               isSoldOut
                                 ? 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 line-through opacity-60'

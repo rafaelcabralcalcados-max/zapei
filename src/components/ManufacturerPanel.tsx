@@ -56,6 +56,7 @@ import {
   MAX_PRODUCT_COLOR_VARIANTS,
   normalizeColorKey,
   PRESET_PRODUCT_COLORS,
+  resolvePhotoIndexForColor,
   sumColorVariantsStock,
 } from '../lib/colorVariants';
 import {
@@ -964,7 +965,16 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
         return prev.filter((c) => normalizeColorKey(c.name) !== key);
       }
       if (prev.length >= MAX_PRODUCT_COLOR_VARIANTS) return prev;
-      return [...prev, { name: preset.name, hex: preset.hex, stockBoxes: 1 }];
+      const defaultPhotoIndex = prev.length < prodImageUrls.length ? prev.length : undefined;
+      return [
+        ...prev,
+        {
+          name: preset.name,
+          hex: preset.hex,
+          stockBoxes: 1,
+          ...(defaultPhotoIndex !== undefined ? { photoIndex: defaultPhotoIndex } : {}),
+        },
+      ];
     });
   };
 
@@ -988,7 +998,16 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
         );
       }
       if (prev.length >= MAX_PRODUCT_COLOR_VARIANTS) return prev;
-      return [...prev, { name: cleanedName, hex: resolvedHex, stockBoxes: safeQty }];
+      const defaultPhotoIndex = prev.length < prodImageUrls.length ? prev.length : undefined;
+      return [
+        ...prev,
+        {
+          name: cleanedName,
+          hex: resolvedHex,
+          stockBoxes: safeQty,
+          ...(defaultPhotoIndex !== undefined ? { photoIndex: defaultPhotoIndex } : {}),
+        },
+      ];
     });
     setNewColorName('');
     setNewColorStock('1');
@@ -999,6 +1018,14 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
     setProdColors((prev) =>
       prev.map((c) =>
         normalizeColorKey(c.name) === colorKey ? { ...c, stockBoxes: clamped } : c
+      )
+    );
+  };
+
+  const updateDraftColorPhoto = (colorKey: string, photoIdx: number) => {
+    setProdColors((prev) =>
+      prev.map((c) =>
+        normalizeColorKey(c.name) === colorKey ? { ...c, photoIndex: photoIdx } : c
       )
     );
   };
@@ -1162,6 +1189,20 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
   const handleRemoveProductPhoto = (index: number) => {
     setProdImageUrls((prev) => prev.filter((_, idx) => idx !== index));
     setProdImageNames((prev) => prev.filter((_, idx) => idx !== index));
+    setProdColors((prev) =>
+      prev.map((c) => {
+        if (typeof c.photoIndex !== 'number') return c;
+        if (c.photoIndex === index) {
+          const nextCopy = { ...c };
+          delete nextCopy.photoIndex;
+          return nextCopy;
+        }
+        if (c.photoIndex > index) {
+          return { ...c, photoIndex: c.photoIndex - 1 };
+        }
+        return c;
+      })
+    );
     setModerationWarning('');
   };
 
@@ -1177,6 +1218,14 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
       const [chosen] = next.splice(index, 1);
       return [chosen ?? 'Foto de capa', ...next];
     });
+    setProdColors((prev) =>
+      prev.map((c) => {
+        if (typeof c.photoIndex !== 'number') return c;
+        if (c.photoIndex === index) return { ...c, photoIndex: 0 };
+        if (c.photoIndex < index) return { ...c, photoIndex: c.photoIndex + 1 };
+        return c;
+      })
+    );
   };
 
   const handleAddFavoriteGrade = async () => {
@@ -2473,58 +2522,107 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
 
                     {prodColors.length > 0 && (
                       <div className="space-y-2 pt-1">
-                        {prodColors.map((variant) => {
+                        {prodColors.map((variant, variantIdx) => {
                           const cKey = normalizeColorKey(variant.name);
+                          const activePhotoIdx =
+                            prodImageUrls.length > 0
+                              ? resolvePhotoIndexForColor(
+                                  prodColors,
+                                  variant.name,
+                                  prodImageUrls.length
+                                )
+                              : -1;
                           return (
                             <div
                               key={cKey}
-                              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2"
+                              className="rounded-xl border border-slate-200 bg-white px-3 py-2 space-y-2"
                             >
-                              <div className="flex items-center gap-2 min-w-0">
-                                <span
-                                  className="h-4 w-4 shrink-0 rounded-full border border-slate-300 shadow-inner"
-                                  style={{ backgroundColor: variant.hex || inferPresetColorHex(variant.name) }}
-                                />
-                                <span className="truncate text-xs font-bold text-slate-800">
-                                  {variant.name}
-                                </span>
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span
+                                    className="h-4 w-4 shrink-0 rounded-full border border-slate-300 shadow-inner"
+                                    style={{ backgroundColor: variant.hex || inferPresetColorHex(variant.name) }}
+                                  />
+                                  <span className="truncate text-xs font-bold text-slate-800">
+                                    {variant.name}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-[11px] text-slate-500">Estoque:</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => updateDraftColorStock(cKey, variant.stockBoxes - 1)}
+                                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                                  >
+                                    <Minus className="h-3.5 w-3.5" />
+                                  </button>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    max="100000"
+                                    value={variant.stockBoxes}
+                                    onChange={(e) => {
+                                      const parsed = Number.parseInt(e.target.value, 10);
+                                      updateDraftColorStock(cKey, Number.isNaN(parsed) ? 0 : parsed);
+                                    }}
+                                    className="h-8 w-16 rounded-lg border border-slate-200 bg-white px-2 text-center font-mono text-xs font-bold tabular-nums focus:border-[#0E7A34] focus:outline-none"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => updateDraftColorStock(cKey, variant.stockBoxes + 1)}
+                                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                                  >
+                                    <Plus className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => removeDraftColor(cKey)}
+                                    title="Remover cor"
+                                    className="ml-1 flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600"
+                                  >
+                                    <X className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
                               </div>
-                              <div className="flex items-center gap-1.5">
-                                <span className="text-[11px] text-slate-500">Estoque:</span>
-                                <button
-                                  type="button"
-                                  onClick={() => updateDraftColorStock(cKey, variant.stockBoxes - 1)}
-                                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
-                                >
-                                  <Minus className="h-3.5 w-3.5" />
-                                </button>
-                                <input
-                                  type="number"
-                                  min="0"
-                                  max="100000"
-                                  value={variant.stockBoxes}
-                                  onChange={(e) => {
-                                    const parsed = Number.parseInt(e.target.value, 10);
-                                    updateDraftColorStock(cKey, Number.isNaN(parsed) ? 0 : parsed);
-                                  }}
-                                  className="h-8 w-16 rounded-lg border border-slate-200 bg-white px-2 text-center font-mono text-xs font-bold tabular-nums focus:border-[#0E7A34] focus:outline-none"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() => updateDraftColorStock(cKey, variant.stockBoxes + 1)}
-                                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
-                                >
-                                  <Plus className="h-3.5 w-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => removeDraftColor(cKey)}
-                                  title="Remover cor"
-                                  className="ml-1 flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600"
-                                >
-                                  <X className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
+
+                              {prodImageUrls.length > 1 && (
+                                <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2">
+                                  <span className="text-[10px] font-semibold text-slate-500 mr-0.5">
+                                    Foto desta cor:
+                                  </span>
+                                  {prodImageUrls.map((thumbUrl, pIdx) => {
+                                    const isLinked = activePhotoIdx === pIdx;
+                                    return (
+                                      <button
+                                        key={`${cKey}-photo-${variantIdx}-${pIdx}`}
+                                        type="button"
+                                        onClick={() => updateDraftColorPhoto(cKey, pIdx)}
+                                        title={`Vincular Foto ${pIdx + 1} à cor ${variant.name}`}
+                                        className={`relative h-9 w-9 shrink-0 overflow-hidden rounded-lg border-2 bg-white p-0.5 transition cursor-pointer ${
+                                          isLinked
+                                            ? 'border-[#0E7A34] ring-2 ring-[#0E7A34]/25'
+                                            : 'border-slate-200 opacity-65 hover:opacity-100'
+                                        }`}
+                                      >
+                                        <img
+                                          src={thumbUrl}
+                                          alt={`Foto ${pIdx + 1}`}
+                                          className="h-full w-full object-contain"
+                                        />
+                                        <span
+                                          className={`absolute bottom-0 right-0 rounded-tl px-1 text-[8px] font-bold leading-tight ${
+                                            isLinked
+                                              ? 'bg-[#0E7A34] text-white'
+                                              : 'bg-slate-800/75 text-white'
+                                          }`}
+                                        >
+                                          {pIdx + 1}
+                                        </span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
                             </div>
                           );
                         })}
@@ -2942,14 +3040,32 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                                         : 'border-slate-200 bg-slate-100/80 text-slate-400'
                                     }`}
                                   >
-                                    <span
-                                      className="h-3 w-3 shrink-0 rounded-full border border-black/15"
-                                      style={{
-                                        backgroundColor:
-                                          variant.hex || inferPresetColorHex(variant.name),
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const baseImgs = resolveProductImages(product);
+                                        const targetIdx = resolvePhotoIndexForColor(
+                                          product.colorVariants,
+                                          variant.name,
+                                          baseImgs.length
+                                        );
+                                        setPreviewProduct(product);
+                                        setPreviewImages(baseImgs);
+                                        setPreviewPhotoIdx(targetIdx);
+                                        setLoadingPreviewPhotos(false);
                                       }}
-                                    />
-                                    <span className="font-semibold">{variant.name}</span>
+                                      title={`Ver foto da cor ${variant.name}`}
+                                      className="inline-flex items-center gap-1.5 hover:text-[#0E7A34] cursor-pointer"
+                                    >
+                                      <span
+                                        className="h-3 w-3 shrink-0 rounded-full border border-black/15"
+                                        style={{
+                                          backgroundColor:
+                                            variant.hex || inferPresetColorHex(variant.name),
+                                        }}
+                                      />
+                                      <span className="font-semibold">{variant.name}</span>
+                                    </button>
                                     <button
                                       type="button"
                                       onClick={() => adjustColor(-1)}
