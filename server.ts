@@ -2838,6 +2838,7 @@ async function startServer(): Promise<void> {
     items: Array<{
       productId: string;
       productName: string;
+      selectedColor?: string;
       boxesRequested: number;
       availability: string;
     }>;
@@ -2855,6 +2856,9 @@ async function startServer(): Promise<void> {
       .map((it) => ({
         productId: String(it.productId || ''),
         productName: String(it.productName || 'Produto'),
+        selectedColor: typeof it.selectedColor === 'string' && it.selectedColor.trim()
+          ? it.selectedColor.trim().slice(0, 40)
+          : undefined,
         boxesRequested: Math.max(0, Math.round(Number(it.boxesRequested || 0))),
         availability: String(it.availability || 'pending'),
       }));
@@ -4711,7 +4715,16 @@ async function startServer(): Promise<void> {
       }
 
       const subOrders = Array.from(subById.values());
-      const boxesToRestoreByProduct = new Map<string, { productName: string; boxes: number }>();
+      const normalizeServerColorKey = (name?: string) =>
+        (name || '')
+          .trim()
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '');
+      const boxesToRestoreByProduct = new Map<
+        string,
+        { productName: string; boxes: number; byColor: Map<string, number> }
+      >();
 
       for (const sub of subOrders) {
         if (sub.status === 'cancelled') continue;
@@ -4725,11 +4738,18 @@ async function startServer(): Promise<void> {
         for (const item of sub.items) {
           if (item.availability === 'unavailable') continue;
           if (!VALID_UID_REGEX.test(item.productId) || item.boxesRequested <= 0) continue;
-          const prev = boxesToRestoreByProduct.get(item.productId);
-          boxesToRestoreByProduct.set(item.productId, {
+          const prev = boxesToRestoreByProduct.get(item.productId) || {
             productName: item.productName,
-            boxes: (prev?.boxes || 0) + item.boxesRequested,
-          });
+            boxes: 0,
+            byColor: new Map<string, number>(),
+          };
+          prev.productName = item.productName || prev.productName;
+          prev.boxes += item.boxesRequested;
+          const colorKey = normalizeServerColorKey(item.selectedColor);
+          if (colorKey) {
+            prev.byColor.set(colorKey, (prev.byColor.get(colorKey) || 0) + item.boxesRequested);
+          }
+          boxesToRestoreByProduct.set(item.productId, prev);
         }
       }
 
@@ -4804,19 +4824,58 @@ async function startServer(): Promise<void> {
       for (const [productId, restoreInfo] of boxesToRestoreByProduct.entries()) {
         const prodMeta = await firestoreRestGetDocWithMeta('products', productId, idToken);
         if (!prodMeta) continue;
-        const currentStock = Math.max(0, Number(prodMeta.data.stockBoxes ?? 0));
-        const nextStock = Math.min(100000, currentStock + restoreInfo.boxes);
+        const rawColorVariants = Array.isArray(prodMeta.data.colorVariants)
+          ? (prodMeta.data.colorVariants as unknown[])
+              .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+              .map((c) => ({
+                name: String(c.name || '').trim().slice(0, 40),
+                ...(typeof c.hex === 'string' && c.hex.trim()
+                  ? { hex: c.hex.trim().slice(0, 16) }
+                  : {}),
+                stockBoxes: Math.min(100000, Math.max(0, Math.round(Number(c.stockBoxes ?? 0)))),
+              }))
+              .filter((c) => c.name.length > 0)
+              .slice(0, 24)
+          : [];
+
+        let nextColorVariants: typeof rawColorVariants | null = null;
+        let nextStock = Math.min(
+          100000,
+          Math.max(0, Number(prodMeta.data.stockBoxes ?? 0)) + restoreInfo.boxes
+        );
+
+        if (rawColorVariants.length > 0 && restoreInfo.byColor.size > 0) {
+          nextColorVariants = rawColorVariants.map((variant) => {
+            const delta = restoreInfo.byColor.get(normalizeServerColorKey(variant.name)) || 0;
+            return {
+              ...variant,
+              stockBoxes: Math.min(100000, variant.stockBoxes + delta),
+            };
+          });
+          nextStock = Math.min(
+            100000,
+            nextColorVariants.reduce((sum, v) => sum + v.stockBoxes, 0)
+          );
+        }
+
+        const coreFields: Record<string, unknown> = {
+          stockBoxes: encodeFirestoreRestValue(nextStock),
+          isSoldOutToday: encodeFirestoreRestValue(nextStock <= 0),
+          lastStockOrderId: encodeFirestoreRestValue(orderId),
+        };
+        const coreFieldPaths = ['stockBoxes', 'isSoldOutToday', 'lastStockOrderId'];
+        if (nextColorVariants) {
+          coreFields.colorVariants = encodeFirestoreRestValue(nextColorVariants);
+          coreFieldPaths.push('colorVariants');
+        }
+
         coreWrites.push({
           update: {
             name: `${docBase}/products/${productId}`,
-            fields: {
-              stockBoxes: encodeFirestoreRestValue(nextStock),
-              isSoldOutToday: encodeFirestoreRestValue(nextStock <= 0),
-              lastStockOrderId: encodeFirestoreRestValue(orderId),
-            },
+            fields: coreFields,
           },
           updateMask: {
-            fieldPaths: ['stockBoxes', 'isSoldOutToday', 'lastStockOrderId'],
+            fieldPaths: coreFieldPaths,
           },
           updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
           ...(prodMeta.updateTime
@@ -4824,16 +4883,22 @@ async function startServer(): Promise<void> {
             : {}),
         });
         if (String(prodMeta.data.factoryId || '') === actorUid) {
+          const directFields: Record<string, unknown> = {
+            stockBoxes: encodeFirestoreRestValue(nextStock),
+            isSoldOutToday: encodeFirestoreRestValue(nextStock <= 0),
+          };
+          const directPaths = ['stockBoxes', 'isSoldOutToday'];
+          if (nextColorVariants) {
+            directFields.colorVariants = encodeFirestoreRestValue(nextColorVariants);
+            directPaths.push('colorVariants');
+          }
           factoryDirectProductWrites.push({
             update: {
               name: `${docBase}/products/${productId}`,
-              fields: {
-                stockBoxes: encodeFirestoreRestValue(nextStock),
-                isSoldOutToday: encodeFirestoreRestValue(nextStock <= 0),
-              },
+              fields: directFields,
             },
             updateMask: {
-              fieldPaths: ['stockBoxes', 'isSoldOutToday'],
+              fieldPaths: directPaths,
             },
             updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
             ...(prodMeta.updateTime
@@ -6805,39 +6870,7 @@ async function startServer(): Promise<void> {
     }
   );
 
-  // Google Play Store Trusted Web Activity (TWA / .aab) Digital Asset Links
-  app.get('/.well-known/assetlinks.json', (_req: Request, res: Response) => {
-    const packageName = (process.env.ANDROID_TWA_PACKAGE_NAME || 'app.chatfi.twa').trim();
-    const rawFingerprints = (process.env.ANDROID_TWA_SHA256_FINGERPRINTS || '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const sha256CertFingerprints =
-      rawFingerprints.length > 0
-        ? rawFingerprints
-        : ['00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00'];
-
-    res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, max-age=300');
-    res.send(
-      JSON.stringify(
-        [
-          {
-            relation: ['delegate_permission/common.handle_all_urls'],
-            target: {
-              namespace: 'android_app',
-              package_name: packageName,
-              sha256_cert_fingerprints: sha256CertFingerprints,
-            },
-          },
-        ],
-        null,
-        2
-      )
-    );
-  });
-
-  // Public unauthenticated standalone HTML5 LGPD Privacy Policy page (Google Play / App Store link)
+  // Public unauthenticated standalone HTML5 LGPD Privacy Policy page
   app.get(
     ['/politica-de-privacidade', '/politica-de-privacidade/', '/privacidade', '/privacidade/'],
     (_req: Request, res: Response) => {

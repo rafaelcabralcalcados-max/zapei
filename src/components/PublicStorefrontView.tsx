@@ -18,6 +18,7 @@ import {
   MapPin,
   Minus,
   Package,
+  Palette,
   Plus,
   QrCode,
   RefreshCw,
@@ -46,6 +47,7 @@ import type {
   MixedOrder,
   OrderSplitBreakdown,
   Product,
+  ProductColorVariant,
   ResellerReleasePreference,
   SplitPaymentMethod,
   SubOrder,
@@ -53,6 +55,12 @@ import type {
   TargetCommercialRole,
 } from '../types/zapei';
 import { BACK_PRIORITY, useSystemBackHandler } from '../lib/backNavigation';
+import {
+  findColorVariant,
+  getFirstAvailableColorVariant,
+  inferPresetColorHex,
+  normalizeColorKey,
+} from '../lib/colorVariants';
 import {
   PRODUCT_CATEGORIES,
   type MainCategoryId,
@@ -249,6 +257,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     initialSubView
   );
   const [cart, setCart] = useState<CartItem[]>([]);
+  const [selectedColorByProduct, setSelectedColorByProduct] = useState<Record<string, string>>({});
   const [paymentMethod, setPaymentMethod] = useState<SplitPaymentMethod>('pix');
   const [installments, setInstallments] = useState<number>(1);
   const [submitting, setSubmitting] = useState(false);
@@ -572,13 +581,37 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     });
   }, [listings, selectedCategory, selectedSubcategory, catalogSearch]);
 
-  const addToCart = (listing: CatalogListing) => {
+  const resolveActiveColorVariant = (product: Product): ProductColorVariant | undefined => {
+    const variants = product.colorVariants;
+    if (!variants || variants.length === 0) return undefined;
+    const chosenName = selectedColorByProduct[product.id];
+    if (chosenName) {
+      const matched = findColorVariant(variants, chosenName);
+      if (matched) return matched;
+    }
+    return getFirstAvailableColorVariant(variants);
+  };
+
+  const addToCart = (listing: CatalogListing, explicitColorName?: string) => {
+    const activeColor = explicitColorName
+      ? findColorVariant(listing.product.colorVariants, explicitColorName)
+      : resolveActiveColorVariant(listing.product);
+    const resolvedColorName = activeColor?.name;
+    const maxStock = activeColor ? activeColor.stockBoxes : listing.product.stockBoxes;
+    if (maxStock <= 0) return;
+
+    const targetColorKey = normalizeColorKey(resolvedColorName);
     setCart((prev) => {
-      const existing = prev.find((c) => c.productId === listing.product.id);
+      const existing = prev.find(
+        (c) =>
+          c.productId === listing.product.id &&
+          normalizeColorKey(c.colorName) === targetColorKey
+      );
       if (existing) {
         return prev.map((c) =>
-          c.productId === listing.product.id
-            ? { ...c, boxes: Math.min(listing.product.stockBoxes, c.boxes + 1) }
+          c.productId === listing.product.id &&
+          normalizeColorKey(c.colorName) === targetColorKey
+            ? { ...c, boxes: Math.min(maxStock, c.boxes + 1) }
             : c
         );
       }
@@ -588,16 +621,24 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
           productId: listing.product.id,
           factoryId: listing.lotGroupKey,
           boxes: 1,
+          ...(resolvedColorName ? { colorName: resolvedColorName } : {}),
         },
       ];
     });
   };
 
-  const updateCartBoxes = (productId: string, delta: number, maxStock: number) => {
+  const updateCartBoxes = (
+    productId: string,
+    delta: number,
+    maxStock: number,
+    colorName?: string
+  ) => {
+    const targetColorKey = normalizeColorKey(colorName);
     setCart((prev) =>
       prev
         .map((c) =>
-          c.productId === productId
+          c.productId === productId &&
+          normalizeColorKey(c.colorName) === targetColorKey
             ? { ...c, boxes: Math.min(maxStock, Math.max(0, c.boxes + delta)) }
             : c
         )
@@ -613,7 +654,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         lotGroupKey: string;
         lotLabel: string;
         deliveryPolicy: MinimumDeliveryPolicy;
-        items: Array<{ listing: CatalogListing; boxes: number }>;
+        items: Array<{ listing: CatalogListing; boxes: number; colorName?: string }>;
         totalBoxes: number;
         totalPieces: number;
         buyerSubtotal: number;
@@ -643,7 +684,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         groups.set(listing.lotGroupKey, grp);
       }
       const pairsPerBox = Math.max(1, getTotalPairsFromGrade(listing.product.gradeRaw));
-      grp.items.push({ listing, boxes: item.boxes });
+      grp.items.push({ listing, boxes: item.boxes, colorName: item.colorName });
       grp.totalBoxes += item.boxes;
       grp.totalPieces += item.boxes * pairsPerBox;
       grp.buyerSubtotal += listing.publicPrice * item.boxes;
@@ -760,10 +801,13 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         buyerId: myUid,
         anonymousGroupLabel: grp.lotLabel,
         deliveryPolicyLabel: grp.deliveryPolicy.label,
-        items: grp.items.map(({ listing, boxes }) => ({
-          id: `li_${listing.product.id}`,
+        items: grp.items.map(({ listing, boxes, colorName }, itemIdx) => ({
+          id: colorName
+            ? `li_${listing.product.id}_${normalizeColorKey(colorName).replace(/[^a-z0-9]/g, '') || itemIdx}`
+            : `li_${listing.product.id}`,
           productId: listing.product.id,
           productName: listing.product.name,
+          ...(colorName ? { selectedColor: colorName } : {}),
           category: listing.product.category,
           imageUrl: listing.product.imageUrl,
           gradeRaw: listing.product.gradeRaw,
@@ -1018,8 +1062,16 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
               ) : (
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   {filteredListings.map((listing) => {
+                    const colorVariants = listing.product.colorVariants || [];
+                    const hasColors = colorVariants.length > 0;
+                    const activeColor = resolveActiveColorVariant(listing.product);
+                    const activeColorStock = activeColor
+                      ? activeColor.stockBoxes
+                      : listing.product.stockBoxes;
                     const inCart = cart.find(
-                      (c) => c.productId === listing.product.id
+                      (c) =>
+                        c.productId === listing.product.id &&
+                        normalizeColorKey(c.colorName) === normalizeColorKey(activeColor?.name)
                     );
                     const qty = resolveProductQuantityPerPack(listing.product);
                     const unitType = resolveProductUnitType(listing.product);
@@ -1220,24 +1272,95 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                               />
                             )}
 
+                            {hasColors && (
+                              <div className="space-y-1.5 pt-0.5">
+                                <div className="flex items-center justify-between text-[11px]">
+                                  <span className="inline-flex items-center gap-1 font-semibold text-slate-600">
+                                    <Palette className="h-3 w-3 text-[#0E7A34]" />
+                                    Cor: <strong className="text-slate-900">{activeColor?.name}</strong>
+                                  </span>
+                                  <span className="font-mono text-[10px] font-semibold text-slate-500 tabular-nums">
+                                    {activeColorStock > 0 ? `${activeColorStock} disp.` : 'Esgotada'}
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap gap-1">
+                                  {colorVariants.map((variant) => {
+                                    const isActive =
+                                      normalizeColorKey(activeColor?.name) ===
+                                      normalizeColorKey(variant.name);
+                                    const soldOutColor = variant.stockBoxes <= 0;
+                                    const colorInCart = cart.find(
+                                      (c) =>
+                                        c.productId === listing.product.id &&
+                                        normalizeColorKey(c.colorName) ===
+                                          normalizeColorKey(variant.name)
+                                    );
+                                    return (
+                                      <button
+                                        key={`${listing.product.id}-c-${variant.name}`}
+                                        type="button"
+                                        disabled={soldOutColor}
+                                        onClick={() =>
+                                          setSelectedColorByProduct((prev) => ({
+                                            ...prev,
+                                            [listing.product.id]: variant.name,
+                                          }))
+                                        }
+                                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold transition ${
+                                          soldOutColor
+                                            ? 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 line-through opacity-60'
+                                            : isActive
+                                              ? 'border-[#0E7A34] bg-emerald-50 text-[#0E7A34] ring-1 ring-[#0E7A34]'
+                                              : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-300'
+                                        }`}
+                                      >
+                                        <span
+                                          className="h-2.5 w-2.5 shrink-0 rounded-full border border-black/15"
+                                          style={{
+                                            backgroundColor:
+                                              variant.hex || inferPresetColorHex(variant.name),
+                                          }}
+                                        />
+                                        <span>{variant.name}</span>
+                                        <span className="font-mono text-[9px] opacity-75">
+                                          ({variant.stockBoxes})
+                                        </span>
+                                        {colorInCart && (
+                                          <span className="rounded bg-[#0E7A34] px-1 text-[9px] font-bold text-white">
+                                            {colorInCart.boxes}
+                                          </span>
+                                        )}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+
                             <p className="text-[11px] text-slate-500">
-                              {singleAsset
-                                ? listing.product.stockBoxes > 1
-                                  ? `${listing.product.stockBoxes} disponíveis`
-                                  : 'Disponível'
-                                : qty === 1
-                                  ? `${listing.product.stockBoxes} ${
-                                      listing.product.stockBoxes === 1
-                                        ? unitType === 'par'
-                                          ? 'par disponível'
-                                          : 'unidade disponível'
-                                        : unitType === 'par'
-                                          ? 'pares disponíveis'
-                                          : 'unidades disponíveis'
-                                    }`
-                                  : `${listing.product.stockBoxes} ${packLabel.toLowerCase()}${
-                                      listing.product.stockBoxes === 1 ? '' : 's'
-                                    } em estoque`}
+                              {hasColors
+                                ? `Total: ${listing.product.stockBoxes} em estoque (${colorVariants.filter((c) => c.stockBoxes > 0).length} ${
+                                    colorVariants.filter((c) => c.stockBoxes > 0).length === 1
+                                      ? 'cor disponível'
+                                      : 'cores disponíveis'
+                                  })`
+                                : singleAsset
+                                  ? listing.product.stockBoxes > 1
+                                    ? `${listing.product.stockBoxes} disponíveis`
+                                    : 'Disponível'
+                                  : qty === 1
+                                    ? `${listing.product.stockBoxes} ${
+                                        listing.product.stockBoxes === 1
+                                          ? unitType === 'par'
+                                            ? 'par disponível'
+                                            : 'unidade disponível'
+                                          : unitType === 'par'
+                                            ? 'pares disponíveis'
+                                            : 'unidades disponíveis'
+                                      }`
+                                    : `${listing.product.stockBoxes} ${packLabel.toLowerCase()}${
+                                        listing.product.stockBoxes === 1 ? '' : 's'
+                                      } em estoque`}
                               {showWholesalePolicy && ` · ${listing.deliveryPolicy.label}`}
                             </p>
                           </div>
@@ -1250,35 +1373,40 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                                   updateCartBoxes(
                                     listing.product.id,
                                     -1,
-                                    listing.product.stockBoxes
+                                    activeColorStock,
+                                    activeColor?.name
                                   )
                                 }
                                 className="flex h-9 w-9 items-center justify-center rounded-lg bg-white text-slate-700 shadow-sm"
                               >
                                 <Minus className="h-4 w-4" />
                               </button>
-                              <span className="font-mono text-xs font-bold text-[#0E7A34] tabular-nums">
-                                {inCart.boxes}{' '}
-                                {qty === 1
-                                  ? singleAsset
-                                    ? 'no carrinho'
-                                    : unitType === 'par'
-                                      ? inCart.boxes === 1
-                                        ? 'par no carrinho'
-                                        : 'pares no carrinho'
-                                      : 'unid. no carrinho'
-                                  : `${packLabel.toLowerCase()}${inCart.boxes === 1 ? '' : 's'} no carrinho`}
+                              <span className="truncate px-1 font-mono text-xs font-bold text-[#0E7A34] tabular-nums">
+                                {inCart.boxes}
+                                {activeColor ? ` ${activeColor.name}` : ''}{' '}
+                                {!activeColor &&
+                                  (qty === 1
+                                    ? singleAsset
+                                      ? 'no carrinho'
+                                      : unitType === 'par'
+                                        ? inCart.boxes === 1
+                                          ? 'par no carrinho'
+                                          : 'pares no carrinho'
+                                        : 'unid. no carrinho'
+                                    : `${packLabel.toLowerCase()}${inCart.boxes === 1 ? '' : 's'} no carrinho`)}
                               </span>
                               <button
                                 type="button"
+                                disabled={inCart.boxes >= activeColorStock}
                                 onClick={() =>
                                   updateCartBoxes(
                                     listing.product.id,
                                     1,
-                                    listing.product.stockBoxes
+                                    activeColorStock,
+                                    activeColor?.name
                                   )
                                 }
-                                className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#0E7A34] text-white shadow-sm"
+                                className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#0E7A34] text-white shadow-sm disabled:opacity-40"
                               >
                                 <Plus className="h-4 w-4" />
                               </button>
@@ -1286,12 +1414,17 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                           ) : (
                             <button
                               type="button"
-                              onClick={() => addToCart(listing)}
-                              className="h-11 w-full rounded-xl bg-[#0E7A34] text-xs font-semibold text-white transition hover:bg-[#0B5D27]"
+                              disabled={activeColorStock <= 0}
+                              onClick={() => addToCart(listing, activeColor?.name)}
+                              className="h-11 w-full rounded-xl bg-[#0E7A34] px-2 text-xs font-semibold text-white transition hover:bg-[#0B5D27] disabled:cursor-not-allowed disabled:opacity-45"
                             >
-                              {qty > 1
-                                ? `Adicionar ${packLabel} ao Pedido`
-                                : 'Adicionar ao Pedido'}
+                              {activeColorStock <= 0
+                                ? 'Cor esgotada'
+                                : activeColor
+                                  ? `Adicionar ${activeColor.name}`
+                                  : qty > 1
+                                    ? `Adicionar ${packLabel} ao Pedido`
+                                    : 'Adicionar ao Pedido'}
                             </button>
                           )}
 
@@ -1409,7 +1542,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                       )}
 
                       <div className="divide-y divide-slate-100">
-                        {group.items.map(({ listing, boxes }) => {
+                        {group.items.map(({ listing, boxes, colorName }) => {
                           const qty = resolveProductQuantityPerPack(listing.product);
                           const unitType = resolveProductUnitType(listing.product);
                           const unitSuffix = formatUnitSuffix(unitType);
@@ -1422,21 +1555,40 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                             unitType,
                             packLabel: resolveProductPackLabel(listing.product),
                           });
+                          const matchedColorVariant = colorName
+                            ? findColorVariant(listing.product.colorVariants, colorName)
+                            : undefined;
+                          const itemMaxStock = matchedColorVariant
+                            ? matchedColorVariant.stockBoxes
+                            : listing.product.stockBoxes;
                           return (
                             <div
-                              key={listing.product.id}
+                              key={`${listing.product.id}-${normalizeColorKey(colorName) || 'default'}`}
                               className="flex items-center justify-between gap-3 py-2.5"
                             >
                               <div className="flex items-center gap-3 min-w-0">
                                 <img
                                   src={listing.product.imageUrl}
                                   alt={listing.product.name}
-                                  className="h-12 w-12 shrink-0 rounded-lg object-cover"
+                                  className="h-12 w-12 shrink-0 rounded-lg object-contain bg-slate-50 border border-slate-100"
                                 />
                                 <div className="min-w-0">
                                   <p className="truncate text-xs font-bold text-slate-900">
                                     {listing.product.name}
                                   </p>
+                                  {colorName && (
+                                    <span className="mt-0.5 inline-flex items-center gap-1 rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#0E7A34]">
+                                      <span
+                                        className="h-2.5 w-2.5 rounded-full border border-black/15"
+                                        style={{
+                                          backgroundColor:
+                                            matchedColorVariant?.hex ||
+                                            inferPresetColorHex(colorName),
+                                        }}
+                                      />
+                                      Cor: {colorName}
+                                    </span>
+                                  )}
                                   <p className="font-mono text-xs text-slate-600 tabular-nums">
                                     {boxes} × {qty > 1 ? packSummary : '1 unid.'} ·{' '}
                                     <strong className="text-[#0E7A34]">
@@ -1451,19 +1603,51 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                                   </p>
                                 </div>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateCartBoxes(
-                                    listing.product.id,
-                                    -boxes,
-                                    listing.product.stockBoxes
-                                  )
-                                }
-                                className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateCartBoxes(
+                                      listing.product.id,
+                                      -1,
+                                      itemMaxStock,
+                                      colorName
+                                    )
+                                  }
+                                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                                >
+                                  <Minus className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={boxes >= itemMaxStock}
+                                  onClick={() =>
+                                    updateCartBoxes(
+                                      listing.product.id,
+                                      1,
+                                      itemMaxStock,
+                                      colorName
+                                    )
+                                  }
+                                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                                >
+                                  <Plus className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateCartBoxes(
+                                      listing.product.id,
+                                      -boxes,
+                                      itemMaxStock,
+                                      colorName
+                                    )
+                                  }
+                                  className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600"
+                                >
+                                  <Trash2 className="h-4 w-4" />
+                                </button>
+                              </div>
                             </div>
                           );
                         })}
@@ -3001,7 +3185,18 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
       {/* Product Detail Modal with Unit/Pair + Proportional Anchored "De / Por" Pricing */}
       {selectedProductListing && (() => {
         const detailListing = selectedProductListing;
+        const detailColorVariants = detailListing.product.colorVariants || [];
+        const detailHasColors = detailColorVariants.length > 0;
+        const detailActiveColor = resolveActiveColorVariant(detailListing.product);
+        const detailActiveStock = detailActiveColor
+          ? detailActiveColor.stockBoxes
+          : detailListing.product.stockBoxes;
         const detailInCart = cart.find(
+          (c) =>
+            c.productId === detailListing.product.id &&
+            normalizeColorKey(c.colorName) === normalizeColorKey(detailActiveColor?.name)
+        );
+        const detailAllColorsInCart = cart.filter(
           (c) => c.productId === detailListing.product.id
         );
         const detailQty = resolveProductQuantityPerPack(detailListing.product);
@@ -3303,6 +3498,80 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                   </div>
                 )}
 
+                {detailHasColors && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                        <Palette className="h-3.5 w-3.5 text-[#0E7A34]" />
+                        Escolha a cor: <strong className="text-[#0E7A34]">{detailActiveColor?.name}</strong>
+                      </span>
+                      <span className="font-mono text-[11px] font-semibold text-slate-600 tabular-nums">
+                        {detailActiveStock > 0
+                          ? `${detailActiveStock} em estoque nesta cor`
+                          : 'Cor esgotada'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {detailColorVariants.map((variant) => {
+                        const isActive =
+                          normalizeColorKey(detailActiveColor?.name) ===
+                          normalizeColorKey(variant.name);
+                        const isSoldOut = variant.stockBoxes <= 0;
+                        const cInCart = cart.find(
+                          (c) =>
+                            c.productId === detailListing.product.id &&
+                            normalizeColorKey(c.colorName) === normalizeColorKey(variant.name)
+                        );
+                        return (
+                          <button
+                            key={`detail-color-${variant.name}`}
+                            type="button"
+                            disabled={isSoldOut}
+                            onClick={() =>
+                              setSelectedColorByProduct((prev) => ({
+                                ...prev,
+                                [detailListing.product.id]: variant.name,
+                              }))
+                            }
+                            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                              isSoldOut
+                                ? 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 line-through opacity-60'
+                                : isActive
+                                  ? 'border-[#0E7A34] bg-emerald-50 text-[#0E7A34] ring-1 ring-[#0E7A34]'
+                                  : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-300'
+                            }`}
+                          >
+                            <span
+                              className="h-3.5 w-3.5 shrink-0 rounded-full border border-black/15"
+                              style={{
+                                backgroundColor:
+                                  variant.hex || inferPresetColorHex(variant.name),
+                              }}
+                            />
+                            <span>{variant.name}</span>
+                            <span className="font-mono text-[11px] opacity-75">
+                              ({variant.stockBoxes})
+                            </span>
+                            {cInCart && (
+                              <span className="rounded-md bg-[#0E7A34] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                                {cInCart.boxes}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {detailAllColorsInCart.length > 0 && (
+                      <p className="text-[11px] text-emerald-700 font-medium">
+                        No carrinho:{' '}
+                        {detailAllColorsInCart
+                          .map((c) => `${c.colorName || 'Padrão'} (${c.boxes})`)
+                          .join(' · ')}
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 {detailShowGradeGrid && (
                   <div className="space-y-1.5">
                     <span className="block text-xs font-bold text-slate-700">
@@ -3327,7 +3596,8 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                             updateCartBoxes(
                               detailListing.product.id,
                               -1,
-                              detailListing.product.stockBoxes
+                              detailActiveStock,
+                              detailActiveColor?.name
                             )
                           }
                           className="flex h-9 w-9 items-center justify-center rounded-lg bg-white text-slate-700 shadow-sm"
@@ -3336,26 +3606,30 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                         </button>
                         <span className="font-mono text-xs font-bold text-[#0E7A34] tabular-nums">
                           {detailInCart.boxes}{' '}
-                          {detailQty === 1
-                            ? detailSingleAsset
-                              ? 'no carrinho'
-                              : detailUnitType === 'par'
-                                ? detailInCart.boxes === 1
-                                  ? 'par no carrinho'
-                                  : 'pares no carrinho'
-                                : 'unid. no carrinho'
-                            : `${detailPackLabel.toLowerCase()}${detailInCart.boxes === 1 ? '' : 's'} no carrinho`}
+                          {detailActiveColor
+                            ? `${detailActiveColor.name} no carrinho`
+                            : detailQty === 1
+                              ? detailSingleAsset
+                                ? 'no carrinho'
+                                : detailUnitType === 'par'
+                                  ? detailInCart.boxes === 1
+                                    ? 'par no carrinho'
+                                    : 'pares no carrinho'
+                                  : 'unid. no carrinho'
+                              : `${detailPackLabel.toLowerCase()}${detailInCart.boxes === 1 ? '' : 's'} no carrinho`}
                         </span>
                         <button
                           type="button"
+                          disabled={detailInCart.boxes >= detailActiveStock}
                           onClick={() =>
                             updateCartBoxes(
                               detailListing.product.id,
                               1,
-                              detailListing.product.stockBoxes
+                              detailActiveStock,
+                              detailActiveColor?.name
                             )
                           }
-                          className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#0E7A34] text-white shadow-sm"
+                          className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#0E7A34] text-white shadow-sm disabled:opacity-40"
                         >
                           <Plus className="h-4 w-4" />
                         </button>
@@ -3374,12 +3648,17 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                   ) : (
                     <button
                       type="button"
-                      onClick={() => addToCart(detailListing)}
-                      className="h-12 w-full rounded-xl bg-[#0E7A34] text-sm font-semibold text-white transition hover:bg-[#0B5D27]"
+                      disabled={detailActiveStock <= 0}
+                      onClick={() => addToCart(detailListing, detailActiveColor?.name)}
+                      className="h-12 w-full rounded-xl bg-[#0E7A34] text-sm font-semibold text-white transition hover:bg-[#0B5D27] disabled:cursor-not-allowed disabled:opacity-45"
                     >
-                      {detailQty > 1
-                        ? `Adicionar ${detailPackLabel} ao Pedido · ${formatBRL(detailListing.buyerDisplayPrice)}`
-                        : `Adicionar ao Pedido · ${formatBRL(detailListing.buyerDisplayPrice)}`}
+                      {detailActiveStock <= 0
+                        ? 'Cor esgotada'
+                        : detailActiveColor
+                          ? `Adicionar ${detailActiveColor.name} · ${formatBRL(detailListing.buyerDisplayPrice)}`
+                          : detailQty > 1
+                            ? `Adicionar ${detailPackLabel} ao Pedido · ${formatBRL(detailListing.buyerDisplayPrice)}`
+                            : `Adicionar ao Pedido · ${formatBRL(detailListing.buyerDisplayPrice)}`}
                     </button>
                   )}
                 </div>

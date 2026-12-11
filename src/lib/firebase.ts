@@ -90,6 +90,7 @@ import type {
   PaymentStatus,
   Product,
   ProductCategory,
+  ProductColorVariant,
   ProductUnitType,
   ResellerReleasePreference,
   ResellerShareReleaseStatus,
@@ -103,6 +104,12 @@ import type {
   UserProfile,
 } from '../types/zapei';
 import { buildDefaultMarginsMap, cloneMarginsMap } from './categories';
+import {
+  adjustColorVariantsStock,
+  normalizeColorKey,
+  sanitizeProductColorVariants,
+  sumColorVariantsStock,
+} from './colorVariants';
 import {
   isSupportAdminEmail,
   OFFICIAL_SUPPORT_EMAIL,
@@ -3082,6 +3089,10 @@ function parseProductDocSnap(docSnap: {
     specsSummary: d.specsSummary ? String(d.specsSummary) : undefined,
     factoryPrice: Number(d.factoryPrice ?? 0),
     stockBoxes: Number(d.stockBoxes ?? 0),
+    colorVariants: (() => {
+      const parsed = sanitizeProductColorVariants(d.colorVariants);
+      return parsed.length > 0 ? parsed : undefined;
+    })(),
     gradeRaw: String(d.gradeRaw || ''),
     imageUrl: String(d.imageUrl || ''),
     imageUrls: Array.isArray(d.imageUrls)
@@ -3495,6 +3506,7 @@ export async function createRealProduct(params: {
   specsSummary?: string;
   factoryPrice: number;
   stockBoxes: number;
+  colorVariants?: ProductColorVariant[];
   gradeRaw: string;
   imageUrl: string;
   imageUrls?: string[];
@@ -3509,6 +3521,11 @@ export async function createRealProduct(params: {
     .slice(0, 3)
     .map((u, idx) => u.slice(0, idx === 0 ? 350000 : 240000));
   const coverImage = sanitizedImages[0] || params.imageUrl.slice(0, 350000);
+  const sanitizedColors = sanitizeProductColorVariants(params.colorVariants);
+  const effectiveStockBoxes =
+    sanitizedColors.length > 0
+      ? sumColorVariantsStock(sanitizedColors)
+      : Math.min(100000, Math.max(0, Math.round(params.stockBoxes || 0)));
   const payload: Record<string, unknown> = {
     factoryId: params.factoryId,
     factoryName: params.factoryName.slice(0, 100),
@@ -3516,15 +3533,18 @@ export async function createRealProduct(params: {
     sku: params.sku.slice(0, 40),
     category: params.category,
     factoryPrice: params.factoryPrice,
-    stockBoxes: params.stockBoxes,
+    stockBoxes: effectiveStockBoxes,
     gradeRaw: params.gradeRaw.slice(0, 200),
     imageUrl: coverImage,
     imageUrls: sanitizedImages.length > 0 ? sanitizedImages : [coverImage],
-    isSoldOutToday: false,
+    isSoldOutToday: effectiveStockBoxes <= 0,
     moderationStatus: 'approved',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
+  if (sanitizedColors.length > 0) {
+    payload.colorVariants = sanitizedColors;
+  }
   if (params.subcategory && params.subcategory.trim()) {
     payload.subcategory = params.subcategory.trim().slice(0, 60);
   }
@@ -3565,6 +3585,7 @@ export async function updateRealProduct(
     specsSummary?: string;
     factoryPrice: number;
     stockBoxes: number;
+    colorVariants?: ProductColorVariant[];
     gradeRaw: string;
     imageUrl: string;
     imageUrls?: string[];
@@ -3574,9 +3595,13 @@ export async function updateRealProduct(
   const safePrice = Number.isFinite(params.factoryPrice)
     ? Math.min(100000000, Math.max(0, Number(params.factoryPrice.toFixed(2))))
     : 0;
-  const safeStock = Number.isFinite(params.stockBoxes)
-    ? Math.min(100000, Math.max(0, Math.round(params.stockBoxes)))
-    : 0;
+  const sanitizedColors = sanitizeProductColorVariants(params.colorVariants);
+  const safeStock =
+    sanitizedColors.length > 0
+      ? sumColorVariantsStock(sanitizedColors)
+      : Number.isFinite(params.stockBoxes)
+        ? Math.min(100000, Math.max(0, Math.round(params.stockBoxes)))
+        : 0;
   const safeQtyPerPack =
     typeof params.quantityPerPack === 'number' &&
     Number.isFinite(params.quantityPerPack) &&
@@ -3605,6 +3630,7 @@ export async function updateRealProduct(
     specsSummary: (params.specsSummary ?? '').trim().slice(0, 240),
     factoryPrice: safePrice,
     stockBoxes: safeStock,
+    colorVariants: sanitizedColors,
     gradeRaw: (params.gradeRaw.trim() || 'Único:1').slice(0, 200),
     imageUrl: coverImage,
     imageUrls: sanitizedImages.length > 0 ? sanitizedImages : [coverImage],
@@ -3626,14 +3652,26 @@ export async function updateRealProduct(
 export async function updateRealProductStock(
   productId: string,
   stockBoxes: number,
-  isSoldOutToday: boolean
+  isSoldOutToday: boolean,
+  colorVariants?: ProductColorVariant[]
 ): Promise<void> {
+  const sanitizedColors = Array.isArray(colorVariants)
+    ? sanitizeProductColorVariants(colorVariants)
+    : undefined;
+  const effectiveStock =
+    sanitizedColors && sanitizedColors.length > 0
+      ? sumColorVariantsStock(sanitizedColors)
+      : Math.min(100000, Math.max(0, Math.round(stockBoxes)));
+  const payload: Record<string, unknown> = {
+    stockBoxes: effectiveStock,
+    isSoldOutToday: effectiveStock <= 0 ? true : isSoldOutToday,
+    updatedAt: serverTimestamp(),
+  };
+  if (sanitizedColors !== undefined) {
+    payload.colorVariants = sanitizedColors;
+  }
   try {
-    await updateDoc(doc(db, 'products', productId), {
-      stockBoxes: Math.max(0, stockBoxes),
-      isSoldOutToday,
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(doc(db, 'products', productId), payload);
     invalidateStorefrontBundleCache();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `products/${productId}`);
@@ -4770,16 +4808,26 @@ export async function createRealMixedOrder(params: {
   const nowMs = Date.now();
   const reservationExpiresAtMs = nowMs + 2 * 60 * 60 * 1000;
 
-  // Aggregate requested quantities per product so checkout atomically reserves stock for 2h
-  const requestedByProduct = new Map<string, { qty: number; name: string }>();
+  // Aggregate requested quantities per product (and per selected color) so checkout atomically reserves stock for 2h
+  const requestedByProduct = new Map<
+    string,
+    { qty: number; name: string; byColor: Map<string, number> }
+  >();
   for (const sub of params.subOrders) {
     for (const item of sub.items) {
       if (!item.productId || item.boxesRequested <= 0) continue;
-      const prev = requestedByProduct.get(item.productId);
-      requestedByProduct.set(item.productId, {
-        qty: (prev?.qty || 0) + item.boxesRequested,
-        name: item.productName || prev?.name || 'Produto',
-      });
+      const prev = requestedByProduct.get(item.productId) || {
+        qty: 0,
+        name: item.productName || 'Produto',
+        byColor: new Map<string, number>(),
+      };
+      prev.qty += item.boxesRequested;
+      if (item.productName) prev.name = item.productName;
+      const colorKey = normalizeColorKey(item.selectedColor);
+      if (colorKey) {
+        prev.byColor.set(colorKey, (prev.byColor.get(colorKey) || 0) + item.boxesRequested);
+      }
+      requestedByProduct.set(item.productId, prev);
     }
   }
 
@@ -4853,6 +4901,7 @@ export async function createRealMixedOrder(params: {
         ref: ReturnType<typeof doc>;
         nextStock: number;
         soldOut: boolean;
+        nextColorVariants?: ProductColorVariant[];
       }> = [];
 
       for (const [productId, reqInfo] of requestedByProduct.entries()) {
@@ -4862,28 +4911,51 @@ export async function createRealMixedOrder(params: {
           throw new Error(`Produto "${reqInfo.name}" não está mais disponível no catálogo.`);
         }
         const pData = prodSnap.data() as Record<string, unknown>;
-        const currentStock = Math.max(0, Number(pData.stockBoxes ?? 0));
+        const existingColors = sanitizeProductColorVariants(pData.colorVariants);
+        const currentStock =
+          existingColors.length > 0
+            ? sumColorVariantsStock(existingColors)
+            : Math.max(0, Number(pData.stockBoxes ?? 0));
         if (currentStock < reqInfo.qty) {
           throw new Error(
             `Estoque insuficiente para "${reqInfo.name}". Disponível: ${currentStock}.`
           );
         }
-        const nextStock = currentStock - reqInfo.qty;
+
+        let nextStock = currentStock - reqInfo.qty;
+        let nextColorVariants: ProductColorVariant[] | undefined;
+
+        if (existingColors.length > 0 && reqInfo.byColor.size > 0) {
+          const adjusted = adjustColorVariantsStock(existingColors, reqInfo.byColor, 'deduct');
+          if (adjusted.insufficientColor) {
+            throw new Error(
+              `Estoque insuficiente para "${reqInfo.name}" na cor ${adjusted.insufficientColor.name}. Disponível: ${adjusted.insufficientColor.available}.`
+            );
+          }
+          nextColorVariants = adjusted.nextVariants;
+          nextStock = adjusted.nextTotalStock;
+        }
+
         productUpdates.push({
           ref: prodRef,
           nextStock,
           soldOut: nextStock <= 0 ? true : Boolean(pData.isSoldOutToday),
+          nextColorVariants,
         });
       }
 
       tx.set(doc(db, 'orders', params.orderId), orderDoc);
       for (const pu of productUpdates) {
-        tx.update(pu.ref, {
+        const updatePayload: Record<string, unknown> = {
           stockBoxes: pu.nextStock,
           isSoldOutToday: pu.soldOut,
           lastStockOrderId: params.orderId,
           updatedAt: serverTimestamp(),
-        });
+        };
+        if (pu.nextColorVariants) {
+          updatePayload.colorVariants = pu.nextColorVariants;
+        }
+        tx.update(pu.ref, updatePayload);
       }
     });
   } catch (error) {

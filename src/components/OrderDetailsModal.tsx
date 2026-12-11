@@ -988,6 +988,11 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                               <div className="flex items-start justify-between gap-2">
                                 <p className="text-xs font-bold text-slate-900 leading-snug">
                                   {item.productName}
+                                  {item.selectedColor && (
+                                    <span className="ml-1.5 inline-flex items-center rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#0E7A34]">
+                                      Cor: {item.selectedColor}
+                                    </span>
+                                  )}
                                 </p>
                                 <span className="shrink-0 font-mono text-xs font-bold text-[#0E7A34] tabular-nums">
                                   {formatBRL(lineTotal)}

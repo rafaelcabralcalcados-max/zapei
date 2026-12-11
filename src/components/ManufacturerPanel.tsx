@@ -16,6 +16,7 @@ import {
   MapPin,
   Minus,
   Package,
+  Palette,
   Pencil,
   Plus,
   Receipt,
@@ -42,11 +43,19 @@ import type {
   PaymentStatus,
   Product,
   ProductCategory,
+  ProductColorVariant,
   ProductUnitType,
   SplitPaymentMethod,
   SubOrder,
   UserProfile,
 } from '../types/zapei';
+import {
+  inferPresetColorHex,
+  MAX_PRODUCT_COLOR_VARIANTS,
+  normalizeColorKey,
+  PRESET_PRODUCT_COLORS,
+  sumColorVariantsStock,
+} from '../lib/colorVariants';
 import {
   fetchPublicUserStorefront,
   type PublicDirectoryUser,
@@ -138,6 +147,7 @@ interface ManufacturerPanelProps {
     specsSummary?: string;
     factoryPrice: number;
     stockBoxes: number;
+    colorVariants?: ProductColorVariant[];
     gradeRaw: string;
     imageUrl: string;
     imageUrls?: string[];
@@ -155,13 +165,19 @@ interface ManufacturerPanelProps {
       specsSummary?: string;
       factoryPrice: number;
       stockBoxes: number;
+      colorVariants?: ProductColorVariant[];
       gradeRaw: string;
       imageUrl: string;
       imageUrls?: string[];
       isSoldOutToday?: boolean;
     }
   ) => Promise<void>;
-  onUpdateStock: (productId: string, stockBoxes: number, isSoldOutToday: boolean) => Promise<void>;
+  onUpdateStock: (
+    productId: string,
+    stockBoxes: number,
+    isSoldOutToday: boolean,
+    colorVariants?: ProductColorVariant[]
+  ) => Promise<void>;
   onDeleteProduct?: (productId: string) => Promise<void>;
   onConfirmConference: (
     subOrder: SubOrder,
@@ -488,6 +504,10 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
   const [priceEntryMode, setPriceEntryMode] = useState<'pack' | 'unit'>('pack');
   const [prodPrice, setProdPrice] = useState('');
   const [prodStock, setProdStock] = useState('1');
+  const [prodColors, setProdColors] = useState<ProductColorVariant[]>([]);
+  const [newColorName, setNewColorName] = useState('');
+  const [newColorHex, setNewColorHex] = useState('#111827');
+  const [newColorStock, setNewColorStock] = useState('1');
   const [prodGradeRaw, setProdGradeRaw] = useState('Único:1');
   const [specValues, setSpecValues] = useState<Record<string, string>>({});
   const [prodImageUrls, setProdImageUrls] = useState<string[]>([]);
@@ -841,6 +861,14 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
     setPriceEntryMode('pack');
     setProdPrice(String(product.factoryPrice));
     setProdStock(String(product.stockBoxes));
+    setProdColors(
+      Array.isArray(product.colorVariants)
+        ? product.colorVariants.map((c) => ({ ...c }))
+        : []
+    );
+    setNewColorName('');
+    setNewColorHex('#111827');
+    setNewColorStock('1');
     setProdGradeRaw(product.gradeRaw || (qty === 1 ? 'Único:1' : catDef.defaultGradeRaw));
     setSpecValues(parsedSpecs);
     const existingImgs = resolveProductImages(product);
@@ -868,6 +896,10 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
     setPriceEntryMode('pack');
     setProdPrice('');
     setProdStock('1');
+    setProdColors([]);
+    setNewColorName('');
+    setNewColorHex('#111827');
+    setNewColorStock('1');
     setProdGradeRaw('Único:1');
     setSpecValues({});
     setProdImageUrls([]);
@@ -875,6 +907,62 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
     setCustomGradeText('');
     setModerationWarning('');
   };
+
+  const togglePresetColor = (preset: { name: string; hex: string }) => {
+    const key = normalizeColorKey(preset.name);
+    setProdColors((prev) => {
+      const exists = prev.some((c) => normalizeColorKey(c.name) === key);
+      if (exists) {
+        return prev.filter((c) => normalizeColorKey(c.name) !== key);
+      }
+      if (prev.length >= MAX_PRODUCT_COLOR_VARIANTS) return prev;
+      return [...prev, { name: preset.name, hex: preset.hex, stockBoxes: 1 }];
+    });
+  };
+
+  const handleAddCustomColor = () => {
+    const cleanedName = newColorName.trim().slice(0, 40);
+    if (!cleanedName) return;
+    const key = normalizeColorKey(cleanedName);
+    const parsedQty = Number.parseInt(newColorStock, 10);
+    const safeQty = Number.isFinite(parsedQty) ? Math.min(100000, Math.max(0, parsedQty)) : 1;
+    const resolvedHex = /^#[0-9a-fA-F]{6}$/.test(newColorHex)
+      ? newColorHex
+      : inferPresetColorHex(cleanedName);
+
+    setProdColors((prev) => {
+      const existingIdx = prev.findIndex((c) => normalizeColorKey(c.name) === key);
+      if (existingIdx >= 0) {
+        return prev.map((c, idx) =>
+          idx === existingIdx
+            ? { ...c, name: cleanedName, hex: resolvedHex, stockBoxes: safeQty }
+            : c
+        );
+      }
+      if (prev.length >= MAX_PRODUCT_COLOR_VARIANTS) return prev;
+      return [...prev, { name: cleanedName, hex: resolvedHex, stockBoxes: safeQty }];
+    });
+    setNewColorName('');
+    setNewColorStock('1');
+  };
+
+  const updateDraftColorStock = (colorKey: string, nextVal: number) => {
+    const clamped = Math.min(100000, Math.max(0, Math.round(nextVal)));
+    setProdColors((prev) =>
+      prev.map((c) =>
+        normalizeColorKey(c.name) === colorKey ? { ...c, stockBoxes: clamped } : c
+      )
+    );
+  };
+
+  const removeDraftColor = (colorKey: string) => {
+    setProdColors((prev) => prev.filter((c) => normalizeColorKey(c.name) !== colorKey));
+  };
+
+  const totalDraftColorStock = useMemo(
+    () => sumColorVariantsStock(prodColors),
+    [prodColors]
+  );
 
   const mySubOrders = useMemo(
     () => subOrders.filter((s) => s.factoryId === profile.uid),
@@ -1177,7 +1265,10 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
 
     setSubmitting(true);
     try {
-      const safeStockBoxes = Math.max(0, Number.isNaN(stockNum) ? 0 : stockNum);
+      const safeStockBoxes =
+        prodColors.length > 0
+          ? totalDraftColorStock
+          : Math.max(0, Number.isNaN(stockNum) ? 0 : stockNum);
       if (editingProductId && onUpdateProduct) {
         await onUpdateProduct(editingProductId, {
           name: prodName.trim(),
@@ -1190,13 +1281,16 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
           specsSummary: specsSummary || '',
           factoryPrice: priceNum,
           stockBoxes: safeStockBoxes,
+          colorVariants: prodColors,
           gradeRaw: finalGradeRaw,
           imageUrl: prodImageUrls[0],
           imageUrls: prodImageUrls,
           isSoldOutToday:
-            safeStockBoxes > 0 && editingProduct?.stockBoxes === 0
-              ? false
-              : editingProduct?.isSoldOutToday,
+            safeStockBoxes <= 0
+              ? true
+              : safeStockBoxes > 0 && editingProduct?.stockBoxes === 0
+                ? false
+                : editingProduct?.isSoldOutToday,
         });
         cancelEditingProduct();
         setFeedback('Anúncio atualizado com sucesso!');
@@ -1212,6 +1306,7 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
           specsSummary: specsSummary || undefined,
           factoryPrice: priceNum,
           stockBoxes: safeStockBoxes,
+          colorVariants: prodColors.length > 0 ? prodColors : undefined,
           gradeRaw: finalGradeRaw,
           imageUrl: prodImageUrls[0],
           imageUrls: prodImageUrls,
@@ -2214,6 +2309,162 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                     </div>
                   )}
 
+                  {/* Color Variants + Per-Color Stock Editor */}
+                  <div className="sm:col-span-2 rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Palette className="h-4 w-4 text-[#0E7A34]" />
+                        <span className="text-xs font-bold text-slate-800">
+                          Opções de cores e estoque por cor (opcional)
+                        </span>
+                      </div>
+                      {prodColors.length > 0 && (
+                        <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 font-mono text-[11px] font-bold text-[#0E7A34] tabular-nums">
+                          {prodColors.length} {prodColors.length === 1 ? 'cor' : 'cores'} · Total: {totalDraftColorStock}
+                        </span>
+                      )}
+                    </div>
+
+                    <p className="text-[11px] text-slate-500">
+                      Toque nas cores disponíveis ou cadastre uma cor personalizada e informe o estoque de cada cor para vender todas no mesmo anúncio.
+                    </p>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {PRESET_PRODUCT_COLORS.map((preset) => {
+                        const isSelected = prodColors.some(
+                          (c) => normalizeColorKey(c.name) === normalizeColorKey(preset.name)
+                        );
+                        return (
+                          <button
+                            key={preset.name}
+                            type="button"
+                            onClick={() => togglePresetColor(preset)}
+                            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                              isSelected
+                                ? 'border-[#0E7A34] bg-[#0E7A34] text-white shadow-sm'
+                                : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40'
+                            }`}
+                          >
+                            <span
+                              className="h-3 w-3 shrink-0 rounded-full border border-black/15"
+                              style={{ backgroundColor: preset.hex }}
+                            />
+                            <span>{preset.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="color"
+                        value={newColorHex}
+                        onChange={(e) => setNewColorHex(e.target.value)}
+                        title="Escolher tom da cor"
+                        className="h-9 w-10 shrink-0 cursor-pointer rounded-lg border border-slate-200 bg-white p-0.5"
+                      />
+                      <input
+                        type="text"
+                        value={newColorName}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setNewColorName(val);
+                          if (val.trim().length >= 3) {
+                            setNewColorHex(inferPresetColorHex(val));
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAddCustomColor();
+                          }
+                        }}
+                        placeholder="Outra cor (ex: Preto/Branco, Rosa Neon)"
+                        maxLength={40}
+                        className="h-9 min-w-[140px] flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-800 focus:border-[#0E7A34] focus:outline-none"
+                      />
+                      <input
+                        type="number"
+                        min="0"
+                        max="100000"
+                        value={newColorStock}
+                        onChange={(e) => setNewColorStock(e.target.value)}
+                        placeholder="Qtd"
+                        title="Estoque desta cor"
+                        className="h-9 w-20 rounded-xl border border-slate-200 bg-white px-2.5 text-center font-mono text-xs font-bold tabular-nums focus:border-[#0E7A34] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleAddCustomColor}
+                        disabled={!newColorName.trim() || prodColors.length >= MAX_PRODUCT_COLOR_VARIANTS}
+                        className="inline-flex h-9 items-center gap-1 rounded-xl bg-[#0D2B3E] px-3 text-xs font-semibold text-white transition hover:bg-[#143d57] disabled:opacity-40"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Adicionar cor
+                      </button>
+                    </div>
+
+                    {prodColors.length > 0 && (
+                      <div className="space-y-2 pt-1">
+                        {prodColors.map((variant) => {
+                          const cKey = normalizeColorKey(variant.name);
+                          return (
+                            <div
+                              key={cKey}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className="h-4 w-4 shrink-0 rounded-full border border-slate-300 shadow-inner"
+                                  style={{ backgroundColor: variant.hex || inferPresetColorHex(variant.name) }}
+                                />
+                                <span className="truncate text-xs font-bold text-slate-800">
+                                  {variant.name}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-[11px] text-slate-500">Estoque:</span>
+                                <button
+                                  type="button"
+                                  onClick={() => updateDraftColorStock(cKey, variant.stockBoxes - 1)}
+                                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                                >
+                                  <Minus className="h-3.5 w-3.5" />
+                                </button>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  max="100000"
+                                  value={variant.stockBoxes}
+                                  onChange={(e) => {
+                                    const parsed = Number.parseInt(e.target.value, 10);
+                                    updateDraftColorStock(cKey, Number.isNaN(parsed) ? 0 : parsed);
+                                  }}
+                                  className="h-8 w-16 rounded-lg border border-slate-200 bg-white px-2 text-center font-mono text-xs font-bold tabular-nums focus:border-[#0E7A34] focus:outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => updateDraftColorStock(cKey, variant.stockBoxes + 1)}
+                                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                                >
+                                  <Plus className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => removeDraftColor(cKey)}
+                                  title="Remover cor"
+                                  className="ml-1 flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
                   <div>
                     <label className="block text-xs font-semibold text-slate-700">
                       Código / Referência (opcional)
@@ -2229,22 +2480,33 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
 
                   <div>
                     <label className="block text-xs font-semibold text-slate-700">
-                      {isSingleAsset
-                        ? 'Quantidade disponível'
-                        : effectiveQtyPerPack === 1
-                          ? usesFootwearSizes
-                            ? 'Quantidade disponível (pares)'
-                            : 'Quantidade disponível (unidades)'
-                          : 'Estoque disponível (grades/kits)'}
+                      {prodColors.length > 0
+                        ? 'Estoque total (soma automática das cores)'
+                        : isSingleAsset
+                          ? 'Quantidade disponível'
+                          : effectiveQtyPerPack === 1
+                            ? usesFootwearSizes
+                              ? 'Quantidade disponível (pares)'
+                              : 'Quantidade disponível (unidades)'
+                            : 'Estoque disponível (grades/kits)'}
                     </label>
-                    <input
-                      type="number"
-                      min="0"
-                      required
-                      value={prodStock}
-                      onChange={(e) => setProdStock(e.target.value)}
-                      className="mt-1 h-10 w-full rounded-xl border border-slate-200 px-3 font-mono text-sm focus:border-[#0E7A34] focus:outline-none"
-                    />
+                    {prodColors.length > 0 ? (
+                      <div className="mt-1 flex h-10 w-full items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 font-mono text-sm font-bold text-[#0E7A34] tabular-nums">
+                        <span>{totalDraftColorStock}</span>
+                        <span className="font-sans text-[11px] font-medium text-emerald-700">
+                          Somado das {prodColors.length} {prodColors.length === 1 ? 'cor' : 'cores'}
+                        </span>
+                      </div>
+                    ) : (
+                      <input
+                        type="number"
+                        min="0"
+                        required
+                        value={prodStock}
+                        onChange={(e) => setProdStock(e.target.value)}
+                        className="mt-1 h-10 w-full rounded-xl border border-slate-200 px-3 font-mono text-sm focus:border-[#0E7A34] focus:outline-none"
+                      />
+                    )}
                   </div>
 
                   <div className="sm:col-span-2 space-y-2">
@@ -2546,55 +2808,148 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                           );
                         })()}
 
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-medium text-slate-600">
-                              Disponível:
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void onUpdateStock(
-                                  product.id,
-                                  Math.max(0, product.stockBoxes - 1),
-                                  product.stockBoxes - 1 <= 0 ? true : product.isSoldOutToday
-                                )
-                              }
-                              className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
-                            >
-                              <Minus className="h-4 w-4" />
-                            </button>
-                            <span className="min-w-[60px] text-center font-mono text-sm font-bold text-slate-900 tabular-nums">
-                              {singleAsset
-                                ? product.stockBoxes
-                                : qty === 1
-                                  ? `${product.stockBoxes} ${
-                                      unitType === 'par'
-                                        ? product.stockBoxes === 1
-                                          ? 'par'
-                                          : 'pares'
-                                        : 'un'
-                                    }`
-                                  : `${product.stockBoxes} ${
-                                      packLabel.toLowerCase() === 'caixa'
-                                        ? 'cx'
-                                        : packLabel.toLowerCase()
+                        {product.colorVariants && product.colorVariants.length > 0 && (
+                          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="inline-flex items-center gap-1.5 font-bold text-slate-700">
+                                <Palette className="h-3.5 w-3.5 text-[#0E7A34]" />
+                                Estoque por cor
+                              </span>
+                              <span className="font-mono font-bold text-[#0E7A34] tabular-nums">
+                                Total: {product.stockBoxes}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {product.colorVariants.map((variant, cIdx) => {
+                                const adjustColor = (delta: number) => {
+                                  const nextVariants = (product.colorVariants || []).map((cv, idx) =>
+                                    idx === cIdx
+                                      ? { ...cv, stockBoxes: Math.max(0, cv.stockBoxes + delta) }
+                                      : cv
+                                  );
+                                  const nextTotal = sumColorVariantsStock(nextVariants);
+                                  void onUpdateStock(
+                                    product.id,
+                                    nextTotal,
+                                    nextTotal <= 0 ? true : false,
+                                    nextVariants
+                                  );
+                                };
+                                return (
+                                  <div
+                                    key={`${product.id}-color-${variant.name}`}
+                                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] ${
+                                      variant.stockBoxes > 0
+                                        ? 'border-slate-200 bg-white text-slate-800'
+                                        : 'border-slate-200 bg-slate-100/80 text-slate-400'
                                     }`}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void onUpdateStock(
-                                  product.id,
-                                  product.stockBoxes + 1,
-                                  false
-                                )
-                              }
-                              className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
-                            >
-                              <Plus className="h-4 w-4" />
-                            </button>
+                                  >
+                                    <span
+                                      className="h-3 w-3 shrink-0 rounded-full border border-black/15"
+                                      style={{
+                                        backgroundColor:
+                                          variant.hex || inferPresetColorHex(variant.name),
+                                      }}
+                                    />
+                                    <span className="font-semibold">{variant.name}</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => adjustColor(-1)}
+                                      className="flex h-5 w-5 items-center justify-center rounded border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-200"
+                                    >
+                                      <Minus className="h-3 w-3" />
+                                    </button>
+                                    <span className="min-w-[18px] text-center font-mono font-bold tabular-nums">
+                                      {variant.stockBoxes}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => adjustColor(1)}
+                                      className="flex h-5 w-5 items-center justify-center rounded border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-200"
+                                    >
+                                      <Plus className="h-3 w-3" />
+                                    </button>
+                                  </div>
+                                );
+                              })}
+                            </div>
                           </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          {product.colorVariants && product.colorVariants.length > 0 ? (
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-medium text-slate-600">
+                                Estoque total:
+                              </span>
+                              <span className="font-mono text-sm font-bold text-slate-900 tabular-nums">
+                                {singleAsset
+                                  ? product.stockBoxes
+                                  : qty === 1
+                                    ? `${product.stockBoxes} ${
+                                        unitType === 'par'
+                                          ? product.stockBoxes === 1
+                                            ? 'par'
+                                            : 'pares'
+                                          : 'un'
+                                      }`
+                                    : `${product.stockBoxes} ${
+                                        packLabel.toLowerCase() === 'caixa'
+                                          ? 'cx'
+                                          : packLabel.toLowerCase()
+                                      }`}
+                              </span>
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-medium text-slate-600">
+                                Disponível:
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void onUpdateStock(
+                                    product.id,
+                                    Math.max(0, product.stockBoxes - 1),
+                                    product.stockBoxes - 1 <= 0 ? true : product.isSoldOutToday
+                                  )
+                                }
+                                className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                              >
+                                <Minus className="h-4 w-4" />
+                              </button>
+                              <span className="min-w-[60px] text-center font-mono text-sm font-bold text-slate-900 tabular-nums">
+                                {singleAsset
+                                  ? product.stockBoxes
+                                  : qty === 1
+                                    ? `${product.stockBoxes} ${
+                                        unitType === 'par'
+                                          ? product.stockBoxes === 1
+                                            ? 'par'
+                                            : 'pares'
+                                          : 'un'
+                                      }`
+                                    : `${product.stockBoxes} ${
+                                        packLabel.toLowerCase() === 'caixa'
+                                          ? 'cx'
+                                          : packLabel.toLowerCase()
+                                      }`}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void onUpdateStock(
+                                    product.id,
+                                    product.stockBoxes + 1,
+                                    false
+                                  )
+                                }
+                                className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                              >
+                                <Plus className="h-4 w-4" />
+                              </button>
+                            </div>
+                          )}
 
                           <div className="flex flex-wrap items-center gap-2">
                             {onUpdateProduct && (
@@ -2842,6 +3197,11 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                             <div>
                               <p className="text-sm font-bold text-slate-900">
                                 {item.productName}
+                                {item.selectedColor && (
+                                  <span className="ml-1.5 inline-flex items-center rounded-md bg-emerald-50 px-1.5 py-0.5 text-[11px] font-semibold text-[#0E7A34]">
+                                    Cor: {item.selectedColor}
+                                  </span>
+                                )}
                               </p>
                               <p className="font-mono text-xs text-slate-600 tabular-nums">
                                 {item.boxesRequested} × {formatBRL(item.unitFactoryPrice)} ={' '}

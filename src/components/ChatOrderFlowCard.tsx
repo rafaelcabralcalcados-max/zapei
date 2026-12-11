@@ -408,7 +408,9 @@ export const ChatOrderFlowCard: React.FC<ChatOrderFlowCardProps> = ({
       for (const item of sub.items) {
         list.push({
           id: `${sub.id}_${item.id}`,
-          name: item.productName,
+          name: item.selectedColor
+            ? `${item.productName} (${item.selectedColor})`
+            : item.productName,
           boxes: item.boxesRequested,
         });
       }

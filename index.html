@@ -18,6 +18,11 @@
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link
+      rel="preload"
+      as="image"
+      href="/assets/aistudio/Gemini_Generated_Image_9t33rp9t33rp9t33_e17e3d5a.jpeg"
+    />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -26,7 +31,31 @@
     />
   </head>
   <body class="bg-white text-[#0D2B3E] antialiased selection:bg-[#0E7A34]/15 selection:text-[#0B5D27]">
-    <div id="root"></div>
+    <div id="root">
+      <div class="relative flex min-h-[100dvh] w-full flex-col items-center justify-end overflow-hidden bg-[radial-gradient(circle_at_center,#0F843B_0%,#085A29_62%,#053A1A_100%)] px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1.75rem,env(safe-area-inset-bottom))]">
+        <img
+          src="/assets/aistudio/Gemini_Generated_Image_9t33rp9t33rp9t33_e17e3d5a.jpeg"
+          alt=""
+          aria-hidden="true"
+          class="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover opacity-45 blur-md select-none"
+        />
+        <img
+          src="/assets/aistudio/Gemini_Generated_Image_9t33rp9t33rp9t33_e17e3d5a.jpeg"
+          alt="ChatFi — Mensagens, Vitrines e Split Payment"
+          class="pointer-events-none absolute inset-0 h-full w-full object-contain object-center select-none [mask-image:linear-gradient(to_bottom,transparent_0%,black_10%,black_90%,transparent_100%)] sm:object-cover sm:[mask-image:none]"
+        />
+        <div
+          aria-hidden="true"
+          class="pointer-events-none absolute inset-x-0 bottom-0 h-44 bg-gradient-to-t from-black/55 via-black/20 to-transparent"
+        ></div>
+        <div class="relative z-10 flex w-full max-w-xs items-center justify-center gap-2.5 rounded-2xl border border-white/20 bg-[#053518]/65 px-5 py-3.5 text-center text-white shadow-xl backdrop-blur-md">
+          <span class="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-emerald-300/35 border-t-emerald-200"></span>
+          <p class="text-xs font-semibold tracking-wide text-white/95">
+            Carregando ChatFi...
+          </p>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

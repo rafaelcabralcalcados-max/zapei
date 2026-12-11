@@ -268,7 +268,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'factoryId', 'factoryName', 'name', 'sku', 'category', 'subcategory',
           'unitType', 'quantityPerPack', 'packLabel', 'specsSummary',
-          'factoryPrice', 'stockBoxes', 'gradeRaw', 'imageUrl', 'imageUrls',
+          'factoryPrice', 'stockBoxes', 'colorVariants', 'gradeRaw', 'imageUrl', 'imageUrls',
           'isSoldOutToday', 'moderationStatus', 'lastStockOrderId', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.factoryId)
@@ -289,6 +289,21 @@ service cloud.firestore {
         && (!('specsSummary' in data) || (data.specsSummary is string && data.specsSummary.size() <= 240))
         && data.factoryPrice is number && data.factoryPrice >= 0 && data.factoryPrice <= 100000000
         && data.stockBoxes is number && data.stockBoxes >= 0 && data.stockBoxes <= 100000
+        && (!('colorVariants' in data) || (
+          data.colorVariants is list
+          && data.colorVariants.size() <= 24
+          && (data.colorVariants.size() == 0 || (
+            data.colorVariants[0] is map
+            && 'name' in data.colorVariants[0]
+            && data.colorVariants[0].name is string
+            && data.colorVariants[0].name.size() >= 1
+            && data.colorVariants[0].name.size() <= 40
+            && 'stockBoxes' in data.colorVariants[0]
+            && data.colorVariants[0].stockBoxes is number
+            && data.colorVariants[0].stockBoxes >= 0
+            && data.colorVariants[0].stockBoxes <= 100000
+          ))
+        ))
         && data.gradeRaw is string && data.gradeRaw.size() >= 1 && data.gradeRaw.size() <= 200
         && data.imageUrl is string && data.imageUrl.size() >= 1 && data.imageUrl.size() <= 350000
         && (!('imageUrls' in data) || (
@@ -1338,11 +1353,11 @@ service cloud.firestore {
           // Action: Manufacturer updates own stock or product catalog fields
           (existing().factoryId == request.auth.uid
             && (
-              incoming().diff(existing()).affectedKeys().hasOnly(['stockBoxes', 'isSoldOutToday', 'updatedAt']) ||
-              incoming().diff(existing()).affectedKeys().hasOnly(['name', 'sku', 'category', 'subcategory', 'unitType', 'quantityPerPack', 'packLabel', 'specsSummary', 'factoryPrice', 'stockBoxes', 'gradeRaw', 'imageUrl', 'imageUrls', 'isSoldOutToday', 'moderationStatus', 'updatedAt'])
+              incoming().diff(existing()).affectedKeys().hasOnly(['stockBoxes', 'colorVariants', 'isSoldOutToday', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['name', 'sku', 'category', 'subcategory', 'unitType', 'quantityPerPack', 'packLabel', 'specsSummary', 'factoryPrice', 'stockBoxes', 'colorVariants', 'gradeRaw', 'imageUrl', 'imageUrls', 'isSoldOutToday', 'moderationStatus', 'updatedAt'])
             )) ||
           // Action: Atomic stock reservation at checkout tied to newly created order
-          (incoming().diff(existing()).affectedKeys().hasOnly(['stockBoxes', 'isSoldOutToday', 'lastStockOrderId', 'updatedAt'])
+          (incoming().diff(existing()).affectedKeys().hasOnly(['stockBoxes', 'colorVariants', 'isSoldOutToday', 'lastStockOrderId', 'updatedAt'])
             && 'lastStockOrderId' in incoming()
             && incoming().stockBoxes < existing().stockBoxes
             && incoming().stockBoxes >= 0
@@ -1350,7 +1365,7 @@ service cloud.firestore {
             && getAfter(/databases/$(database)/documents/orders/$(incoming().lastStockOrderId)).data.stockReserved == true
             && getAfter(/databases/$(database)/documents/orders/$(incoming().lastStockOrderId)).data.createdAt == request.time) ||
           // Action: Atomic idempotent stock restoration on unpaid order cancellation or 2h reservation expiration
-          (incoming().diff(existing()).affectedKeys().hasOnly(['stockBoxes', 'isSoldOutToday', 'lastStockOrderId', 'updatedAt'])
+          (incoming().diff(existing()).affectedKeys().hasOnly(['stockBoxes', 'colorVariants', 'isSoldOutToday', 'lastStockOrderId', 'updatedAt'])
             && 'lastStockOrderId' in incoming()
             && incoming().stockBoxes >= existing().stockBoxes
             && incoming().stockBoxes <= existing().stockBoxes + 10000

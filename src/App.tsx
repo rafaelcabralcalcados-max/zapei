@@ -286,6 +286,7 @@ import {
   type ThemeMode,
 } from './lib/appearancePrefs';
 import { BACK_PRIORITY, useSystemBackHandler } from './lib/backNavigation';
+import { adjustColorVariantsStock, normalizeColorKey } from './lib/colorVariants';
 import { calculateOrderSplit } from './lib/splitCalculator';
 import {
   CANCELLED_ORDER_RETENTION_MS,
@@ -388,6 +389,7 @@ import {
   AvatarLightboxModal,
   type AvatarPreviewTarget,
 } from './components/AvatarLightboxModal';
+import { AppLoadingScreen } from './components/AppLoadingScreen';
 import { CallsView } from './components/CallsView';
 import { ChatFiLogo } from './components/ChatFiLogo';
 import {
@@ -6887,12 +6889,27 @@ export default function App() {
           if (item.availability === 'available') {
             const prod = products.find((p) => p.id === item.productId);
             if (prod) {
-              const nextStock = Math.max(0, prod.stockBoxes - item.boxesRequested);
-              await updateRealProductStock(
-                prod.id,
-                nextStock,
-                nextStock === 0 ? true : prod.isSoldOutToday
-              );
+              const colorKey = normalizeColorKey(item.selectedColor);
+              if (prod.colorVariants && prod.colorVariants.length > 0 && colorKey) {
+                const adjusted = adjustColorVariantsStock(
+                  prod.colorVariants,
+                  new Map([[colorKey, item.boxesRequested]]),
+                  'deduct'
+                );
+                await updateRealProductStock(
+                  prod.id,
+                  adjusted.nextTotalStock,
+                  adjusted.nextTotalStock === 0 ? true : prod.isSoldOutToday,
+                  adjusted.nextVariants
+                );
+              } else {
+                const nextStock = Math.max(0, prod.stockBoxes - item.boxesRequested);
+                await updateRealProductStock(
+                  prod.id,
+                  nextStock,
+                  nextStock === 0 ? true : prod.isSoldOutToday
+                );
+              }
             }
           }
         }
@@ -6902,8 +6919,23 @@ export default function App() {
           if (item.availability === 'unavailable') {
             const prod = products.find((p) => p.id === item.productId);
             if (prod && item.boxesRequested > 0) {
-              const nextStock = prod.stockBoxes + item.boxesRequested;
-              await updateRealProductStock(prod.id, nextStock, false);
+              const colorKey = normalizeColorKey(item.selectedColor);
+              if (prod.colorVariants && prod.colorVariants.length > 0 && colorKey) {
+                const adjusted = adjustColorVariantsStock(
+                  prod.colorVariants,
+                  new Map([[colorKey, item.boxesRequested]]),
+                  'restore'
+                );
+                await updateRealProductStock(
+                  prod.id,
+                  adjusted.nextTotalStock,
+                  false,
+                  adjusted.nextVariants
+                );
+              } else {
+                const nextStock = prod.stockBoxes + item.boxesRequested;
+                await updateRealProductStock(prod.id, nextStock, false);
+              }
             }
           }
         }
@@ -10045,56 +10077,51 @@ export default function App() {
 
   if (!authReady || (authUser && !profileLoaded)) {
     return (
-      <div className="flex min-h-[100dvh] items-center justify-center bg-[#F8FAFC] p-4">
-        <div className="flex max-w-xs flex-col items-center gap-3.5 text-center text-slate-600">
-          <ChatFiLogo className="h-16 w-16 rounded-2xl shadow-md" />
-          <Loader2 className="h-6 w-6 animate-spin text-[#0E7A34]" />
-          <p className="text-xs font-semibold">Conectando ao ChatFi...</p>
-          {bootSlow && (
-            <div className="mt-2 flex flex-col items-center gap-2">
-              <p className="text-[11px] leading-relaxed text-slate-500">
-                A conexão está demorando mais que o normal neste aparelho.
-              </p>
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setBootSlow(false);
-                    if (authUser) {
-                      void fetchUserProfileOnce(authUser.uid, authUser.email || '')
-                        .then((loaded) => {
-                          setProfile(loaded);
-                          setProfileLoaded(true);
-                        })
-                        .catch(() => {
-                          setProfileRetryTick((t) => t + 1);
-                        });
-                    } else {
-                      setAuthReady(true);
-                      setProfileRetryTick((t) => t + 1);
-                    }
-                  }}
-                  className="rounded-xl bg-[#0E7A34] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0B5D27]"
-                >
-                  Tentar novamente
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setBootSlow(false);
+      <AppLoadingScreen message="Conectando ao ChatFi...">
+        {bootSlow && (
+          <div className="flex flex-col items-center gap-2 pt-1">
+            <p className="text-[11px] leading-relaxed text-white/80">
+              A conexão está demorando mais que o normal neste aparelho.
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setBootSlow(false);
+                  if (authUser) {
+                    void fetchUserProfileOnce(authUser.uid, authUser.email || '')
+                      .then((loaded) => {
+                        setProfile(loaded);
+                        setProfileLoaded(true);
+                      })
+                      .catch(() => {
+                        setProfileRetryTick((t) => t + 1);
+                      });
+                  } else {
                     setAuthReady(true);
-                    setProfileLoaded(true);
-                    void signOutFirebase().catch(() => {});
-                  }}
-                  className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  Voltar ao login
-                </button>
-              </div>
+                    setProfileRetryTick((t) => t + 1);
+                  }
+                }}
+                className="rounded-xl bg-[#0E7A34] px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-[#0B5D27]"
+              >
+                Tentar novamente
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setBootSlow(false);
+                  setAuthReady(true);
+                  setProfileLoaded(true);
+                  void signOutFirebase().catch(() => {});
+                }}
+                className="rounded-xl border border-white/25 bg-white/15 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/25"
+              >
+                Voltar ao login
+              </button>
             </div>
-          )}
-        </div>
-      </div>
+          </div>
+        )}
+      </AppLoadingScreen>
     );
   }
 
@@ -10131,15 +10158,7 @@ export default function App() {
 
   // --- CONNECTED DEVICES GATE (PRIMARY SESSION + NEW DEVICE AUTHORIZATION) ---
   if (deviceAuthState === 'idle' || deviceAuthState === 'checking') {
-    return (
-      <div className="flex min-h-[100dvh] items-center justify-center bg-[#F8FAFC]">
-        <div className="flex flex-col items-center gap-3.5 text-slate-600">
-          <ChatFiLogo className="h-16 w-16 rounded-2xl shadow-md" />
-          <Loader2 className="h-6 w-6 animate-spin text-[#0E7A34]" />
-          <p className="text-xs font-semibold">Verificando aparelho conectado...</p>
-        </div>
-      </div>
-    );
+    return <AppLoadingScreen message="Verificando aparelho conectado..." />;
   }
 
   if (deviceAuthState === 'pending_approval' && activeAuthRequest) {
@@ -13188,8 +13207,8 @@ export default function App() {
               onUpdateProduct={(productId, params) =>
                 updateRealProduct(productId, params)
               }
-              onUpdateStock={(productId, stockBoxes, isSoldOutToday) =>
-                updateRealProductStock(productId, stockBoxes, isSoldOutToday)
+              onUpdateStock={(productId, stockBoxes, isSoldOutToday, colorVariants) =>
+                updateRealProductStock(productId, stockBoxes, isSoldOutToday, colorVariants)
               }
               onDeleteProduct={async (productId) => {
                 await deleteRealProduct(productId);

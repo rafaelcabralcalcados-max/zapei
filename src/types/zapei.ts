@@ -242,6 +242,12 @@ export interface CallSessionRecord {
   createdAtMs: number;
 }
 
+export interface ProductColorVariant {
+  name: string;
+  hex?: string;
+  stockBoxes: number;
+}
+
 export interface Product {
   id: string;
   factoryId: string;
@@ -256,6 +262,7 @@ export interface Product {
   specsSummary?: string;
   factoryPrice: number;
   stockBoxes: number;
+  colorVariants?: ProductColorVariant[];
   gradeRaw: string;
   imageUrl: string;
   imageUrls?: string[];
@@ -292,12 +299,14 @@ export interface CartItem {
   productId: string;
   factoryId: string;
   boxes: number;
+  colorName?: string;
 }
 
 export interface SubOrderLineItem {
   id: string;
   productId: string;
   productName: string;
+  selectedColor?: string;
   category: ProductCategory;
   imageUrl: string;
   gradeRaw: string;

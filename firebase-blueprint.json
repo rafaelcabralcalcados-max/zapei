@@ -206,6 +206,10 @@
         "specsSummary": { "type": "string", "maxLength": 240 },
         "factoryPrice": { "type": "number" },
         "stockBoxes": { "type": "number" },
+        "colorVariants": {
+          "type": "array",
+          "description": "Optional per-color stock options (up to 24 entries, each with name, optional hex, and stockBoxes)."
+        },
         "gradeRaw": { "type": "string", "minLength": 1, "maxLength": 200 },
         "imageUrl": { "type": "string", "minLength": 1, "maxLength": 350000 },
         "imageUrls": { "type": "array", "description": "Up to 3 product photos (first entry matches imageUrl cover)." },
