@@ -5,6 +5,8 @@ import {
   CalendarClock,
   Camera,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   ClipboardCheck,
   Clock,
   CreditCard,
@@ -59,6 +61,7 @@ import {
 import {
   fetchProductGalleryPhotos,
   fetchPublicUserStorefront,
+  formatUserFacingFirestoreError,
   type PublicDirectoryUser,
 } from '../lib/firebase';
 import { BACK_PRIORITY, useSystemBackHandler } from '../lib/backNavigation';
@@ -516,6 +519,10 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
   const [prodImageNames, setProdImageNames] = useState<string[]>([]);
   const [uploadingPhotos, setUploadingPhotos] = useState(false);
   const [loadingEditPhotos, setLoadingEditPhotos] = useState(false);
+  const [previewProduct, setPreviewProduct] = useState<Product | null>(null);
+  const [previewImages, setPreviewImages] = useState<string[]>([]);
+  const [previewPhotoIdx, setPreviewPhotoIdx] = useState(0);
+  const [loadingPreviewPhotos, setLoadingPreviewPhotos] = useState(false);
   const [moderationWarning, setModerationWarning] = useState('');
   const [customGradeText, setCustomGradeText] = useState('');
   const [favLabel, setFavLabel] = useState('');
@@ -886,7 +893,7 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
 
     if (expectedTotalPhotos > existingImgs.length) {
       setLoadingEditPhotos(true);
-      void fetchProductGalleryPhotos(product.id)
+      void fetchProductGalleryPhotos(product.id, expectedTotalPhotos - existingImgs.length)
         .then((extraUrls) => {
           if (editGalleryRequestRef.current !== product.id) return;
           if (extraUrls.length > 0) {
@@ -1126,7 +1133,7 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
           blockedReason = modCheck.reason || 'Imagem bloqueada pelo filtro de moderação.';
           continue;
         }
-        const compressed = await compressImageFileToMaxBytes(file, 190000);
+        const compressed = await compressImageFileToMaxBytes(file, 175000);
         if (compressed) {
           addedUrls.push(compressed);
           addedNames.push(file.name);
@@ -1361,6 +1368,13 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
         cancelEditingProduct();
         setFeedback('Anúncio publicado com sucesso!');
       }
+    } catch (err) {
+      setModerationWarning(
+        formatUserFacingFirestoreError(
+          err,
+          'Não foi possível salvar o anúncio agora. Verifique sua conexão e tente novamente.'
+        )
+      );
     } finally {
       setSubmitting(false);
     }
@@ -2764,11 +2778,42 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                           : 'border-slate-200 bg-white'
                       }`}
                     >
-                      <div className="relative flex h-28 w-full shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-100 bg-white p-1 sm:h-28 sm:w-28">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const baseImgs = resolveProductImages(product);
+                          const expected = resolveProductPhotoCount(product);
+                          setPreviewProduct(product);
+                          setPreviewImages(baseImgs);
+                          setPreviewPhotoIdx(0);
+                          if (expected > baseImgs.length) {
+                            setLoadingPreviewPhotos(true);
+                            void fetchProductGalleryPhotos(product.id, expected - baseImgs.length)
+                              .then((extra) => {
+                                if (extra.length > 0) {
+                                  setPreviewImages((prev) => {
+                                    const merged = [...prev];
+                                    for (const u of extra) {
+                                      if (!merged.includes(u) && merged.length < MAX_PRODUCT_IMAGES) {
+                                        merged.push(u);
+                                      }
+                                    }
+                                    return merged;
+                                  });
+                                }
+                              })
+                              .finally(() => setLoadingPreviewPhotos(false));
+                          } else {
+                            setLoadingPreviewPhotos(false);
+                          }
+                        }}
+                        title="Clique para ver todas as fotos do anúncio"
+                        className="group relative flex h-28 w-full shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-100 bg-white p-1 transition hover:border-[#0E7A34] sm:h-28 sm:w-28 cursor-pointer"
+                      >
                         <img
                           src={product.imageUrl}
                           alt={product.name}
-                          className="h-full w-full object-contain"
+                          className="h-full w-full object-contain transition group-hover:scale-105"
                         />
                         {resolveProductPhotoCount(product) > 1 && (
                           <span className="absolute bottom-1.5 left-1.5 inline-flex items-center gap-1 rounded-md bg-slate-900/75 px-1.5 py-0.5 text-[10px] font-bold text-white">
@@ -2776,7 +2821,7 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                             {resolveProductPhotoCount(product)} fotos
                           </span>
                         )}
-                      </div>
+                      </button>
                       <div className="flex-1 min-w-0 space-y-2">
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div>
@@ -4536,6 +4581,96 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
               </div>
             </section>
           )}
+        </div>
+      )}
+
+      {previewProduct && (
+        <div
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-xs"
+          onClick={() => setPreviewProduct(null)}
+        >
+          <div
+            className="relative flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
+              <div className="min-w-0">
+                <p className="truncate text-sm font-bold text-slate-900">
+                  {previewProduct.name}
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Foto {Math.min(previewPhotoIdx + 1, Math.max(1, previewImages.length))} de{' '}
+                  {Math.max(1, previewImages.length)}
+                  {loadingPreviewPhotos ? ' · Carregando mais fotos...' : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewProduct(null)}
+                aria-label="Fechar galeria"
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="relative flex h-72 items-center justify-center bg-white p-3 sm:h-96">
+              <img
+                src={previewImages[previewPhotoIdx] || previewProduct.imageUrl}
+                alt={`${previewProduct.name} — foto ${previewPhotoIdx + 1}`}
+                className="h-full w-full object-contain"
+              />
+              {previewImages.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPreviewPhotoIdx(
+                        (prev) => (prev - 1 + previewImages.length) % previewImages.length
+                      )
+                    }
+                    aria-label="Foto anterior"
+                    className="absolute left-2.5 top-1/2 -translate-y-1/2 flex h-9 w-9 items-center justify-center rounded-full bg-slate-900/70 text-white hover:bg-slate-900"
+                  >
+                    <ChevronLeft className="h-5 w-5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPreviewPhotoIdx((prev) => (prev + 1) % previewImages.length)
+                    }
+                    aria-label="Próxima foto"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 flex h-9 w-9 items-center justify-center rounded-full bg-slate-900/70 text-white hover:bg-slate-900"
+                  >
+                    <ChevronRight className="h-5 w-5" />
+                  </button>
+                </>
+              )}
+            </div>
+            {previewImages.length > 1 && (
+              <div className="overflow-x-auto border-t border-slate-100 bg-slate-50 px-3 py-2">
+                <div className="mx-auto flex w-max items-center gap-2">
+                  {previewImages.map((img, idx) => (
+                    <button
+                      key={`prev-thumb-${idx}`}
+                      type="button"
+                      onClick={() => setPreviewPhotoIdx(idx)}
+                      className={`flex h-12 w-14 shrink-0 items-center justify-center overflow-hidden rounded-lg border-2 bg-white p-0.5 transition ${
+                        idx === previewPhotoIdx
+                          ? 'border-[#0E7A34] ring-2 ring-[#0E7A34]/25'
+                          : 'border-slate-200 opacity-75 hover:opacity-100'
+                      }`}
+                    >
+                      <img
+                        src={img}
+                        alt={`Miniatura ${idx + 1}`}
+                        className="h-full w-full object-contain"
+                      />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
 

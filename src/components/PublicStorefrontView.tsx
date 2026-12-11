@@ -389,25 +389,29 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     }
     const inlineImgs = resolveProductImages(product);
     const expectedCount = resolveProductPhotoCount(product);
+    const missingCount = Math.max(0, expectedCount - inlineImgs.length);
     const cacheKey = getProductGalleryCacheKey(product);
-    if (expectedCount <= inlineImgs.length) {
+    if (missingCount <= 0) {
       setLoadingGalleryProductId(null);
       return;
     }
-    if (loadedGalleryByProduct[cacheKey]) {
+    const existingLoaded = loadedGalleryByProduct[cacheKey];
+    if (existingLoaded && existingLoaded.length >= missingCount) {
       setLoadingGalleryProductId(null);
       return;
     }
 
     let cancelled = false;
     setLoadingGalleryProductId(product.id);
-    void fetchProductGalleryPhotos(product.id)
+    void fetchProductGalleryPhotos(product.id, missingCount)
       .then((extraUrls) => {
         if (cancelled) return;
-        setLoadedGalleryByProduct((prev) => ({
-          ...prev,
-          [cacheKey]: extraUrls,
-        }));
+        if (extraUrls.length > 0) {
+          setLoadedGalleryByProduct((prev) => ({
+            ...prev,
+            [cacheKey]: extraUrls,
+          }));
+        }
       })
       .finally(() => {
         if (!cancelled) {
@@ -608,6 +612,14 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
 
     return result;
   }, [isStorefrontAvailable, owner, products, connections]);
+
+  useEffect(() => {
+    setSelectedProductListing((prev) => {
+      if (!prev) return prev;
+      const fresh = listings.find((l) => l.product.id === prev.product.id);
+      return fresh && fresh !== prev ? fresh : prev;
+    });
+  }, [listings]);
 
   const distinctLotCount = useMemo(
     () => new Set(listings.map((l) => l.lotGroupKey)).size,

@@ -3506,7 +3506,26 @@ export async function searchStorefrontCatalogOnDemand(params: {
 
 const PRODUCT_GALLERY_CACHE_TTL_MS = 10 * 60 * 1000;
 const productGalleryCache = new Map<string, { urls: string[]; fetchedAtMs: number }>();
-let productStorageUnavailable = false;
+const STORAGE_UNAVAILABLE_SESSION_KEY = 'chatfi_product_storage_unavailable_v1';
+let productStorageUnavailable = (() => {
+  try {
+    return typeof window !== 'undefined' &&
+      window.sessionStorage?.getItem(STORAGE_UNAVAILABLE_SESSION_KEY) === '1';
+  } catch {
+    return false;
+  }
+})();
+
+function markProductStorageUnavailable(): void {
+  productStorageUnavailable = true;
+  try {
+    if (typeof window !== 'undefined') {
+      window.sessionStorage?.setItem(STORAGE_UNAVAILABLE_SESSION_KEY, '1');
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 function decodeDataUrlToBlob(dataUrl: string): Blob | null {
   try {
@@ -3534,7 +3553,11 @@ async function resolveStorageOrInlineProductPhoto(
   if (!trimmed) return '';
   if (/^https?:\/\//i.test(trimmed)) return trimmed.slice(0, 2000);
   const inlineFallback = trimmed.slice(0, 350000);
-  if (productStorageUnavailable || !appletConfig.storageBucket || !trimmed.startsWith('data:image/')) {
+  if (
+    productStorageUnavailable ||
+    !appletConfig.storageBucket ||
+    !trimmed.startsWith('data:image/')
+  ) {
     return inlineFallback;
   }
 
@@ -3560,25 +3583,67 @@ async function resolveStorageOrInlineProductPhoto(
         return getDownloadURL(fileRef);
       })(),
       new Promise<string>((_, reject) => {
-        window.setTimeout(() => reject(new Error('storage_timeout')), 3500);
+        window.setTimeout(() => reject(new Error('storage_timeout')), 1800);
       }),
     ]);
     return uploadedUrl || inlineFallback;
   } catch {
-    productStorageUnavailable = true;
+    markProductStorageUnavailable();
     return inlineFallback;
   }
+}
+
+function splitMainAndOverflowProductPhotos(resolvedImages: string[]): {
+  mainImages: string[];
+  overflowEntries: Array<{ slotIndex: number; url: string }>;
+} {
+  const cleaned = resolvedImages.filter((u) => typeof u === 'string' && u.trim().length > 0).slice(0, 10);
+  if (cleaned.length === 0) {
+    return { mainImages: [], overflowEntries: [] };
+  }
+
+  // If all images are lightweight HTTPS URLs (e.g. Firebase Storage), keep ALL 1..10 directly on the product doc.
+  if (cleaned.every((u) => /^https?:\/\//i.test(u) && u.length <= 2000)) {
+    return { mainImages: cleaned, overflowEntries: [] };
+  }
+
+  // For inline base64 images: always store cover + up to 2 additional photos directly on products/{id}.imageUrls
+  // (safely below Firestore's 1 MB document limit and firestore.rules 240KB/slot check), and store photos #4..#10
+  // in the products/{id}/photos subcollection.
+  const mainImages: string[] = [cleaned[0]];
+  const overflowEntries: Array<{ slotIndex: number; url: string }> = [];
+  // Account for both imageUrl and imageUrls[0] on the document.
+  let estimatedChars = cleaned[0].length * 2;
+  const MAX_MAIN_DOC_CHARS = 800000;
+
+  for (let i = 1; i < cleaned.length; i += 1) {
+    const url = cleaned[i];
+    const isHttp = /^https?:\/\//i.test(url);
+    const fitsMainSlot =
+      mainImages.length < 3 &&
+      (isHttp || (url.length <= 235000 && estimatedChars + url.length <= MAX_MAIN_DOC_CHARS));
+    if (fitsMainSlot) {
+      mainImages.push(url);
+      estimatedChars += url.length;
+    } else {
+      overflowEntries.push({ slotIndex: i, url });
+    }
+  }
+
+  return { mainImages, overflowEntries };
 }
 
 async function syncProductGalleryPhotos(
   productId: string,
   factoryId: string,
-  extraUrls: string[]
+  overflowEntries: Array<{ slotIndex: number; url: string }>
 ): Promise<void> {
   const photosCol = collection(db, 'products', productId, 'photos');
   const existingMap = new Map<string, string>();
   try {
-    const existingSnap = await getDocs(query(photosCol, limit(12)));
+    const existingSnap = await getDocsFromServer(query(photosCol, limit(12))).catch(() =>
+      getDocs(query(photosCol, limit(12)))
+    );
     existingSnap.docs.forEach((d) => {
       const data = d.data() as Record<string, unknown>;
       existingMap.set(d.id, String(data.url || ''));
@@ -3590,76 +3655,80 @@ async function syncProductGalleryPhotos(
   const keepIds = new Set<string>();
   const resolvedExtra: string[] = [];
 
-  for (let i = 0; i < extraUrls.length; i += 1) {
-    const slotNum = i + 1; // 1..9 (photo #2 through #10)
-    const docId = `photo_${slotNum}`;
-    keepIds.add(docId);
-    const finalUrl = await resolveStorageOrInlineProductPhoto(
-      factoryId,
-      productId,
-      slotNum,
-      extraUrls[i]
-    );
-    if (!finalUrl) continue;
-    resolvedExtra.push(finalUrl);
+  await Promise.all(
+    overflowEntries.map(async ({ slotIndex, url }) => {
+      const safeSlot = Math.min(10, Math.max(1, slotIndex));
+      const docId = `photo_${safeSlot}`;
+      keepIds.add(docId);
+      if (!url) return;
+      resolvedExtra.push(url);
 
-    const prevUrl = existingMap.get(docId);
-    const photoRef = doc(db, 'products', productId, 'photos', docId);
-    if (prevUrl === finalUrl) {
-      continue;
-    }
-    try {
-      if (existingMap.has(docId)) {
-        await updateDoc(photoRef, {
-          index: slotNum,
-          url: finalUrl,
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        await setDoc(photoRef, {
-          productId,
-          factoryId,
-          index: slotNum,
-          url: finalUrl,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+      const prevUrl = existingMap.get(docId);
+      if (prevUrl === url) return;
+
+      const photoRef = doc(db, 'products', productId, 'photos', docId);
+      try {
+        if (existingMap.has(docId)) {
+          await updateDoc(photoRef, {
+            index: safeSlot,
+            url,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(photoRef, {
+            productId,
+            factoryId,
+            index: safeSlot,
+            url,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (error) {
+        handleFirestoreError(
+          error,
+          existingMap.has(docId) ? OperationType.UPDATE : OperationType.CREATE,
+          `products/${productId}/photos/${docId}`
+        );
       }
-    } catch (error) {
-      handleFirestoreError(
-        error,
-        existingMap.has(docId) ? OperationType.UPDATE : OperationType.CREATE,
-        `products/${productId}/photos/${docId}`
-      );
-    }
+    })
+  );
+
+  const staleIds = Array.from(existingMap.keys()).filter((oldId) => !keepIds.has(oldId));
+  if (staleIds.length > 0) {
+    await Promise.all(
+      staleIds.map((oldId) =>
+        deleteDoc(doc(db, 'products', productId, 'photos', oldId)).catch(() => {})
+      )
+    );
   }
 
-  for (const oldId of existingMap.keys()) {
-    if (keepIds.has(oldId)) continue;
-    try {
-      await deleteDoc(doc(db, 'products', productId, 'photos', oldId));
-    } catch {
-      // non-fatal cleanup
-    }
+  if (resolvedExtra.length > 0) {
+    productGalleryCache.set(productId, {
+      urls: overflowEntries.map((e) => e.url).filter(Boolean),
+      fetchedAtMs: Date.now(),
+    });
+  } else {
+    productGalleryCache.delete(productId);
   }
-
-  productGalleryCache.set(productId, {
-    urls: resolvedExtra,
-    fetchedAtMs: Date.now(),
-  });
 }
 
-export async function fetchProductGalleryPhotos(productId: string): Promise<string[]> {
+export async function fetchProductGalleryPhotos(
+  productId: string,
+  expectedExtraCount = 1
+): Promise<string[]> {
   if (!productId) return [];
   const cached = productGalleryCache.get(productId);
-  if (cached && Date.now() - cached.fetchedAtMs < PRODUCT_GALLERY_CACHE_TTL_MS) {
+  if (
+    cached &&
+    cached.urls.length > 0 &&
+    Date.now() - cached.fetchedAtMs < PRODUCT_GALLERY_CACHE_TTL_MS
+  ) {
     return cached.urls;
   }
-  try {
-    const snap = await getDocs(
-      query(collection(db, 'products', productId, 'photos'), limit(10))
-    );
-    const rows = snap.docs
+
+  const parseSnap = (snap: QuerySnapshot<DocumentData>): string[] =>
+    snap.docs
       .map((d) => {
         const data = d.data() as Record<string, unknown>;
         return {
@@ -3668,11 +3737,56 @@ export async function fetchProductGalleryPhotos(productId: string): Promise<stri
         };
       })
       .filter((r) => r.url.length > 0)
+      .sort((a, b) => a.index - b.index)
+      .map((r) => r.url);
+
+  try {
+    const q = query(collection(db, 'products', productId, 'photos'), limit(10));
+    let urls = parseSnap(await getDocs(q));
+    if (urls.length < expectedExtraCount) {
+      try {
+        const serverUrls = parseSnap(await getDocsFromServer(q));
+        if (serverUrls.length > urls.length) {
+          urls = serverUrls;
+        }
+      } catch {
+        // offline or fallback below
+      }
+    }
+    if (urls.length > 0) {
+      productGalleryCache.set(productId, { urls, fetchedAtMs: Date.now() });
+      return urls;
+    }
+  } catch (err) {
+    console.warn(`[product-gallery] list fallback for ${productId}:`, err);
+  }
+
+  // Deterministic getDoc fallback (photo_1..photo_9) in case list query hits cache/rules edge case
+  try {
+    const slotNums = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+    const snaps = await Promise.all(
+      slotNums.map((n) =>
+        getDoc(doc(db, 'products', productId, 'photos', `photo_${n}`)).catch(() => null)
+      )
+    );
+    const rows = snaps
+      .filter((s): s is NonNullable<typeof s> => Boolean(s && s.exists()))
+      .map((s) => {
+        const data = s.data() as Record<string, unknown>;
+        return {
+          index: Number(data.index ?? 99),
+          url: String(data.url || '').trim(),
+        };
+      })
+      .filter((r) => r.url.length > 0)
       .sort((a, b) => a.index - b.index);
     const urls = rows.map((r) => r.url);
-    productGalleryCache.set(productId, { urls, fetchedAtMs: Date.now() });
+    if (urls.length > 0) {
+      productGalleryCache.set(productId, { urls, fetchedAtMs: Date.now() });
+    }
     return urls;
-  } catch {
+  } catch (err) {
+    console.warn(`[product-gallery] getDoc fallback failed for ${productId}:`, err);
     return [];
   }
 }
@@ -3704,10 +3818,24 @@ export async function createRealProduct(params: {
     .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
     .slice(0, 10)
     .map((u) => u.slice(0, 350000));
-  const rawCover = sanitizedImages[0] || params.imageUrl.slice(0, 350000);
-  const coverImage = await resolveStorageOrInlineProductPhoto(params.factoryId, id, 0, rawCover);
-  const extraImages = sanitizedImages.slice(1);
-  const totalPhotoCount = Math.min(10, Math.max(1, 1 + extraImages.length));
+
+  const resolvedImages: string[] = [];
+  for (let i = 0; i < sanitizedImages.length; i += 1) {
+    const resolved = await resolveStorageOrInlineProductPhoto(
+      params.factoryId,
+      id,
+      i,
+      sanitizedImages[i]
+    );
+    if (resolved) resolvedImages.push(resolved);
+  }
+  if (resolvedImages.length === 0) {
+    resolvedImages.push(params.imageUrl.slice(0, 350000));
+  }
+
+  const { mainImages, overflowEntries } = splitMainAndOverflowProductPhotos(resolvedImages);
+  const coverImage = mainImages[0] || resolvedImages[0];
+  const totalPhotoCount = Math.min(10, Math.max(1, resolvedImages.length));
 
   const sanitizedColors = sanitizeProductColorVariants(params.colorVariants);
   const effectiveStockBoxes =
@@ -3724,7 +3852,7 @@ export async function createRealProduct(params: {
     stockBoxes: effectiveStockBoxes,
     gradeRaw: params.gradeRaw.slice(0, 200),
     imageUrl: coverImage,
-    imageUrls: [coverImage],
+    imageUrls: mainImages.length > 0 ? mainImages : [coverImage],
     photoCount: totalPhotoCount,
     isSoldOutToday: effectiveStockBoxes <= 0,
     moderationStatus: 'approved',
@@ -3755,8 +3883,8 @@ export async function createRealProduct(params: {
   }
   try {
     await setDoc(doc(db, 'products', id), payload);
-    if (extraImages.length > 0) {
-      await syncProductGalleryPhotos(id, params.factoryId, extraImages);
+    if (overflowEntries.length > 0) {
+      await syncProductGalleryPhotos(id, params.factoryId, overflowEntries);
     }
     invalidateStorefrontBundleCache();
   } catch (error) {
@@ -3810,12 +3938,21 @@ export async function updateRealProduct(
     .slice(0, 10)
     .map((u) => u.slice(0, 350000));
   const actorUid = auth.currentUser?.uid || '';
-  const rawCover = sanitizedImages[0] || params.imageUrl.slice(0, 350000);
-  const coverImage = actorUid
-    ? await resolveStorageOrInlineProductPhoto(actorUid, productId, 0, rawCover)
-    : rawCover;
-  const extraImages = sanitizedImages.slice(1);
-  const totalPhotoCount = Math.min(10, Math.max(1, 1 + extraImages.length));
+
+  const resolvedImages: string[] = [];
+  for (let i = 0; i < sanitizedImages.length; i += 1) {
+    const resolved = actorUid
+      ? await resolveStorageOrInlineProductPhoto(actorUid, productId, i, sanitizedImages[i])
+      : sanitizedImages[i];
+    if (resolved) resolvedImages.push(resolved);
+  }
+  if (resolvedImages.length === 0) {
+    resolvedImages.push(params.imageUrl.slice(0, 350000));
+  }
+
+  const { mainImages, overflowEntries } = splitMainAndOverflowProductPhotos(resolvedImages);
+  const coverImage = mainImages[0] || resolvedImages[0];
+  const totalPhotoCount = Math.min(10, Math.max(1, resolvedImages.length));
 
   const payload: Record<string, unknown> = {
     name: params.name.trim().slice(0, 120),
@@ -3831,7 +3968,7 @@ export async function updateRealProduct(
     colorVariants: sanitizedColors,
     gradeRaw: (params.gradeRaw.trim() || 'Único:1').slice(0, 200),
     imageUrl: coverImage,
-    imageUrls: [coverImage],
+    imageUrls: mainImages.length > 0 ? mainImages : [coverImage],
     photoCount: totalPhotoCount,
     updatedAt: serverTimestamp(),
   };
@@ -3843,7 +3980,7 @@ export async function updateRealProduct(
   try {
     await updateDoc(doc(db, 'products', productId), payload);
     if (actorUid) {
-      await syncProductGalleryPhotos(productId, actorUid, extraImages);
+      await syncProductGalleryPhotos(productId, actorUid, overflowEntries);
     } else {
       productGalleryCache.delete(productId);
     }
