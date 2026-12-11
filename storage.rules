@@ -24,5 +24,15 @@ service firebase.storage {
         && request.resource.size <= 25 * 1024 * 1024;
       allow delete: if isChatParticipant();
     }
+
+    match /product_images/{factoryId}/{photoFile} {
+      allow read: if request.auth != null;
+      allow create, update: if request.auth != null
+        && request.auth.uid == factoryId
+        && request.resource != null
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+      allow delete: if request.auth != null && request.auth.uid == factoryId;
+    }
   }
 }

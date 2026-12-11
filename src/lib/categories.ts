@@ -640,7 +640,7 @@ export function searchMatchesCategoryOrProduct(
   return def.subcategories.some((s) => norm(s).includes(q));
 }
 
-export const MAX_PRODUCT_IMAGES = 3;
+export const MAX_PRODUCT_IMAGES = 10;
 
 export function resolveProductImages(
   product: Pick<Product, 'imageUrl' | 'imageUrls'>
@@ -658,5 +658,16 @@ export function resolveProductImages(
     result.push(product.imageUrl);
   }
   return result.slice(0, MAX_PRODUCT_IMAGES);
+}
+
+export function resolveProductPhotoCount(
+  product: Pick<Product, 'imageUrl' | 'imageUrls' | 'photoCount'>
+): number {
+  const inlineCount = resolveProductImages(product).length;
+  const declared =
+    typeof product.photoCount === 'number' && Number.isFinite(product.photoCount)
+      ? Math.min(MAX_PRODUCT_IMAGES, Math.max(1, Math.round(product.photoCount)))
+      : 0;
+  return Math.max(inlineCount, declared, product.imageUrl ? 1 : 0);
 }
 

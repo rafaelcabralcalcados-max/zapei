@@ -62,6 +62,7 @@ import {
   normalizeColorKey,
 } from '../lib/colorVariants';
 import {
+  MAX_PRODUCT_IMAGES,
   PRODUCT_CATEGORIES,
   type MainCategoryId,
   computeUnitPriceFromTotal,
@@ -78,10 +79,12 @@ import {
   resolveMarginForProduct,
   resolveProductImages,
   resolveProductPackLabel,
+  resolveProductPhotoCount,
   resolveProductQuantityPerPack,
   resolveProductUnitType,
   searchMatchesCategoryOrProduct,
 } from '../lib/categories';
+import { fetchProductGalleryPhotos } from '../lib/firebase';
 import { CategoryIcon } from '../lib/categoryIcons';
 import {
   canCancelUnpaidOrder,
@@ -320,6 +323,10 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   const [selectedProductListing, setSelectedProductListing] =
     useState<CatalogListing | null>(null);
   const [detailPhotoIdx, setDetailPhotoIdx] = useState(0);
+  const [loadedGalleryByProduct, setLoadedGalleryByProduct] = useState<
+    Record<string, string[]>
+  >({});
+  const [loadingGalleryProductId, setLoadingGalleryProductId] = useState<string | null>(null);
   const [productLightboxOpen, setProductLightboxOpen] = useState(false);
   const [lightboxZoom, setLightboxZoom] = useState(1);
   const [lightboxPan, setLightboxPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -337,6 +344,22 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   const lightboxPinchRef = useRef<{ dist: number; zoom: number } | null>(null);
   const lightboxSwipeStartXRef = useRef<number | null>(null);
   const lightboxLastTapRef = useRef<number>(0);
+
+  const getProductGalleryCacheKey = (product: Product): string =>
+    `${product.id}:${product.imageUrl.slice(-24)}:${resolveProductPhotoCount(product)}`;
+
+  const getResolvedGalleryForProduct = (product: Product): string[] => {
+    const inlineImgs = resolveProductImages(product);
+    const cachedExtra = loadedGalleryByProduct[getProductGalleryCacheKey(product)];
+    if (!cachedExtra || cachedExtra.length === 0) return inlineImgs;
+    const merged: string[] = [];
+    for (const url of [...inlineImgs, ...cachedExtra]) {
+      if (url && !merged.includes(url) && merged.length < MAX_PRODUCT_IMAGES) {
+        merged.push(url);
+      }
+    }
+    return merged.length > 0 ? merged : inlineImgs;
+  };
 
   const clampLightboxZoom = (z: number) => Math.min(4, Math.max(1, Math.round(z * 100) / 100));
   const clampLightboxPan = (x: number, y: number, zoom: number) => {
@@ -359,12 +382,56 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
   }, [selectedProductListing?.product.id]);
 
   useEffect(() => {
+    const product = selectedProductListing?.product;
+    if (!product) {
+      setLoadingGalleryProductId(null);
+      return;
+    }
+    const inlineImgs = resolveProductImages(product);
+    const expectedCount = resolveProductPhotoCount(product);
+    const cacheKey = getProductGalleryCacheKey(product);
+    if (expectedCount <= inlineImgs.length) {
+      setLoadingGalleryProductId(null);
+      return;
+    }
+    if (loadedGalleryByProduct[cacheKey]) {
+      setLoadingGalleryProductId(null);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingGalleryProductId(product.id);
+    void fetchProductGalleryPhotos(product.id)
+      .then((extraUrls) => {
+        if (cancelled) return;
+        setLoadedGalleryByProduct((prev) => ({
+          ...prev,
+          [cacheKey]: extraUrls,
+        }));
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingGalleryProductId((curr) => (curr === product.id ? null : curr));
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    selectedProductListing?.product.id,
+    selectedProductListing?.product.imageUrl,
+    selectedProductListing?.product.photoCount,
+    loadedGalleryByProduct,
+  ]);
+
+  useEffect(() => {
     resetLightboxTransform();
   }, [detailPhotoIdx, productLightboxOpen]);
 
   useEffect(() => {
     if (!productLightboxOpen || !selectedProductListing) return;
-    const total = resolveProductImages(selectedProductListing.product).length;
+    const total = getResolvedGalleryForProduct(selectedProductListing.product).length;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -392,7 +459,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [productLightboxOpen, selectedProductListing]);
+  }, [productLightboxOpen, selectedProductListing, loadedGalleryByProduct]);
 
   // Android system Back arrow (◀) inside Storefront: close topmost modal/detail, then sub-view, then storefront
   useSystemBackHandler(
@@ -1109,6 +1176,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                     const showGradeGrid =
                       !singleAsset && hasStructuredGrade(listing.product.gradeRaw);
                     const cardImages = resolveProductImages(listing.product);
+                    const cardPhotoCount = resolveProductPhotoCount(listing.product);
 
                     return (
                       <article
@@ -1136,10 +1204,10 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                               {anchorDiscountPct}% OFF
                             </span>
                           )}
-                          {cardImages.length > 1 && (
+                          {cardPhotoCount > 1 && (
                             <span className="absolute bottom-2.5 left-2.5 inline-flex items-center gap-1 rounded-lg bg-slate-900/75 px-2 py-0.5 text-[10px] font-bold text-white backdrop-blur-xs">
                               <Images className="h-3 w-3" />
-                              {cardImages.length} fotos
+                              {cardPhotoCount} fotos
                             </span>
                           )}
                           <span className="absolute bottom-2.5 right-2.5 rounded-lg bg-white/90 px-2 py-0.5 text-[10px] font-semibold text-slate-700 opacity-0 shadow-xs transition group-hover:opacity-100">
@@ -3236,7 +3304,9 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
         );
         const detailShowGradeGrid =
           !detailSingleAsset && hasStructuredGrade(detailListing.product.gradeRaw);
-        const detailImages = resolveProductImages(detailListing.product);
+        const detailImages = getResolvedGalleryForProduct(detailListing.product);
+        const isDetailGalleryLoading =
+          loadingGalleryProductId === detailListing.product.id;
         const activePhotoIndex = Math.min(detailPhotoIdx, Math.max(0, detailImages.length - 1));
         const activePhotoUrl = detailImages[activePhotoIndex] || detailListing.product.imageUrl;
 
@@ -3349,27 +3419,35 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
                 </button>
               </div>
 
-              {detailImages.length > 1 && (
-                <div className="flex items-center justify-center gap-2 border-b border-slate-100 bg-slate-50 px-4 py-2 shrink-0">
-                  {detailImages.map((img, idx) => (
-                    <button
-                      key={`detail-thumb-${idx}`}
-                      type="button"
-                      onClick={() => setDetailPhotoIdx(idx)}
-                      aria-label={`Ver foto ${idx + 1}`}
-                      className={`flex h-12 w-14 items-center justify-center overflow-hidden rounded-lg border-2 bg-white p-0.5 transition ${
-                        idx === activePhotoIndex
-                          ? 'border-[#0E7A34] ring-2 ring-[#0E7A34]/25'
-                          : 'border-slate-200 opacity-75 hover:opacity-100'
-                      }`}
-                    >
-                      <img
-                        src={img}
-                        alt={`Miniatura ${idx + 1}`}
-                        className="h-full w-full object-contain"
-                      />
-                    </button>
-                  ))}
+              {(detailImages.length > 1 || isDetailGalleryLoading) && (
+                <div className="shrink-0 overflow-x-auto border-b border-slate-100 bg-slate-50 px-4 py-2">
+                  <div className="mx-auto flex w-max items-center gap-2">
+                    {detailImages.map((img, idx) => (
+                      <button
+                        key={`detail-thumb-${idx}`}
+                        type="button"
+                        onClick={() => setDetailPhotoIdx(idx)}
+                        aria-label={`Ver foto ${idx + 1}`}
+                        className={`flex h-12 w-14 shrink-0 items-center justify-center overflow-hidden rounded-lg border-2 bg-white p-0.5 transition ${
+                          idx === activePhotoIndex
+                            ? 'border-[#0E7A34] ring-2 ring-[#0E7A34]/25'
+                            : 'border-slate-200 opacity-75 hover:opacity-100'
+                        }`}
+                      >
+                        <img
+                          src={img}
+                          alt={`Miniatura ${idx + 1}`}
+                          className="h-full w-full object-contain"
+                        />
+                      </button>
+                    ))}
+                    {isDetailGalleryLoading && (
+                      <div className="flex h-12 shrink-0 items-center gap-1.5 rounded-lg border border-dashed border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-500">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0E7A34]" />
+                        <span>Mais fotos...</span>
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -3846,7 +3924,7 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
 
       {/* Fullscreen Interactive Product Photo Zoom Lightbox */}
       {productLightboxOpen && selectedProductListing && (() => {
-        const lbImages = resolveProductImages(selectedProductListing.product);
+        const lbImages = getResolvedGalleryForProduct(selectedProductListing.product);
         const lbIdx = Math.min(detailPhotoIdx, Math.max(0, lbImages.length - 1));
         const lbUrl = lbImages[lbIdx] || selectedProductListing.product.imageUrl;
 
@@ -4115,26 +4193,28 @@ export const PublicStorefrontView: React.FC<PublicStorefrontViewProps> = ({
 
             {/* Bottom Thumbnail Strip */}
             {lbImages.length > 1 && (
-              <div className="flex shrink-0 items-center justify-center gap-2 overflow-x-auto border-t border-white/10 bg-black/50 px-safe pt-2.5 pb-safe-dock">
-                {lbImages.map((img, idx) => (
-                  <button
-                    key={`lb-thumb-${idx}`}
-                    type="button"
-                    onClick={() => setDetailPhotoIdx(idx)}
-                    aria-label={`Ver foto ${idx + 1}`}
-                    className={`flex h-12 w-14 shrink-0 items-center justify-center overflow-hidden rounded-lg border-2 bg-white p-0.5 transition cursor-pointer ${
-                      idx === lbIdx
-                        ? 'border-[#22C55E] ring-2 ring-[#22C55E]/35'
-                        : 'border-white/20 opacity-60 hover:opacity-100'
-                    }`}
-                  >
-                    <img
-                      src={img}
-                      alt={`Miniatura ${idx + 1}`}
-                      className="h-full w-full object-contain"
-                    />
-                  </button>
-                ))}
+              <div className="shrink-0 overflow-x-auto border-t border-white/10 bg-black/50 px-safe pt-2.5 pb-safe-dock">
+                <div className="mx-auto flex w-max items-center gap-2">
+                  {lbImages.map((img, idx) => (
+                    <button
+                      key={`lb-thumb-${idx}`}
+                      type="button"
+                      onClick={() => setDetailPhotoIdx(idx)}
+                      aria-label={`Ver foto ${idx + 1}`}
+                      className={`flex h-12 w-14 shrink-0 items-center justify-center overflow-hidden rounded-lg border-2 bg-white p-0.5 transition cursor-pointer ${
+                        idx === lbIdx
+                          ? 'border-[#22C55E] ring-2 ring-[#22C55E]/35'
+                          : 'border-white/20 opacity-60 hover:opacity-100'
+                      }`}
+                    >
+                      <img
+                        src={img}
+                        alt={`Miniatura ${idx + 1}`}
+                        className="h-full w-full object-contain"
+                      />
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
           </div>

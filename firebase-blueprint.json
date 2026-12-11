@@ -212,7 +212,8 @@
         },
         "gradeRaw": { "type": "string", "minLength": 1, "maxLength": 200 },
         "imageUrl": { "type": "string", "minLength": 1, "maxLength": 350000 },
-        "imageUrls": { "type": "array", "description": "Up to 3 product photos (first entry matches imageUrl cover)." },
+        "imageUrls": { "type": "array", "description": "Inline cover/preview product photos (first entry matches imageUrl cover)." },
+        "photoCount": { "type": "number", "description": "Total number of photos in product gallery including lazy-loaded subcollection photos (1..10)." },
         "isSoldOutToday": { "type": "boolean" },
         "moderationStatus": { "type": "string", "enum": ["approved", "flagged"] },
         "lastStockOrderId": { "type": "string", "maxLength": 128 },
@@ -220,6 +221,20 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["factoryId", "factoryName", "name", "category", "factoryPrice", "stockBoxes", "gradeRaw", "imageUrl", "isSoldOutToday", "moderationStatus", "createdAt", "updatedAt"]
+    },
+    "ProductPhoto": {
+      "title": "ProductPhoto",
+      "description": "Lazy-loaded extra gallery photo stored in a subcollection under /products/{productId}/photos/{photoId} to keep catalog reads lightweight and stay well below the 1 MB document limit.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "factoryId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "index": { "type": "number" },
+        "url": { "type": "string", "minLength": 1, "maxLength": 350000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "factoryId", "index", "url", "createdAt", "updatedAt"]
     },
     "Order": {
       "title": "Order",
@@ -806,6 +821,10 @@
     "/products/{productId}": {
       "schema": { "$ref": "#/entities/Product" },
       "description": "Real manufacturer products."
+    },
+    "/products/{productId}/photos/{photoId}": {
+      "schema": { "$ref": "#/entities/ProductPhoto" },
+      "description": "Lazy-loaded additional product gallery photos (photos #2 through #10)."
     },
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/Order" },

@@ -268,7 +268,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'factoryId', 'factoryName', 'name', 'sku', 'category', 'subcategory',
           'unitType', 'quantityPerPack', 'packLabel', 'specsSummary',
-          'factoryPrice', 'stockBoxes', 'colorVariants', 'gradeRaw', 'imageUrl', 'imageUrls',
+          'factoryPrice', 'stockBoxes', 'colorVariants', 'gradeRaw', 'imageUrl', 'imageUrls', 'photoCount',
           'isSoldOutToday', 'moderationStatus', 'lastStockOrderId', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.factoryId)
@@ -309,14 +309,27 @@ service cloud.firestore {
         && (!('imageUrls' in data) || (
           data.imageUrls is list
           && data.imageUrls.size() >= 1
-          && data.imageUrls.size() <= 3
+          && data.imageUrls.size() <= 10
           && data.imageUrls[0] is string && data.imageUrls[0].size() >= 1 && data.imageUrls[0].size() <= 350000
           && (data.imageUrls.size() < 2 || (data.imageUrls[1] is string && data.imageUrls[1].size() >= 1 && data.imageUrls[1].size() <= 240000))
           && (data.imageUrls.size() < 3 || (data.imageUrls[2] is string && data.imageUrls[2].size() >= 1 && data.imageUrls[2].size() <= 240000))
         ))
+        && (!('photoCount' in data) || (data.photoCount is number && data.photoCount >= 1 && data.photoCount <= 10))
         && data.isSoldOutToday is bool
         && data.moderationStatus in ['approved', 'flagged']
         && (!('lastStockOrderId' in data) || isValidId(data.lastStockOrderId))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProductPhoto(data, productId) {
+      return data.keys().hasAll(['productId', 'factoryId', 'index', 'url', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['productId', 'factoryId', 'index', 'url', 'createdAt', 'updatedAt'])
+        && isValidId(data.productId)
+        && data.productId == productId
+        && isValidId(data.factoryId)
+        && data.index is number && data.index >= 1 && data.index <= 10
+        && data.url is string && data.url.size() >= 1 && data.url.size() <= 350000
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -1354,7 +1367,7 @@ service cloud.firestore {
           (existing().factoryId == request.auth.uid
             && (
               incoming().diff(existing()).affectedKeys().hasOnly(['stockBoxes', 'colorVariants', 'isSoldOutToday', 'updatedAt']) ||
-              incoming().diff(existing()).affectedKeys().hasOnly(['name', 'sku', 'category', 'subcategory', 'unitType', 'quantityPerPack', 'packLabel', 'specsSummary', 'factoryPrice', 'stockBoxes', 'colorVariants', 'gradeRaw', 'imageUrl', 'imageUrls', 'isSoldOutToday', 'moderationStatus', 'updatedAt'])
+              incoming().diff(existing()).affectedKeys().hasOnly(['name', 'sku', 'category', 'subcategory', 'unitType', 'quantityPerPack', 'packLabel', 'specsSummary', 'factoryPrice', 'stockBoxes', 'colorVariants', 'gradeRaw', 'imageUrl', 'imageUrls', 'photoCount', 'isSoldOutToday', 'moderationStatus', 'updatedAt'])
             )) ||
           // Action: Atomic stock reservation at checkout tied to newly created order
           (incoming().diff(existing()).affectedKeys().hasOnly(['stockBoxes', 'colorVariants', 'isSoldOutToday', 'lastStockOrderId', 'updatedAt'])
@@ -1384,6 +1397,40 @@ service cloud.firestore {
             && getAfter(/databases/$(database)/documents/orders/$(incoming().lastStockOrderId)).data.updatedAt == request.time)
         );
       allow delete: if isVerified() && isValidId(productId) && existing().factoryId == request.auth.uid;
+
+      // 4b. Lazy-loaded Product Gallery Photos (Master Gate enforced against parent product)
+      match /photos/{photoId} {
+        allow get: if isSignedIn() && isValidId(productId) && isValidId(photoId)
+          && exists(/databases/$(database)/documents/products/$(productId))
+          && (
+            get(/databases/$(database)/documents/products/$(productId)).data.factoryId == request.auth.uid ||
+            get(/databases/$(database)/documents/products/$(productId)).data.moderationStatus == 'approved'
+          );
+        allow list: if isSignedIn() && isValidId(productId)
+          && exists(/databases/$(database)/documents/products/$(productId))
+          && (
+            get(/databases/$(database)/documents/products/$(productId)).data.factoryId == request.auth.uid ||
+            get(/databases/$(database)/documents/products/$(productId)).data.moderationStatus == 'approved'
+          );
+        allow create: if isVerified() && isValidId(productId) && isValidId(photoId)
+          && isValidProductPhoto(incoming(), productId)
+          && exists(/databases/$(database)/documents/products/$(productId))
+          && get(/databases/$(database)/documents/products/$(productId)).data.factoryId == request.auth.uid
+          && incoming().factoryId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(productId) && isValidId(photoId)
+          && isValidProductPhoto(incoming(), productId)
+          && exists(/databases/$(database)/documents/products/$(productId))
+          && get(/databases/$(database)/documents/products/$(productId)).data.factoryId == request.auth.uid
+          && incoming().factoryId == existing().factoryId
+          && incoming().productId == existing().productId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['index', 'url', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(productId) && isValidId(photoId)
+          && existing().factoryId == request.auth.uid;
+      }
     }
 
     // 5. Customer Mixed Orders

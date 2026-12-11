@@ -266,6 +266,7 @@ export interface Product {
   gradeRaw: string;
   imageUrl: string;
   imageUrls?: string[];
+  photoCount?: number;
   isSoldOutToday: boolean;
   moderationStatus: 'approved' | 'flagged';
   lastStockOrderId?: string;

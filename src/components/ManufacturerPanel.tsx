@@ -57,6 +57,7 @@ import {
   sumColorVariantsStock,
 } from '../lib/colorVariants';
 import {
+  fetchProductGalleryPhotos,
   fetchPublicUserStorefront,
   type PublicDirectoryUser,
 } from '../lib/firebase';
@@ -80,6 +81,7 @@ import {
   parseSpecsSummaryEntries,
   resolveProductImages,
   resolveProductPackLabel,
+  resolveProductPhotoCount,
   resolveProductQuantityPerPack,
   resolveProductUnitType,
 } from '../lib/categories';
@@ -513,6 +515,7 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
   const [prodImageUrls, setProdImageUrls] = useState<string[]>([]);
   const [prodImageNames, setProdImageNames] = useState<string[]>([]);
   const [uploadingPhotos, setUploadingPhotos] = useState(false);
+  const [loadingEditPhotos, setLoadingEditPhotos] = useState(false);
   const [moderationWarning, setModerationWarning] = useState('');
   const [customGradeText, setCustomGradeText] = useState('');
   const [favLabel, setFavLabel] = useState('');
@@ -523,6 +526,7 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
 
   const productPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const productFormRef = useRef<HTMLFormElement | null>(null);
+  const editGalleryRequestRef = useRef<string | null>(null);
 
   const currentCatDef = useMemo(
     () => (prodCategory ? getCategoryDefinition(prodCategory) : null),
@@ -872,11 +876,46 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
     setProdGradeRaw(product.gradeRaw || (qty === 1 ? 'Único:1' : catDef.defaultGradeRaw));
     setSpecValues(parsedSpecs);
     const existingImgs = resolveProductImages(product);
+    const expectedTotalPhotos = resolveProductPhotoCount(product);
+    editGalleryRequestRef.current = product.id;
     setProdImageUrls(existingImgs);
     setProdImageNames(existingImgs.map((_, idx) => `Foto ${idx + 1} atual`));
     setCustomGradeText('');
     setModerationWarning('');
     setFeedback('');
+
+    if (expectedTotalPhotos > existingImgs.length) {
+      setLoadingEditPhotos(true);
+      void fetchProductGalleryPhotos(product.id)
+        .then((extraUrls) => {
+          if (editGalleryRequestRef.current !== product.id) return;
+          if (extraUrls.length > 0) {
+            setProdImageUrls((prev) => {
+              const merged = [...prev];
+              for (const url of extraUrls) {
+                if (!merged.includes(url) && merged.length < MAX_PRODUCT_IMAGES) {
+                  merged.push(url);
+                }
+              }
+              return merged;
+            });
+            setProdImageNames((prev) => {
+              const next = [...prev];
+              while (next.length < Math.min(MAX_PRODUCT_IMAGES, existingImgs.length + extraUrls.length)) {
+                next.push(`Foto ${next.length + 1} atual`);
+              }
+              return next;
+            });
+          }
+        })
+        .finally(() => {
+          if (editGalleryRequestRef.current === product.id) {
+            setLoadingEditPhotos(false);
+          }
+        });
+    } else {
+      setLoadingEditPhotos(false);
+    }
 
     window.setTimeout(() => {
       productFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -884,6 +923,8 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
   };
 
   const cancelEditingProduct = () => {
+    editGalleryRequestRef.current = null;
+    setLoadingEditPhotos(false);
     setEditingProductId(null);
     setProdName('');
     setProdSku('');
@@ -1168,8 +1209,14 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
       setModerationWarning(titleMod.reason || 'Conteúdo retido pela moderação.');
       return;
     }
+    if (loadingEditPhotos) {
+      setModerationWarning('Aguarde o carregamento das fotos atuais do anúncio antes de salvar.');
+      return;
+    }
     if (prodImageUrls.length === 0) {
-      setModerationWarning('Envie pelo menos 1 foto real do item (você pode enviar até 3) antes de publicar.');
+      setModerationWarning(
+        `Envie pelo menos 1 foto real do item (você pode enviar até ${MAX_PRODUCT_IMAGES}) antes de publicar.`
+      );
       return;
     }
 
@@ -1665,7 +1712,7 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                   </div>
                 </div>
 
-                {/* ETAPA 3: Fotos (até 3), Título e Campos Específicos da Categoria */}
+                {/* ETAPA 3: Fotos (até 10), Título e Campos Específicos da Categoria */}
                 <input
                   ref={productPhotoInputRef}
                   type="file"
@@ -1680,9 +1727,16 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                     <label className="block text-xs font-semibold text-slate-700">
                       3. Fotos reais do anúncio (até {MAX_PRODUCT_IMAGES} imagens)
                     </label>
-                    <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-bold text-slate-600 tabular-nums">
-                      {prodImageUrls.length}/{MAX_PRODUCT_IMAGES}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {loadingEditPhotos && (
+                        <span className="rounded-md bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700">
+                          Carregando galeria...
+                        </span>
+                      )}
+                      <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-bold text-slate-600 tabular-nums">
+                        {prodImageUrls.length}/{MAX_PRODUCT_IMAGES}
+                      </span>
+                    </div>
                   </div>
 
                   {prodImageUrls.length === 0 ? (
@@ -1699,86 +1753,85 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                           : `Selecionar até ${MAX_PRODUCT_IMAGES} fotos da câmera ou galeria`}
                       </span>
                       <span className="mt-0.5 text-[11px] text-slate-500">
-                        A 1ª foto será a capa do anúncio · Compressão automática
+                        A 1ª foto será a capa do anúncio · Compressão automática e galeria sob demanda
                       </span>
                     </button>
                   ) : (
                     <div className="space-y-2">
-                      <div className="grid grid-cols-3 gap-2">
-                        {Array.from({ length: MAX_PRODUCT_IMAGES }).map((_, slotIdx) => {
-                          const imgUrl = prodImageUrls[slotIdx];
-                          if (imgUrl) {
-                            return (
-                              <div
-                                key={`slot-${slotIdx}`}
-                                className={`group relative flex aspect-square items-center justify-center overflow-hidden rounded-xl border bg-white p-1 ${
-                                  slotIdx === 0
-                                    ? 'border-[#0E7A34] ring-2 ring-[#0E7A34]/20'
-                                    : 'border-slate-200'
-                                }`}
-                              >
-                                <img
-                                  src={imgUrl}
-                                  alt={`Foto ${slotIdx + 1} do anúncio`}
-                                  className="h-full w-full object-contain"
-                                />
-                                {slotIdx === 0 ? (
-                                  <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-0.5 rounded-md bg-[#0E7A34] px-1.5 py-0.5 text-[10px] font-bold text-white shadow-xs">
-                                    <Star className="h-2.5 w-2.5 fill-current" />
-                                    Capa
-                                  </span>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleSetCoverPhoto(slotIdx)}
-                                    title="Definir como foto de capa"
-                                    className="absolute bottom-1.5 left-1.5 inline-flex items-center gap-0.5 rounded-md bg-slate-900/75 px-1.5 py-0.5 text-[10px] font-semibold text-white transition hover:bg-[#0E7A34]"
-                                  >
-                                    <Star className="h-2.5 w-2.5" />
-                                    Capa
-                                  </button>
-                                )}
+                      <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+                        {prodImageUrls.map((imgUrl, slotIdx) => (
+                          <div
+                            key={`slot-${slotIdx}`}
+                            className={`group relative flex aspect-square items-center justify-center overflow-hidden rounded-xl border bg-white p-1 ${
+                              slotIdx === 0
+                                ? 'border-[#0E7A34] ring-2 ring-[#0E7A34]/20'
+                                : 'border-slate-200'
+                            }`}
+                          >
+                            <img
+                              src={imgUrl}
+                              alt={`Foto ${slotIdx + 1} do anúncio`}
+                              className="h-full w-full object-contain"
+                            />
+                            {slotIdx === 0 ? (
+                              <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-0.5 rounded-md bg-[#0E7A34] px-1.5 py-0.5 text-[10px] font-bold text-white shadow-xs">
+                                <Star className="h-2.5 w-2.5 fill-current" />
+                                Capa
+                              </span>
+                            ) : (
+                              <>
+                                <span className="absolute left-1.5 top-1.5 rounded-md bg-slate-900/65 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white tabular-nums">
+                                  #{slotIdx + 1}
+                                </span>
                                 <button
                                   type="button"
-                                  onClick={() => handleRemoveProductPhoto(slotIdx)}
-                                  aria-label={`Remover foto ${slotIdx + 1}`}
-                                  title="Remover foto"
-                                  className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-slate-900/75 text-white transition hover:bg-red-600"
+                                  onClick={() => handleSetCoverPhoto(slotIdx)}
+                                  title="Definir como foto de capa"
+                                  className="absolute bottom-1.5 left-1.5 inline-flex items-center gap-0.5 rounded-md bg-slate-900/75 px-1.5 py-0.5 text-[10px] font-semibold text-white transition hover:bg-[#0E7A34]"
                                 >
-                                  <X className="h-3.5 w-3.5" />
+                                  <Star className="h-2.5 w-2.5" />
+                                  Capa
                                 </button>
-                              </div>
-                            );
-                          }
-
-                          return (
+                              </>
+                            )}
                             <button
-                              key={`empty-slot-${slotIdx}`}
                               type="button"
-                              disabled={uploadingPhotos}
-                              onClick={() => productPhotoInputRef.current?.click()}
-                              className="flex aspect-square flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 text-slate-500 transition hover:border-[#0E7A34] hover:bg-emerald-50/40 hover:text-[#0E7A34] disabled:opacity-60"
+                              onClick={() => handleRemoveProductPhoto(slotIdx)}
+                              aria-label={`Remover foto ${slotIdx + 1}`}
+                              title="Remover foto"
+                              className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-slate-900/75 text-white transition hover:bg-red-600"
                             >
-                              <Camera className="h-5 w-5" />
-                              <span className="text-[11px] font-semibold">
-                                + Foto {slotIdx + 1}
-                              </span>
+                              <X className="h-3.5 w-3.5" />
                             </button>
-                          );
-                        })}
+                          </div>
+                        ))}
+
+                        {prodImageUrls.length < MAX_PRODUCT_IMAGES && (
+                          <button
+                            type="button"
+                            disabled={uploadingPhotos || loadingEditPhotos}
+                            onClick={() => productPhotoInputRef.current?.click()}
+                            className="flex aspect-square flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 text-slate-500 transition hover:border-[#0E7A34] hover:bg-emerald-50/40 hover:text-[#0E7A34] disabled:opacity-60"
+                          >
+                            <Camera className="h-5 w-5" />
+                            <span className="text-[11px] font-semibold">
+                              + Foto {prodImageUrls.length + 1}
+                            </span>
+                          </button>
+                        )}
                       </div>
 
                       {prodImageUrls.length < MAX_PRODUCT_IMAGES && (
                         <button
                           type="button"
-                          disabled={uploadingPhotos}
+                          disabled={uploadingPhotos || loadingEditPhotos}
                           onClick={() => productPhotoInputRef.current?.click()}
                           className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0E7A34] hover:underline disabled:opacity-60"
                         >
                           <Camera className="h-3.5 w-3.5" />
                           {uploadingPhotos
                             ? 'Otimizando imagens...'
-                            : `Adicionar mais fotos (faltam ${
+                            : `Adicionar mais fotos (pode enviar até +${
                                 MAX_PRODUCT_IMAGES - prodImageUrls.length
                               })`}
                         </button>
@@ -2717,10 +2770,10 @@ export const ManufacturerPanel: React.FC<ManufacturerPanelProps> = ({
                           alt={product.name}
                           className="h-full w-full object-contain"
                         />
-                        {resolveProductImages(product).length > 1 && (
+                        {resolveProductPhotoCount(product) > 1 && (
                           <span className="absolute bottom-1.5 left-1.5 inline-flex items-center gap-1 rounded-md bg-slate-900/75 px-1.5 py-0.5 text-[10px] font-bold text-white">
                             <Images className="h-3 w-3" />
-                            {resolveProductImages(product).length} fotos
+                            {resolveProductPhotoCount(product)} fotos
                           </span>
                         )}
                       </div>
