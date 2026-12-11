@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import type { User } from 'firebase/auth';
 import {
   AlertTriangle,
   Bell,
@@ -30,6 +31,7 @@ import { ConnectedDevicesCard } from './ConnectedDevicesCard';
 import { CustomSoundsCard } from './CustomSoundsCard';
 import { MediaDownloadSettingsCard } from './MediaDownloadSettingsCard';
 import { PrivacyAndPermissionsCard } from './PrivacyAndPermissionsCard';
+import { PushNotificationsCard } from './PushNotificationsCard';
 import { PWAInstallButton } from './PWAInstallButton';
 import { StorageManagerCard } from './StorageManagerCard';
 import { StorefrontProtectionCard } from './StorefrontProtectionCard';
@@ -47,6 +49,7 @@ type SettingsCategoryId =
 
 interface SettingsViewProps {
   profile: UserProfile;
+  authUser?: User | null;
   connectedDevices: ConnectedDevice[];
   currentDeviceId: string;
   onDisconnectDevice: (device: ConnectedDevice) => Promise<void>;
@@ -171,6 +174,7 @@ const AccordionSection: React.FC<AccordionSectionProps> = ({
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   profile,
+  authUser = null,
   connectedDevices,
   currentDeviceId,
   onDisconnectDevice,
@@ -876,11 +880,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <AccordionSection
           id="notifications"
           title="Notificações e Aparência"
-          subtitle="Tema claro/escuro, papel de parede e sons de chamadas e mensagens"
+          subtitle="Alertas em tela bloqueada, tema claro/escuro, papel de parede e sons"
           icon={<Bell className="h-5 w-5" />}
           isOpen={openCategory === 'notifications'}
           onToggle={handleToggleCategory}
         >
+          {/* Real-time Push Notifications Status, 1-Tap Activation & Test Dispatch */}
+          <PushNotificationsCard authUser={authUser} onNotify={onNotify} />
+
           {/* Appearance: Light/Dark Theme & Custom Chat Wallpaper */}
           <AppearanceSettingsCard onNotify={onNotify} />
 

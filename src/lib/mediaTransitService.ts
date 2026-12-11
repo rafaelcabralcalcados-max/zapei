@@ -436,6 +436,7 @@ export async function sendMediaWithTransitBridge(
     mediaMimeType: mimeType,
     mediaExpiresAtMs: expiresAtMs,
     customMessageId: messageId,
+    skipPush: true,
   });
 
   const activePushUser = authUser || auth.currentUser;

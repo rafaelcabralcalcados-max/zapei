@@ -1383,10 +1383,12 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, ...firstResult });
   });
 
-  // Active foreground chat tracking (uid -> currently viewed peerId) so we don't send OS push alerts
-  // while the user is already actively chatting with that exact person on screen.
+  // Active foreground chat tracking (uid -> currently viewed peerId) so Apple WebKit endpoints
+  // never receive silent pushes while open on screen (preventing iOS subscription revocation),
+  // while Android/Desktop endpoints still deliver and let the Service Worker suppress locally only if focused.
   const activeChatByUid = new Map<string, { peerId: string; updatedAt: number }>();
-  const ACTIVE_CHAT_TTL_MS = 90_000;
+  const ACTIVE_CHAT_TTL_MS = 22_000;
+  const lastTestPushByUid = new Map<string, number>();
 
   app.post(
     '/api/push/active-chat',
@@ -1402,6 +1404,49 @@ async function startServer(): Promise<void> {
       res.json({ ok: true });
     }
   );
+
+  // 4b. Authenticated self-test Web Push so users can verify end-to-end delivery on their own phone
+  app.post('/api/push/test', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    const uid = req.verifiedUid!;
+    const idToken = req.idToken || '';
+    const now = Date.now();
+    const lastMs = lastTestPushByUid.get(uid) || 0;
+    if (now - lastMs < 4_000) {
+      res.status(429).json({
+        ok: false,
+        error: 'Aguarde alguns segundos antes de enviar outro teste.',
+      });
+      return;
+    }
+    lastTestPushByUid.set(uid, now);
+    if (lastTestPushByUid.size > 5000) {
+      lastTestPushByUid.clear();
+    }
+
+    const result = await dispatchPushToUser(
+      uid,
+      {
+        type: 'test_notification',
+        senderName: 'ChatFi',
+        body: 'Notificações ativas! Você receberá mensagens e ligações na hora neste aparelho.',
+        messageId: `test-${now}`,
+      },
+      { ttl: 120, urgency: 'high' },
+      idToken
+    );
+
+    const registeredDevices = (subscriptionsByUid[uid] || []).filter(
+      (s) => !isEndpointRevoked(s.endpoint)
+    ).length;
+
+    res.json({
+      ok: result.sent > 0,
+      sent: result.sent,
+      removed: result.removed,
+      devices: registeredDevices,
+      hasEnvVapid: Boolean(process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY),
+    });
+  });
 
   // 5. Real background chat message push alert (unique messageId so every message chimes & vibrates)
   app.post(
@@ -1435,15 +1480,16 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      // Suppress Web Push completely when recipient currently has this exact conversation open & visible
+      // Only skip Apple WebKit endpoints while the recipient has this exact chat actively open & focused;
+      // Android/Desktop devices always receive the push and the Service Worker suppresses locally ONLY if focused.
+      let skipAppleEndpoints = false;
       const activeChat = activeChatByUid.get(recipientId);
       if (activeChat) {
         const ageMs = Date.now() - activeChat.updatedAt;
         if (ageMs > ACTIVE_CHAT_TTL_MS) {
           activeChatByUid.delete(recipientId);
         } else if (activeChat.peerId === senderId) {
-          res.json({ ok: true, sent: 0, removed: 0, skipped: 'active_chat_open' });
-          return;
+          skipAppleEndpoints = true;
         }
       }
 
@@ -1464,7 +1510,7 @@ async function startServer(): Promise<void> {
           messageType,
           messageId,
         },
-        { ttl: 3600, urgency: 'high' },
+        { ttl: 3600, urgency: 'high', skipAppleEndpoints },
         callerIdToken
       );
 
@@ -1528,13 +1574,14 @@ async function startServer(): Promise<void> {
         if (Array.isArray(mutedIds) && mutedIds.includes(groupId)) {
           return;
         }
+        let skipAppleEndpoints = false;
         const activeChat = activeChatByUid.get(recipientId);
         if (activeChat) {
           const ageMs = Date.now() - activeChat.updatedAt;
           if (ageMs > ACTIVE_CHAT_TTL_MS) {
             activeChatByUid.delete(recipientId);
           } else if (activeChat.peerId === groupId) {
-            return;
+            skipAppleEndpoints = true;
           }
         }
         const result = await dispatchPushToUser(
@@ -1550,7 +1597,7 @@ async function startServer(): Promise<void> {
             messageType,
             messageId,
           },
-          { ttl: 3600, urgency: 'high' },
+          { ttl: 3600, urgency: 'high', skipAppleEndpoints },
           callerIdToken
         );
         totalSent += result.sent;

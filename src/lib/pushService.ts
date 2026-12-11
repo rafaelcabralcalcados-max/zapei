@@ -596,3 +596,102 @@ export async function syncActiveChatPresence(
     // Non-fatal
   }
 }
+
+export interface TestPushResult {
+  ok: boolean;
+  sent: number;
+  devices: number;
+  hasEnvVapid: boolean;
+  message: string;
+}
+
+/**
+ * Ensures the device subscription is synced with the server and dispatches a real W3C Web Push
+ * test notification back to the signed-in user's own device(s).
+ */
+export async function sendTestPushNotification(authUser: User): Promise<TestPushResult> {
+  const status = await getBackgroundPushStatus();
+  if (status === 'ios_needs_install') {
+    return {
+      ok: false,
+      sent: 0,
+      devices: 0,
+      hasEnvVapid: true,
+      message:
+        'No iPhone, adicione o ChatFi à Tela de Início pelo Safari e abra pelo ícone para receber notificações.',
+    };
+  }
+  if (status === 'denied') {
+    return {
+      ok: false,
+      sent: 0,
+      devices: 0,
+      hasEnvVapid: true,
+      message:
+        'As notificações estão bloqueadas nas configurações do navegador/celular. Libere a permissão e tente novamente.',
+    };
+  }
+  if (status === 'unsupported') {
+    return {
+      ok: false,
+      sent: 0,
+      devices: 0,
+      hasEnvVapid: true,
+      message: 'Este navegador não suporta notificações em segundo plano.',
+    };
+  }
+
+  // Always activate / re-sync this device before dispatching the test push
+  const enableRes = await enableRealBackgroundCallPush(authUser);
+  if (enableRes.status !== 'enabled') {
+    return {
+      ok: false,
+      sent: 0,
+      devices: 0,
+      hasEnvVapid: true,
+      message: enableRes.message,
+    };
+  }
+
+  const res = await fetchPushWithAuth(authUser, '/api/push/test', '{}');
+  if (res.status === 429) {
+    return {
+      ok: false,
+      sent: 0,
+      devices: 1,
+      hasEnvVapid: true,
+      message: 'Aguarde alguns segundos antes de enviar outra notificação de teste.',
+    };
+  }
+  if (!res.ok) {
+    return {
+      ok: false,
+      sent: 0,
+      devices: 0,
+      hasEnvVapid: true,
+      message: 'Não foi possível enviar o teste agora. Tente novamente em instantes.',
+    };
+  }
+
+  const data = (await res.json()) as {
+    ok?: boolean;
+    sent?: number;
+    devices?: number;
+    hasEnvVapid?: boolean;
+  };
+  const sent = Number(data.sent ?? 0);
+  const devices = Number(data.devices ?? 0);
+  const hasEnvVapid = Boolean(data.hasEnvVapid);
+
+  return {
+    ok: Boolean(data.ok && sent > 0),
+    sent,
+    devices,
+    hasEnvVapid,
+    message:
+      sent > 0
+        ? 'Notificação de teste enviada! Ela deve aparecer e bipar no seu aparelho em instantes.'
+        : 'Este aparelho foi sincronizado, mas o serviço de push ainda não confirmou a entrega. Tente novamente em alguns segundos.',
+  };
+}
+

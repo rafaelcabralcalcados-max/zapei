@@ -286,6 +286,7 @@ import {
   type ThemeMode,
 } from './lib/appearancePrefs';
 import { BACK_PRIORITY, useSystemBackHandler } from './lib/backNavigation';
+import { PushActivationBanner } from './components/PushNotificationsCard';
 import { adjustColorVariantsStock, normalizeColorKey } from './lib/colorVariants';
 import { calculateOrderSplit } from './lib/splitCalculator';
 import {
@@ -1311,8 +1312,23 @@ export default function App() {
       }
     };
     const onFocus = () => runSync(false);
+    const onOnline = () => runSync(true);
+    const onAppInstalled = () => {
+      runSync(true);
+      const currentUser = authUserRef.current;
+      if (
+        currentUser &&
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        Notification.permission === 'default'
+      ) {
+        void enableRealBackgroundCallPush(currentUser).catch(() => {});
+      }
+    };
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('focus', onFocus);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('appinstalled', onAppInstalled);
 
     // For accounts that already accepted Terms previously, silently trigger native OS notification
     // permission on first click (iOS WebKit requires a real click gesture, not touchend) so background push activates seamlessly.
@@ -1352,6 +1368,8 @@ export default function App() {
     return () => {
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('appinstalled', onAppInstalled);
       window.removeEventListener('click', onFirstInteraction, { capture: true });
     };
   }, [authUid, deviceAuthState, policyConsent]);
@@ -4306,11 +4324,13 @@ export default function App() {
       return undefined;
     }
 
+    const isActivelyFocused = () =>
+      typeof document !== 'undefined' &&
+      document.visibilityState === 'visible' &&
+      (typeof document.hasFocus !== 'function' || document.hasFocus());
+
     const syncNow = (forceClear = false) => {
-      const visible =
-        !forceClear &&
-        typeof document !== 'undefined' &&
-        document.visibilityState === 'visible';
+      const visible = !forceClear && isActivelyFocused();
       void syncActiveChatPresence(authUser, visible ? activeOpenPeerId : null, visible);
     };
 
@@ -4323,28 +4343,39 @@ export default function App() {
     };
     const startHeartbeat = () => {
       if (!activeOpenPeerId || heartbeatId !== null) return;
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      // 45s foreground heartbeat matches 90s server TTL while saving ~69% radio wakeups
+      if (!isActivelyFocused()) return;
+      // 12s foreground heartbeat matches 22s server Apple-TTL so locking the phone never swallows alerts
       heartbeatId = window.setInterval(() => {
-        if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        if (isActivelyFocused()) {
           void syncActiveChatPresence(authUser, activeOpenPeerId, true);
         } else {
           stopHeartbeat();
+          void syncActiveChatPresence(authUser, null, false);
         }
-      }, 45_000);
+      }, 12_000);
     };
 
     syncNow(false);
     startHeartbeat();
 
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
+      if (isActivelyFocused()) {
         syncNow(false);
         startHeartbeat();
       } else {
         stopHeartbeat();
-        syncNow(false);
+        syncNow(true);
       }
+    };
+    const handleFocus = () => {
+      if (isActivelyFocused()) {
+        syncNow(false);
+        startHeartbeat();
+      }
+    };
+    const handleBlur = () => {
+      stopHeartbeat();
+      syncNow(true);
     };
     const handlePageHide = () => {
       stopHeartbeat();
@@ -4352,12 +4383,16 @@ export default function App() {
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('focus', handleFocus);
+    window.addEventListener('blur', handleBlur);
     window.addEventListener('pagehide', handlePageHide);
     window.addEventListener('beforeunload', handlePageHide);
 
     return () => {
       stopHeartbeat();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('blur', handleBlur);
       window.removeEventListener('pagehide', handlePageHide);
       window.removeEventListener('beforeunload', handlePageHide);
       if (activeOpenPeerId) {
@@ -6098,6 +6133,13 @@ export default function App() {
       };
       if (msg?.type === 'ZAPEI_SHARED_MEDIA_READY') {
         void loadPendingSharedInbox();
+        return;
+      }
+      if (msg?.type === 'CHATFI_PUSH_SUBSCRIPTION_CHANGED') {
+        const currentUser = authUserRef.current;
+        if (currentUser) {
+          void syncExistingPushSubscriptionWithRetry(currentUser).catch(() => {});
+        }
         return;
       }
       if (msg?.type === 'ZAPEI_INCOMING_CALL_PING' && msg.payload?.callId) {
@@ -11037,6 +11079,9 @@ export default function App() {
                 )}
 
                 <div className="flex-1 min-h-0 overflow-y-auto pb-safe-nav md:pb-2">
+                  {/* WhatsApp-style 1-Tap Push Notification Activation Banner (auto-hides once enabled) */}
+                  <PushActivationBanner authUser={authUser} onNotify={showToast} />
+
                   {/* Mandatory Group Invite Acceptance Banner */}
                   {pendingGroupInvites.length > 0 && (
                     <div className="mx-3 mt-2.5 flex items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50/90 px-3.5 py-2.5">
@@ -13791,6 +13836,7 @@ export default function App() {
           {activeTab === 'settings' && (
             <SettingsView
               profile={profile}
+              authUser={authUser}
               connectedDevices={connectedDevices}
               currentDeviceId={localDeviceInfo.deviceId}
               onDisconnectDevice={async (device) => {

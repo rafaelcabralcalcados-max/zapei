@@ -68,6 +68,7 @@ import {
   uploadBytes,
   type FirebaseStorage,
 } from 'firebase/storage';
+import { triggerRemoteMessagePush } from './pushService';
 import appletConfig from '../../firebase-applet-config.json';
 import type {
   AdminUserAccount,
@@ -2359,6 +2360,7 @@ export async function sendRealChatMessage(params: {
   orderTotal?: number;
   orderStatusLabel?: string;
   customMessageId?: string;
+  skipPush?: boolean;
 }): Promise<string> {
   const safeMyName = (params.myName || '').trim().slice(0, 80) || 'Usuário';
   const safeOtherName = (params.otherName || '').trim().slice(0, 80) || 'Contato';
@@ -2435,6 +2437,24 @@ export async function sendRealChatMessage(params: {
     updatedAt: serverTimestamp(),
   };
 
+  const dispatchAutoPush = () => {
+    if (params.skipPush) return;
+    const currentUser = auth.currentUser;
+    if (!currentUser || !params.otherUid || params.otherUid === params.myUid) return;
+    const pushType: 'text' | 'audio' | 'image' | 'video' =
+      params.type === 'audio' || params.type === 'image' || params.type === 'video'
+        ? params.type
+        : 'text';
+    const preview =
+      ((params.text || '').trim() || params.orderSummary || 'Nova mensagem').slice(0, 220);
+    void triggerRemoteMessagePush(currentUser, {
+      recipientId: params.otherUid,
+      senderName: safeMyName,
+      previewText: preview,
+      messageType: pushType,
+    });
+  };
+
   // Fast path: if this chat thread already exists, skip the extra getDoc() round-trip
   // and write the message + chat summary in parallel!
   if (knownExistingChatIds.has(chatId)) {
@@ -2443,6 +2463,7 @@ export async function sendRealChatMessage(params: {
         writeMessageDocSafe(),
         updateDoc(chatRef, chatUpdateFields),
       ]);
+      dispatchAutoPush();
       return chatId;
     } catch {
       knownExistingChatIds.delete(chatId);
@@ -2465,6 +2486,7 @@ export async function sendRealChatMessage(params: {
         writeMessageDocSafe(),
         updateDoc(chatRef, chatUpdateFields),
       ]);
+      dispatchAutoPush();
       return chatId;
     }
 
@@ -2481,6 +2503,7 @@ export async function sendRealChatMessage(params: {
 
   try {
     await writeMessageDocSafe();
+    dispatchAutoPush();
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `chats/${chatId}/messages/${msgId}`);
   }

@@ -139,7 +139,7 @@ self.addEventListener('fetch', (event: FetchEvent) => {
 });
 
 interface ZapeiPushPayload {
-  type: 'incoming_call' | 'call_cancelled' | 'new_message';
+  type: 'incoming_call' | 'call_cancelled' | 'new_message' | 'test_notification';
   callId?: string;
   callerId?: string;
   callerName?: string;
@@ -239,6 +239,41 @@ self.addEventListener('push', (event: PushEvent) => {
 
   const supportsNotificationActions =
     typeof Notification !== 'undefined' && 'actions' in Notification.prototype;
+
+  if (payload.type === 'test_notification') {
+    const testTitle = 'ChatFi · Notificações ativas';
+    const testBody =
+      typeof payload.body === 'string' && payload.body.trim()
+        ? payload.body.trim()
+        : 'Tudo certo! Você receberá alertas de mensagens e ligações neste aparelho.';
+    const testIcon = resolveNotificationIcon(undefined);
+    const testMinimal: NotificationOptions = {
+      body: testBody,
+      icon: testIcon,
+      tag: `zapei-test-${payload.messageId || Date.now()}`,
+      data: { type: 'test_notification', url: '/' },
+    };
+    const testRich: NotificationOptions & { vibrate?: number[]; renotify?: boolean } =
+      supportsNotificationActions
+        ? {
+            ...testMinimal,
+            renotify: true,
+            silent: false,
+            vibrate: [220, 80, 220],
+          }
+        : testMinimal;
+
+    event.waitUntil(
+      (async () => {
+        try {
+          await self.registration.showNotification(testTitle, testRich);
+        } catch {
+          await self.registration.showNotification(testTitle, testMinimal);
+        }
+      })()
+    );
+    return;
+  }
 
   if (payload.type === 'incoming_call' && payload.callId) {
     const isVideo = payload.callType === 'video';
@@ -381,23 +416,36 @@ self.addEventListener('push', (event: PushEvent) => {
     self.clients
       .matchAll({ type: 'window', includeUncontrolled: true })
       .then(async (windowClients) => {
-        const visibleClients = windowClients.filter((c) => c.visibilityState === 'visible');
+        const focusedClients = windowClients.filter(
+          (c) => c.visibilityState === 'visible' && 'focused' in c && (c as WindowClient).focused
+        );
         const isViewingSenderChat = Boolean(
-          visibleClients.length > 0 &&
+          focusedClients.length > 0 &&
             activeMatchPeerId &&
             activeChatState.visible &&
             activeChatState.peerId === activeMatchPeerId &&
-            Date.now() - activeChatState.updatedAt < 95_000
+            Date.now() - activeChatState.updatedAt < 25_000
         );
         if (isViewingSenderChat) {
-          // User already has this exact conversation or group open and visible on screen — no OS notification needed
+          // User already has this exact conversation or group open and actively focused on screen — no OS notification needed
+          if (!supportsNotificationActions) {
+            try {
+              const fgTag = `zapei-fg-${uniqueMsgKey}`;
+              await self.registration.showNotification(msgTitle, {
+                ...msgMinimalOptions,
+                tag: fgTag,
+                silent: true,
+              });
+              const open = await self.registration.getNotifications({ tag: fgTag });
+              open.forEach((n) => n.close());
+            } catch {
+              // Ignore
+            }
+          }
           return;
         }
 
-        const activeForegroundClient =
-          windowClients.find(
-            (c) => c.visibilityState === 'visible' && 'focused' in c && (c as WindowClient).focused
-          ) || visibleClients[0];
+        const activeForegroundClient = focusedClients[0];
         if (activeForegroundClient) {
           activeForegroundClient.postMessage({
             type: 'ZAPEI_INCOMING_MESSAGE_PING',
@@ -485,5 +533,33 @@ self.addEventListener('notificationclick', (event: NotificationEvent) => {
         }
         return self.clients.openWindow(targetUrl);
       })
+  );
+});
+
+self.addEventListener('pushsubscriptionchange', (event: Event) => {
+  const pushChangeEvent = event as ExtendableEvent & {
+    oldSubscription?: PushSubscription;
+  };
+  pushChangeEvent.waitUntil(
+    (async () => {
+      try {
+        const appServerKey = pushChangeEvent.oldSubscription?.options?.applicationServerKey;
+        if (appServerKey) {
+          await self.registration.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: appServerKey,
+          });
+        }
+        const windowClients = await self.clients.matchAll({
+          type: 'window',
+          includeUncontrolled: true,
+        });
+        windowClients.forEach((client) => {
+          client.postMessage({ type: 'CHATFI_PUSH_SUBSCRIPTION_CHANGED' });
+        });
+      } catch {
+        // App will also re-sync cleanly on next resume
+      }
+    })()
   );
 });

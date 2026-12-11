@@ -287,6 +287,7 @@ const cloudFirebaseAdapter: MessageTransportAdapter = {
       audioDuration: packet.audioDuration,
       videoDuration: packet.videoDuration,
       customMessageId: packet.id,
+      skipPush: true,
     });
 
     if (authUser) {
