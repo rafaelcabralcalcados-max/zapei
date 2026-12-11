@@ -399,6 +399,140 @@ export async function compressImageFileToMaxBytes(
 }
 
 /**
+ * Re-compresses an existing data:image/* Data URL via Canvas until its length fits
+ * within maxDataUrlChars, preserving aspect ratio and clean white JPEG background.
+ */
+export async function recompressDataUrlToMaxChars(
+  dataUrl: string,
+  maxDataUrlChars: number
+): Promise<string> {
+  if (!dataUrl || !dataUrl.startsWith('data:image/') || dataUrl.length <= maxDataUrlChars) {
+    return dataUrl;
+  }
+  if (typeof document === 'undefined' || typeof Image === 'undefined') {
+    return dataUrl;
+  }
+
+  const loadImg = (src: string): Promise<HTMLImageElement> =>
+    new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error('image_load_failed'));
+      img.src = src;
+    });
+
+  try {
+    const img = await loadImg(dataUrl);
+    const attempts: Array<[number, number]> = [
+      [1080, 0.8],
+      [920, 0.76],
+      [800, 0.72],
+      [680, 0.68],
+      [580, 0.62],
+      [480, 0.56],
+      [400, 0.5],
+      [320, 0.44],
+      [260, 0.38],
+      [200, 0.32],
+    ];
+    let best = dataUrl;
+    for (const [maxDim, quality] of attempts) {
+      let width = img.naturalWidth || img.width || maxDim;
+      let height = img.naturalHeight || img.height || maxDim;
+      if (width > maxDim || height > maxDim) {
+        const scale = Math.min(maxDim / width, maxDim / height);
+        width = Math.max(1, Math.round(width * scale));
+        height = Math.max(1, Math.round(height * scale));
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) break;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(img, 0, 0, width, height);
+      const candidate = canvas.toDataURL('image/jpeg', quality);
+      if (candidate.length < best.length) {
+        best = candidate;
+      }
+      if (candidate.length <= maxDataUrlChars) {
+        return candidate;
+      }
+    }
+    return best;
+  } catch {
+    return dataUrl;
+  }
+}
+
+/**
+ * Ensures all 1..10 product photos fit directly inside a single Firestore product document
+ * (safely below the 1 MB hard limit, accounting for imageUrl + imageUrls[0..9]),
+ * while keeping HTTPS Storage URLs untouched.
+ */
+export async function fitProductPhotosToDocBudget(
+  images: string[],
+  maxTotalDocImageChars = 820000
+): Promise<string[]> {
+  const cleaned = images
+    .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+    .slice(0, 10);
+  if (cleaned.length === 0) return [];
+
+  const isInline = (u: string) => u.startsWith('data:image/');
+  const computeTotalChars = (arr: string[]) => {
+    if (arr.length === 0) return 0;
+    // imageUrl duplicates arr[0] on the document, so count arr[0] twice.
+    return arr[0].length + arr.reduce((sum, u) => sum + u.length, 0);
+  };
+
+  const fitsLimits = (arr: string[]) =>
+    computeTotalChars(arr) <= maxTotalDocImageChars &&
+    arr[0].length <= 340000 &&
+    arr.slice(1).every((u) => !isInline(u) || u.length <= 235000);
+
+  if (fitsLimits(cleaned)) {
+    return cleaned;
+  }
+
+  let current = [...cleaned];
+  for (let pass = 0; pass < 2; pass += 1) {
+    let nonInlineChars = 0;
+    let inlineSlotsWeight = 0;
+    current.forEach((u, idx) => {
+      const weight = idx === 0 ? 2 : 1;
+      if (isInline(u)) {
+        inlineSlotsWeight += weight;
+      } else {
+        nonInlineChars += u.length * weight;
+      }
+    });
+    if (inlineSlotsWeight === 0) break;
+
+    const safetyFactor = pass === 0 ? 0.94 : 0.78;
+    const rawBudget = Math.floor(
+      ((maxTotalDocImageChars - nonInlineChars) * safetyFactor) / inlineSlotsWeight
+    );
+    const perPhotoBudget = Math.min(230000, Math.max(24000, rawBudget));
+
+    current = await Promise.all(
+      current.map((u) =>
+        isInline(u) && u.length > perPhotoBudget
+          ? recompressDataUrlToMaxChars(u, perPhotoBudget)
+          : Promise.resolve(u)
+      )
+    );
+
+    if (fitsLimits(current)) {
+      return current;
+    }
+  }
+
+  return current;
+}
+
+/**
  * Compresses an uploaded image File to JPEG Blob (max width/dimension 1280px, quality 0.8)
  * for WhatsApp-style local IndexedDB storage + Firebase Storage transit delivery.
  */

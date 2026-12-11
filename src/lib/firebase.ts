@@ -144,7 +144,11 @@ import {
   getBuyerReleaseOptionMeta,
   getResellerReleaseOptionMeta,
 } from './orderAgreement';
-import { formatPhoneDisplay, hashPhoneNumber } from './phoneUtils';
+import {
+  fitProductPhotosToDocBudget,
+  formatPhoneDisplay,
+  hashPhoneNumber,
+} from './phoneUtils';
 import { evaluateSubscriptionCycle } from './subscriptionPlanUtils';
 
 export const firebaseConfig = {
@@ -3602,26 +3606,21 @@ function splitMainAndOverflowProductPhotos(resolvedImages: string[]): {
     return { mainImages: [], overflowEntries: [] };
   }
 
-  // If all images are lightweight HTTPS URLs (e.g. Firebase Storage), keep ALL 1..10 directly on the product doc.
-  if (cleaned.every((u) => /^https?:\/\//i.test(u) && u.length <= 2000)) {
-    return { mainImages: cleaned, overflowEntries: [] };
-  }
-
-  // For inline base64 images: always store cover + up to 2 additional photos directly on products/{id}.imageUrls
-  // (safely below Firestore's 1 MB document limit and firestore.rules 240KB/slot check), and store photos #4..#10
-  // in the products/{id}/photos subcollection.
+  // Keep as many photos as fit safely inside the 1 MB Firestore product doc (up to all 10!).
+  // Because fitProductPhotosToDocBudget runs before this, all 1..10 photos fit directly on
+  // products/{id}.imageUrls so every screen renders all 1..10 photos instantly with zero extra reads.
   const mainImages: string[] = [cleaned[0]];
   const overflowEntries: Array<{ slotIndex: number; url: string }> = [];
   // Account for both imageUrl and imageUrls[0] on the document.
   let estimatedChars = cleaned[0].length * 2;
-  const MAX_MAIN_DOC_CHARS = 800000;
+  const MAX_MAIN_DOC_CHARS = 880000;
 
   for (let i = 1; i < cleaned.length; i += 1) {
     const url = cleaned[i];
     const isHttp = /^https?:\/\//i.test(url);
     const fitsMainSlot =
-      mainImages.length < 3 &&
-      (isHttp || (url.length <= 235000 && estimatedChars + url.length <= MAX_MAIN_DOC_CHARS));
+      mainImages.length < 10 &&
+      (isHttp || (url.length <= 238000 && estimatedChars + url.length <= MAX_MAIN_DOC_CHARS));
     if (fitsMainSlot) {
       mainImages.push(url);
       estimatedChars += url.length;
@@ -3833,9 +3832,10 @@ export async function createRealProduct(params: {
     resolvedImages.push(params.imageUrl.slice(0, 350000));
   }
 
-  const { mainImages, overflowEntries } = splitMainAndOverflowProductPhotos(resolvedImages);
-  const coverImage = mainImages[0] || resolvedImages[0];
-  const totalPhotoCount = Math.min(10, Math.max(1, resolvedImages.length));
+  const fittedImages = await fitProductPhotosToDocBudget(resolvedImages, 820000);
+  const { mainImages, overflowEntries } = splitMainAndOverflowProductPhotos(fittedImages);
+  const coverImage = mainImages[0] || fittedImages[0];
+  const totalPhotoCount = Math.min(10, Math.max(1, fittedImages.length));
 
   const sanitizedColors = sanitizeProductColorVariants(params.colorVariants);
   const effectiveStockBoxes =
@@ -3950,9 +3950,10 @@ export async function updateRealProduct(
     resolvedImages.push(params.imageUrl.slice(0, 350000));
   }
 
-  const { mainImages, overflowEntries } = splitMainAndOverflowProductPhotos(resolvedImages);
-  const coverImage = mainImages[0] || resolvedImages[0];
-  const totalPhotoCount = Math.min(10, Math.max(1, resolvedImages.length));
+  const fittedImages = await fitProductPhotosToDocBudget(resolvedImages, 820000);
+  const { mainImages, overflowEntries } = splitMainAndOverflowProductPhotos(fittedImages);
+  const coverImage = mainImages[0] || fittedImages[0];
+  const totalPhotoCount = Math.min(10, Math.max(1, fittedImages.length));
 
   const payload: Record<string, unknown> = {
     name: params.name.trim().slice(0, 120),

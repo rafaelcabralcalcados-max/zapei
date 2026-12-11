@@ -389,7 +389,6 @@ import {
   AvatarLightboxModal,
   type AvatarPreviewTarget,
 } from './components/AvatarLightboxModal';
-import { AppLoadingScreen } from './components/AppLoadingScreen';
 import { CallsView } from './components/CallsView';
 import { ChatFiLogo } from './components/ChatFiLogo';
 import {
@@ -10077,10 +10076,12 @@ export default function App() {
 
   if (!authReady || (authUser && !profileLoaded)) {
     return (
-      <AppLoadingScreen message="Conectando ao ChatFi...">
+      <div className="flex min-h-[100dvh] w-full flex-col items-center justify-center gap-3 bg-[#F5F7FA] px-4 text-center">
+        <Loader2 className="h-8 w-8 animate-spin text-[#0E7A34]" />
+        <p className="text-xs font-medium text-slate-600">Conectando ao ChatFi...</p>
         {bootSlow && (
-          <div className="flex flex-col items-center gap-2 pt-1">
-            <p className="text-[11px] leading-relaxed text-white/80">
+          <div className="mt-2 flex max-w-xs flex-col items-center gap-2">
+            <p className="text-[11px] leading-relaxed text-slate-500">
               A conexão está demorando mais que o normal neste aparelho.
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2">
@@ -10114,14 +10115,14 @@ export default function App() {
                   setProfileLoaded(true);
                   void signOutFirebase().catch(() => {});
                 }}
-                className="rounded-xl border border-white/25 bg-white/15 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/25"
+                className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 Voltar ao login
               </button>
             </div>
           </div>
         )}
-      </AppLoadingScreen>
+      </div>
     );
   }
 
@@ -10158,7 +10159,12 @@ export default function App() {
 
   // --- CONNECTED DEVICES GATE (PRIMARY SESSION + NEW DEVICE AUTHORIZATION) ---
   if (deviceAuthState === 'idle' || deviceAuthState === 'checking') {
-    return <AppLoadingScreen message="Verificando aparelho conectado..." />;
+    return (
+      <div className="flex min-h-[100dvh] w-full flex-col items-center justify-center gap-3 bg-[#F5F7FA] px-4 text-center">
+        <Loader2 className="h-8 w-8 animate-spin text-[#0E7A34]" />
+        <p className="text-xs font-medium text-slate-600">Verificando aparelho conectado...</p>
+      </div>
+    );
   }
 
   if (deviceAuthState === 'pending_approval' && activeAuthRequest) {

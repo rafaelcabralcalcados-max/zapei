@@ -313,6 +313,13 @@ service cloud.firestore {
           && data.imageUrls[0] is string && data.imageUrls[0].size() >= 1 && data.imageUrls[0].size() <= 350000
           && (data.imageUrls.size() < 2 || (data.imageUrls[1] is string && data.imageUrls[1].size() >= 1 && data.imageUrls[1].size() <= 240000))
           && (data.imageUrls.size() < 3 || (data.imageUrls[2] is string && data.imageUrls[2].size() >= 1 && data.imageUrls[2].size() <= 240000))
+          && (data.imageUrls.size() < 4 || (data.imageUrls[3] is string && data.imageUrls[3].size() >= 1 && data.imageUrls[3].size() <= 240000))
+          && (data.imageUrls.size() < 5 || (data.imageUrls[4] is string && data.imageUrls[4].size() >= 1 && data.imageUrls[4].size() <= 240000))
+          && (data.imageUrls.size() < 6 || (data.imageUrls[5] is string && data.imageUrls[5].size() >= 1 && data.imageUrls[5].size() <= 240000))
+          && (data.imageUrls.size() < 7 || (data.imageUrls[6] is string && data.imageUrls[6].size() >= 1 && data.imageUrls[6].size() <= 240000))
+          && (data.imageUrls.size() < 8 || (data.imageUrls[7] is string && data.imageUrls[7].size() >= 1 && data.imageUrls[7].size() <= 240000))
+          && (data.imageUrls.size() < 9 || (data.imageUrls[8] is string && data.imageUrls[8].size() >= 1 && data.imageUrls[8].size() <= 240000))
+          && (data.imageUrls.size() < 10 || (data.imageUrls[9] is string && data.imageUrls[9].size() >= 1 && data.imageUrls[9].size() <= 240000))
         ))
         && (!('photoCount' in data) || (data.photoCount is number && data.photoCount >= 1 && data.photoCount <= 10))
         && data.isSoldOutToday is bool
